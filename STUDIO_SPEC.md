@@ -1,0 +1,176 @@
+# Shika Studio Spec v0.1
+
+Date: 2026-11-25
+Source: Studio Concept Worksheet (answers 2.1 to 16.9)
+Test game: RM, Chapter 1 scene (Awakening in White, canon outline)
+Platforms: Windows, macOS, Linux (web cut)
+Video: .ogv (Ogg Theora), 1920x1080, 12 fps
+Engine: Godot 4.7.2-stable, modified build (editor only)
+
+## Principles
+
+- Simplicity over features. Each system should be usable without reading code.
+- Story data is stored as readable text files (for git, proofreading, and AI help).
+- One studio, many installments. Each installment is its own game project made from one template.
+- Installments share the studio, not content. Progress and assets are not shared across games.
+- Notes and canon references never appear in the built game.
+
+## MUST
+
+Story and scenes
+- Story-mode scene editor: image layers, parallax presets with per-layer override, spawn points, exits, trigger zones
+- Shaders and effects as switches with sliders, plus mood presets (user-extensible)
+- Depth lanes with per-scene manual scale and darkening
+- Foreground overlap handled per object ("in front" flag) and by manual cut-out layers
+- Safe-area guide and floor/ground guides in the scene editor
+- Markers placed on the picture and listed in a side panel, with a live position readout
+- Scene entries and exits: door, screen edge, locked (with message). Fade to black by default; per-exit transition choice including custom video transitions
+- Music carries over across scenes unless the next scene sets its own
+
+Dialogue
+- Script-style text editor with autocomplete and live preview
+- Dialogue tags: speed, wait, pause, expression, and per-character voice (example: `[Happy]` plays Nova's happy snippet when Nova speaks)
+- Speaker name box and portrait selection (face chosen from a sheet, MZ-sized)
+- Named switches and plain-word conditions (hybrid: type or click-to-build), with a Flags list
+- Branching with choices; each choice can run commands and set a switch
+- Notes and canon references per scene and line (never exported to the game); a notes list that jumps to the location
+- Export all dialogue to a text file for proofreading, and import edits back
+
+Characters and sprites
+- Sprite sheet import: frame size, rows, columns, animation names, and a preview of each animation
+- Naming-rule import (for example `nova_walk_48x48_4f.png`), with a preview to confirm
+- Portrait sheet selection for dialogue
+- Left-facing sprites mirrored or drawn separately (per character)
+
+Exploration (RPG) mode
+- Tile maps, 48 px tiles, default 50x50 (no hard limit)
+- Ground painted by tile; decoration and objects placed freely
+- Tile layers: ground, decoration, objects, above-player, plus the ability to add layers
+- Tileset import with a tile-size prompt (MZ-format tilesets accepted as WANT)
+- Smooth free movement in four directions
+- Painted collision per tile; "walk behind" areas
+- RPG character sprites: 3 frames per direction, linked to the same character record as the story sprite
+- Quest markers on the map
+
+Mode switching
+- Sidescroller and RPG switch through doors and area changes; both are story-capable
+- Story is an always-active main quest; side quests are trackable and can be disabled by story
+- Switching keeps the time of day and story flags; camera cuts with a short fade; music crossfades and resumes per mode
+- Any switch can override these defaults
+
+Quests
+- Quest list with a step list ("Done when" menu, "where" field: story, RPG, or both)
+- Rewards table: item, experience, story flag, unlock scene, character joins; given at turn-in by default (or on completion)
+- Popup listing what was received
+- Quests can unlock scenes, and scenes can unlock quests
+- Quest log screen in the pause menu, both modes; pinned tracker for one quest
+- Hidden quests appear after discovery
+- Quests can fail and be retried
+
+Items and progression
+- Shops (buy and sell, usable for trading)
+- Inventory with slot and stack limits (per installment)
+- Chapter number as the main story-progress marker
+
+Cutscenes and audio
+- Play prerendered .ogv videos with their own audio and burned-in subtitles
+- Cutscene triggered by a scene event or story flag
+- Player can pause, skip where allowed, and adjust volume subtly
+- Player cannot open the menu during cutscenes; progress saves after a cutscene
+- Volume sliders for music, effects, and voice
+
+Database
+- Tabs: Characters, Quests, Items, Music, Flags (more later)
+- Entries with readable IDs (for example `rm_ch01_scene_dorm_room`)
+
+Playtest and testing
+- Play button that starts from the current scene
+- "Start from here with these flags" (test presets, each with chapter, flags, items, and location)
+- Jump to any story state for testing
+
+Saves and menus
+- Save anywhere, except during dialogue, cutscenes, and automated movement
+- Four manual save slots and one automatic crash-recovery slot
+- Saves show chapter name and playtime; saves survive game updates (strict)
+- Title, load, options, gallery, extras (installable side stories), credits
+- Pause menu: items, quests, save, settings
+- Options: volume, text speed, window mode, key rebinding, language (English only)
+- Keyboard and mouse controls, with rebinding
+- Gallery of unlocked cutscenes and music
+
+Studio
+- Tabs along the top: Story, Maps, Database, Characters, Assets, Cutscenes, Play
+- Hide Godot panels that are not needed (3D view and others)
+- Manual asset import screen with bulk import
+- One-click playtest
+- Undo and redo everywhere, including scene dragging
+- Problem checker: missing portrait, flag used but never set, unreachable scene, broken exit, broken reward
+- Errors shown as a problem list that highlights the broken item
+- Export for Windows, macOS, Linux, and web (one-click export is not required)
+
+## WANT
+
+- Auto-sorted props by their base when depth lanes exist
+- Blur by depth (scene-specific)
+- Tile autotiles and MZ-format tilesets
+- Warnings when RPG and story sprite palettes drift apart
+- Shops, grinding systems, and stat/level tables (after the story core works)
+- Relationship changes via rewards (after affinity is decided)
+- Quest step flow graph for branching or parallel quests
+- Journal line in the narrator's voice per quest step
+- Reward given by a story scene right away
+- Visual branch graph for dialogue choices
+- Table export of dialogue for proofreading
+- Scene templates (for example, a classroom with different lighting)
+- Prop library shared across scenes and installments
+- Time-of-day preview in the scene editor
+- Ambience per scene (music, loops, particles)
+- Mini-map in RPG mode
+- Progress screen showing chapter, reached milestones with future ones as "???", and quest counts (no percentages)
+- Map screen in RPG mode that reveals as you explore
+
+## LATER
+
+- Choose-one and conditional rewards
+- Story markers on the map
+- Lip sync for sprites (simple pixel shift)
+- Text effects (shake, color, glitch, ruby)
+- Automatic checking of notes against canon files
+- Own drawn tilesets
+- Streaming large maps in chunks (only if performance requires it)
+- Cutscene sequencer (timeline) beyond the basic video player
+- Reward previews and map pins
+- Mobile builds
+- Achievements, analytics, and online features
+- Accessibility options (large text, color-blind, reduced flashing)
+- Auto-derived RPG sprites for crowd NPCs
+- Crafting and trading beyond shops
+- Blur and other heavy effects on low-spec machines
+
+## Out of scope for v0.1
+
+- Combat and battle system (minigames only, later)
+- Leveling formulas and stat curves
+- Affinity / relationship system
+- Day/night cycle
+- Voice acting (the voice system in dialogue is separate and covered later)
+- Installer for side stories
+- Publishing to Steam or itch.io (later)
+
+## Open
+
+- Sprite sheet frame size: 832x512 image, 13 rows by 4 columns is not an even split. Confirm the real grid (for example 13 columns by 4 rows gives 64x128 frames).
+- Inventory slot count and stack limit per installment.
+- Quest step and save data format details (decide when building the quest editor).
+- Naming rule for scenes and assets (decided in the file browser and naming slice).
+- Whether dialogue portraits use the same sheet as character sprites or a separate one.
+- How the studio shows "everything used in this chapter" (list view design).
+- Test preset format (fields for chapter, flags, items, location).
+- Final choice for the web export (cutting web was your decision; recheck if the decision changes).
+- RPG map: whether props have their own collision or only tiles do.
+- Whether RPG sprites link to the character record (MUST per 6.8 but "not necessary" per 9.8; confirm).
+- Cutscene export toolchain: DaVinci Resolve to .ogv (FFmpeg settings to verify before the first cutscene).
+
+## Status
+
+Draft for review. Items here are decisions from the worksheet. Open items are not decided.
