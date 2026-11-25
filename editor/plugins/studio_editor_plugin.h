@@ -32,12 +32,26 @@
 
 #include "editor/plugins/editor_plugin.h"
 
-class Label;
+class Button;
+class Control;
+class TabBar;
+class VBoxContainer;
 
 class StudioEditorPlugin : public EditorPlugin {
 	GDCLASS(StudioEditorPlugin, EditorPlugin);
 
-	Label *label = nullptr;
+	VBoxContainer *main_vbox = nullptr;
+	TabBar *nav_tabs = nullptr;
+	Button *advanced_button = nullptr;
+	Vector<Control *> pages;
+
+	bool studio_active = false;
+	bool distraction_free_before_studio = false;
+
+	void _nav_tab_changed(int p_tab);
+	void _advanced_toggled(bool p_pressed);
+	void _distraction_free_mode_changed(bool p_enabled);
+	void _apply_studio_docks();
 
 public:
 	virtual String get_plugin_name() const override { return TTRC("Studio"); }

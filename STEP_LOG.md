@@ -21,6 +21,19 @@
   - `EditorNode`: `editor/editor_node.h`.
   - `EditorMainScreen`: `editor/editor_main_screen.h`. `editor_node.h:85` only forward-declares it.
   - `TTRC`: `core/string/ustring.h`. `GDCLASS` and `memnew` come from core through `editor_plugin.h`.
-- [ ] Rebuild the editor with the Studio tab. The last attempt, `scons platform=windows target=editor`, stopped during configuration because AccessKit and the D3D12 SDK dependencies are missing. Either install them with `misc/scripts/install_accesskit.py` and `misc/scripts/install_d3d12_sdk_windows.py`, or build with `accesskit=no d3d12=no`.
-- [ ] Launch the editor and confirm the Studio tab appears and shows its label.
-- [ ] Commit the Studio tab.
+- [x] Rebuilt the editor with the Studio tab. `bin/godot.windows.editor.x86_64.exe` was built at 14:28, after the include fix at 14:15. Earlier, Claude's run of `scons platform=windows target=editor` had stopped during configuration because the AccessKit and D3D12 SDK dependencies were missing. The user did the successful build outside this session.
+- [x] Studio tab reported working by the user. This session didn't launch the editor to check it.
+- [x] Committed in `b829222` "Stage 1: Add working Studio main-screen tab".
+
+**Stage 1 complete.**
+
+### Next milestone: Stage 2A, a 7-tab Shika Studio shell
+- [x] Code applied (not built or committed yet) in `editor/plugins/studio_editor_plugin.h` and `.cpp`:
+  - Top navigation bar: a `TabBar` with Story, Maps, Database, Characters, Assets, Cutscenes and Play. Each tab switches to its own placeholder `Label` page. Only page 0 (Story) is visible at launch: `TabBar` makes its first tab current (`tab_bar.cpp:1424-1428`), and the constructor calls `_nav_tab_changed(get_current_tab())`.
+  - "Godot Advanced" toggle on the right side of the bar. When it's off (the default), entering Studio hides the side docks using the editor's distraction-free mode (`EditorNode::set_distraction_free_mode()`, which calls `EditorDockManager::set_docks_visible()`). The bottom panel always stays visible. The previous distraction-free state is restored when you leave Studio, and the button stays in sync through `distraction_free_mode_changed`.
+  - Headers in the `.h`: forward declarations for `Button`, `Control`, `TabBar` and `VBoxContainer`. Headers in the `.cpp`: `box_container.h`, `button.h`, `control.h`, `label.h`, `tab_bar.h` and `scene_string_names.h`.
+- [x] Added `#include "core/object/callable_mp.h"` to `studio_editor_plugin.cpp`, because the file uses `callable_mp`. The include asked for was `core/object/callable_method_pointer.h`, but that file doesn't exist in 4.7.2: the macro is defined in `core/object/callable_mp.h:216`.
+- [x] Checked that the Stage 1 `Label *label` member, its `class Label;` forward declaration, and the `label->set_visible()` call are gone from both files (grep finds no matches). `make_visible()` only shows or hides `main_vbox`, which the constructor always creates, so clicking the Studio tab can't hit a null `label`.
+- [ ] Build the editor, then check: the 7 tabs switch pages, the toggle hides and shows the side docks, and other tabs keep their docks.
+- [ ] Check whether restarting the editor while on the Studio tab keeps the docks hidden in other screens.
+- [ ] Commit Stage 2A.
