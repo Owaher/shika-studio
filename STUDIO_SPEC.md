@@ -60,6 +60,8 @@ Dialogue format decisions (resolved 2026-11-25)
     - `[THOUGHT]`: the whole line is inner monologue (shown in italics, dimmed).
     - `[SFX: file.ogg]`, `[MUSIC: file.ogg]`, `[FADE_OUT]`, `[FADE_IN]` and `[CAMERA: shake]`.
     - Any other `[Name]` is an expression change for the speaker.
+    - `:VoiceTag:`: a voice snippet from the speaker's `voices` map (for example `:Surprise:`). The tag is letters, digits or underscores with no spaces, can't start with a digit, and matches the map case-insensitively. Text like `10:30` is left alone because `30` isn't a valid tag.
+    - `[Expression]` face changes and `:VoiceTag:` snippets can go anywhere in the text: at the very start after `Speaker:` or mid-sentence. Each one runs at that exact character position, so `Sora: [Confused]Wait...` shows the confused face from the first character.
   - Commands: `@set <flag> = true|false`, `@if <flag> == true|false`, `@endif`, and `@choice "Label" -> set <flag> = true|false`.
   - Section headers: `@ <Header Title>` (at-sign and space). They divide a script into sections for authors and are never exported to the runtime.
   - Author and canon notes: `# note text`. Notes are never exported to the runtime.
@@ -75,6 +77,7 @@ Character data decisions (resolved 2026-11-25)
 - Portraits: a separate MZ-style portrait sheet, 4 columns by 2 rows of 144x144 px cells (slots 0-7). Each slot maps to an expression name (neutral, happy, sad, confused, and so on).
 - Naming rule for characters: IDs use `<installment>_char_<name>` (for example `rm_char_nova`). Files are `res://characters/<name>_sprites.png`, `res://characters/<name>_portraits.png`, and optionally `res://characters/<name>_rpg.png`.
 - RPG link: the character record in `res://data/characters.json` has an optional `rpg_sprite_sheet` string field. It's empty by default for now.
+- Voices: each character record can have an optional `voices` dictionary that maps lowercase voice tag names (for example `"surprise"`, `"laugh"`, `"sigh"`) to audio file paths (`.ogg`, `.wav` or `.mp3`, kept in `res://characters/`). It's empty (`{}`) by default, and older files without it load as empty.
 - Picked frames: each animation can have an optional `frames` list of integer cell indices (`row * columns + col`). It's empty by default. When it isn't empty, those cells play in order instead of Row, Start Frame and Frame Count.
 
 Exploration (RPG) mode

@@ -126,7 +126,7 @@ Stage 3B is split in two: 3B-1 builds scenes and layers, and 3B-2 adds the dialo
 
 **Stage 3B-1 and 3B-1.5 complete and tested.**
 
-### Next milestone: Stage 3B-2, Story tab: MZ-style script dialogue editor and live preview
+### Stage 3B-2, Story tab: MZ-style script dialogue editor and live preview
 - Goal, from "Dialogue":
   - a script-style text editor with autocomplete and live preview
   - tags for speed, wait, pause, expression and per-character voice (for example `[Happy]`)
@@ -149,9 +149,7 @@ Stage 3B is split in two: 3B-1 builds scenes and layers, and 3B-2 adds the dialo
     - The Triggers tab has an "Edit Dialogue" button. When the trigger's `dialogue_id` is empty, it fills in `<installment>_ch<NN>_dlg_<trigger id>` and marks the scene unsaved. It then switches modes and calls `open_or_prepare(dialogue_id, _get_string(scene, "id"))`.
     - `set_installment_id()` forwards the ID to the dialogue editor before its early return.
 - [x] Build fix: MSVC error C2445 in `studio_dialogue_editor.cpp` `_show_portrait()` (line 945). The `?:` expression mixed `Ref<Resource>` (from `ResourceLoader::load`) with `Ref<Texture2D>()`, which have no common type. It now declares `Ref<Texture2D> texture;` and assigns `ResourceLoader::load(...)` inside an `if`, using `Ref`'s cross-type `operator=` (`core/object/ref_counted.h:147`). I checked every other `?:` in the file: all have matching types on both sides (`String`, `Dictionary`, `int`, `Error`, `const char *`). The other Studio `ResourceLoader::load` calls (`studio_characters_page.cpp:86`, `studio_story_page.cpp:227`) are plain `return` statements and already compile.
-- [ ] Build the editor.
-- [ ] Test on a scratch project: New, Save and reopen a dialogue and check the JSON; the discard prompt; Export and Import round trip; Notes in Script jumps; tag bar and pickers; the preview with typewriter speeds, WAIT, UNSKIPPABLE, mid-line expressions and portrait slots, @set/@if/@endif (including nesting), choices, and the warnings; Edit Dialogue from a trigger with an empty and an existing `dialogue_id`; and that a broken dialogue file can't be overwritten.
-- [ ] Commit Stage 3B-2 (stage `studio_dialogue_editor.h` and `.cpp` explicitly).
+- [x] Built, tested and committed together with Stage 3B-2.5 (see below).
 - Not in this stage: autocomplete while typing, click-to-build conditions, exporting all dialogue at once, voice snippets, sound and camera playback, dialogue checks in the problem checker, and undo and redo beyond `TextEdit`'s own.
 - Still open from earlier: undo and redo on Studio pages, a save prompt when the editor closes with unsaved edits, and the Stage 2A restart check.
 - Resolved on 2026-11-25 (from Stage 2B): the character ID style and the `sprite_sheet` / `portrait_sheet` fields are settled in `STUDIO_SPEC.md` under "Character data decisions".
@@ -166,13 +164,49 @@ Stage 3B is split in two: 3B-1 builds scenes and layers, and 3B-2 adds the dialo
     - `[MUSIC: file]`, `[FADE_OUT]` and `[FADE_IN]`: recognized, so they're never treated as expressions, and logged when reached.
   - **Tag bar** order: `[Happy] [Sad] [Confused] [WAIT60] [TEXT_SPEED1] [TEXT_SPEED3] [TEXT_SPEED5] [UNSKIPPABLE] [AUTO] [THOUGHT] [MUSIC]` (inserts `[MUSIC: track.ogg]`), then `@ Header` (inserts `@ Section Title`), `@set`, `@if`, `@endif`, `@choice`, `#`.
   - **Headers:** `scene/resources/font.h` is now included in `studio_dialogue_editor.h` for the `Ref<FontVariation>` member. Also checked: `add_theme_font_override`, `remove_theme_font_override` and `remove_theme_color_override` (`control.h:801-810`).
+- [x] Built: `studio_dialogue_editor.obj` and `studio_story_page.obj` were compiled at 17:14:46-47, after the last source edit at 17:11:11, and `bin/godot.windows.editor.x86_64.exe` was linked at 17:15:03. The user ran the build outside this session.
+- [x] Tested by the user. This session didn't launch the editor or inspect dialogue files itself.
+- [x] Committed in `477981f` "Stage 3B-2: Add MZ-style script dialogue editor, section headers, and live preview". The commit includes the explicitly staged new `studio_dialogue_editor.h` and `.cpp`, the Story page changes, `STUDIO_SPEC.md` and `STEP_LOG.md`.
+
+**Stage 3B-2 and 3B-2.5 complete and tested.**
+
+### Stage 3B-3: voice snippets and categorized tag bar
+This stage was done before Stage 3C, which is still next.
+- [x] Spec: `STUDIO_SPEC.md` documents the optional `voices` map (lowercase tag to `.ogg`/`.wav`/`.mp3` path in `res://characters/`) under "Character data decisions". Under "Dialogue format decisions" it documents the `:VoiceTag:` syntax (an identifier between colons, matched case-insensitively, so `10:30` stays text), and that `[Expression]` and `:VoiceTag:` run at their exact character position anywhere in a line.
+- [x] Code applied (not built or committed yet):
+  - **Characters tab** (`studio_characters_page.h` / `.cpp`):
+    - `voices` is loaded with only valid lowercase tags and text paths kept, `{}` for older files, and saved. New characters get `"voices": {}`, and so does the starter `_example` in `studio_editor_plugin.cpp`.
+    - A "Voice Snippets" section below the portrait grid: an `ItemList` showing `tag - filename`, + Voice / Remove / Play, Tag Name (renames in place only when the new name is valid and not a duplicate), and Audio File with Browse (the shared `EditorFileDialog` now sets its title and filter per target: `*.ogg, *.wav, *.mp3` in `res://characters`).
+    - Play uses a child `AudioStreamPlayer`, `voice_preview_player`, which stops when you switch character or voice and when the page is hidden.
+  - **Dialogue Script** (`studio_dialogue_editor.h` / `.cpp`):
+    - `EVENT_VOICE` is parsed from `:Tag:` at its character position.
+    - The line's text is parsed before the first face is shown, and tags at character 0 apply before the first frame, so `Sora: [Confused]Wait...` never flashes neutral.
+    - Voices play on a child `AudioStreamPlayer`, `voice_player`: a case-insensitive lookup in the speaker's `voices`, then `ResourceLoader::load`, stopping any previous clip. The log shows `Line N: voice <tag> (<file>)`, or a warning for no speaker, no such voice, or a clip that can't load. It stops in `_clear_preview()`, `_end_preview()` and when hidden. Skipping a line with Next skips its remaining voice snippets, as it does `[WAIT]`s.
+    - The flat tag buttons and two pickers are replaced by 7 `OptionButton` dropdowns in the `HFlowContainer`: Character..., Expression... (6 common faces plus every other name in `characters.json`, no duplicates ignoring case), Voice..., Timing & Style..., Stage & Audio..., Logic & Notes... and Flag.... Items carry their text and own-line setting as metadata; each dropdown resets to item 0 after inserting, and empty lists show a greyed-out "(none in ...)" item.
+  - **Headers:** `scene/audio/audio_stream_player.h` (`AudioStreamPlayer`, line 41) and `servers/audio/audio_stream.h` (`AudioStream`, line 157), included in both `.cpp` files. Godot's own editor code includes `audio_stream.h` directly as well.
 - [ ] Build the editor.
 - [ ] Test:
-  - each speed 1-5, plus the `Sora` example with mid-line changes, including a `[WAIT]` right after a level-5 burst
-  - `@ ` headers listed under Sections; clicking one jumps and plays only that section, then logs `End of section`
-  - Play / Restart still runs the full script
-  - `[AUTO]` advances after 30 frames, and Next skips the countdown
-  - `[THOUGHT]` lines look slanted and dimmed, and the next line is plain again
-  - `[MUSIC: ...]`, `[FADE_OUT]` and `[FADE_IN]` are logged without expression warnings
-  - the new tag-bar buttons insert their text
-- [ ] Commit Stage 3B-2 and 3B-2.5 (stage `studio_dialogue_editor.h` and `.cpp` explicitly).
+  - add, rename, remove and play voices on a character; save and reload `characters.json`; check that an old file loads with `{}`
+  - `:Surprise:` at the start of a line and mid-sentence plays at that character; an unknown tag or a line with no speaker logs a warning; `10:30` stays text
+  - `Sora: [Confused]Wait...` shows the confused face from the first frame
+  - the voice stops on Restart, at the end, and when switching tabs
+  - each of the 7 dropdowns inserts correctly and can pick the same item twice
+- [ ] Commit Stage 3B-3.
+
+### Next milestone: Stage 3C, Maps tab: 48 px top-down RPG map editor
+- Goal, from `STUDIO_SPEC.md` "Exploration (RPG) mode":
+  - tile maps with 48 px tiles, 50x50 by default and no hard limit
+  - ground painted tile by tile; decoration and objects placed freely
+  - layers for ground, decoration, objects and above-player, plus the ability to add more
+  - tileset import with a tile-size prompt (MZ-format tilesets are a WANT)
+  - painted collision per tile, and "walk behind" areas
+  - quest markers on the map
+  - RPG character sprites (3 frames per direction), linked through the character record's `rpg_sprite_sheet`
+- Also from "Mode switching": RPG and sidescroller areas connect through doors and area changes, so maps need exits that can target story scenes (Stage 3B-1 exits use `target_scene` / `target_spawn`).
+- To decide first:
+  - the map file format and ID pattern (for example under `res://maps`, which Stage 2B doesn't create yet)
+  - tileset storage and tile-size metadata
+  - whether props have their own collision or only tiles do (open in the spec)
+  - how map exits and spawns line up with scene exits and spawns
+- Still open from earlier: undo and redo on Studio pages, a save prompt when the editor closes with unsaved edits, and the Stage 2A restart check.
+- [ ] Not started.

@@ -227,6 +227,7 @@ void StudioEditorPlugin::_initialize_installment() {
 	character_example["animations"] = animation_examples;
 	character_example["portrait_sheet"] = "res://characters/nova_portraits.png";
 	character_example["expressions"] = expression_examples;
+	character_example["voices"] = Dictionary();
 	character_example["rpg_sprite_sheet"] = "";
 	character_example["notes"] = "";
 

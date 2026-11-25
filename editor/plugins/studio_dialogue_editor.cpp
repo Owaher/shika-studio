@@ -40,6 +40,7 @@
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
 #include "editor/themes/editor_scale.h"
+#include "scene/audio/audio_stream_player.h"
 #include "scene/gui/button.h"
 #include "scene/gui/check_box.h"
 #include "scene/gui/dialogs.h"
@@ -56,6 +57,7 @@
 #include "scene/main/timer.h"
 #include "scene/resources/style_box_flat.h"
 #include "scene/scene_string_names.h"
+#include "servers/audio/audio_stream.h"
 
 static constexpr const char *DIALOGUE_DIR = "res://dialogue";
 static constexpr const char *CHARACTERS_PATH = "res://data/characters.json";
@@ -78,32 +80,60 @@ static bool _is_section_header(const String &p_line) {
 	return p_line.begins_with("@ ");
 }
 
-// Tag bar: button text, inserted text, and whether it goes at the start of a line.
+// Tag bar items: menu text, inserted text, and whether it goes on its own line.
 struct DialogueSnippet {
 	const char *label;
 	const char *text;
 	bool line_start;
 };
 
-static const DialogueSnippet SNIPPETS[] = {
-	{ "[Happy]", "[Happy]", false },
-	{ "[Sad]", "[Sad]", false },
-	{ "[Confused]", "[Confused]", false },
-	{ "[WAIT60]", "[WAIT60]", false },
-	{ "[TEXT_SPEED1]", "[TEXT_SPEED1]", false },
-	{ "[TEXT_SPEED3]", "[TEXT_SPEED3]", false },
-	{ "[TEXT_SPEED5]", "[TEXT_SPEED5]", false },
-	{ "[UNSKIPPABLE]", "[UNSKIPPABLE]", false },
-	{ "[AUTO]", "[AUTO]", false },
-	{ "[THOUGHT]", "[THOUGHT]", false },
-	{ "[MUSIC]", "[MUSIC: track.ogg]", false },
-	{ "@ Header", "@ Section Title", true },
-	{ "@set", "@set flag_id = true", true },
-	{ "@if", "@if flag_id == true", true },
-	{ "@endif", "@endif", true },
-	{ "@choice", "@choice \"Label\" -> set flag_id = true", true },
-	{ "#", "# ", true },
+static constexpr const char *PICKER_TITLES[] = { TTRC("Character..."), TTRC("Expression..."), TTRC("Voice..."), TTRC("Timing & Style..."), TTRC("Stage & Audio..."), TTRC("Logic & Notes..."), TTRC("Flag...") };
+static constexpr const char *PICKER_TOOLTIPS[] = {
+	TTRC("Start a line for a character from characters.json."),
+	TTRC("Insert a face change, such as [Happy]."),
+	TTRC("Insert a voice snippet from characters.json, such as :Surprise:."),
+	TTRC("Insert a pause, a typing speed or a line style."),
+	TTRC("Insert a music, sound, camera or fade cue."),
+	TTRC("Insert a section header, note, flag command or choice on its own line."),
+	TTRC("Insert a flag ID from flags.json."),
 };
+
+// Always offered in Expression..., before the names found in characters.json.
+static constexpr const char *COMMON_EXPRESSIONS[] = { "Neutral", "Happy", "Sad", "Confused", "Angry", "Surprised" };
+
+static const DialogueSnippet TIMING_SNIPPETS[] = {
+	{ "[WAIT60]", "[WAIT60]", false },
+	{ "[WAIT30]", "[WAIT30]", false },
+	{ "[TEXT_SPEED1]", "[TEXT_SPEED1]", false },
+	{ "[TEXT_SPEED2]", "[TEXT_SPEED2]", false },
+	{ "[TEXT_SPEED3]", "[TEXT_SPEED3]", false },
+	{ "[TEXT_SPEED4]", "[TEXT_SPEED4]", false },
+	{ "[TEXT_SPEED5]", "[TEXT_SPEED5]", false },
+	{ "[AUTO]", "[AUTO]", false },
+	{ "[UNSKIPPABLE]", "[UNSKIPPABLE]", false },
+	{ "[THOUGHT]", "[THOUGHT]", false },
+};
+
+static const DialogueSnippet STAGE_SNIPPETS[] = {
+	{ "[MUSIC: track.ogg]", "[MUSIC: track.ogg]", false },
+	{ "[SFX: sound.ogg]", "[SFX: sound.ogg]", false },
+	{ "[CAMERA: shake]", "[CAMERA: shake]", false },
+	{ "[FADE_OUT]", "[FADE_OUT]", false },
+	{ "[FADE_IN]", "[FADE_IN]", false },
+};
+
+static const DialogueSnippet LOGIC_SNIPPETS[] = {
+	{ "@ Section Title", "@ Section Title", true },
+	{ "# Note", "# ", true },
+	{ "@set flag_id = true", "@set flag_id = true", true },
+	{ "@if flag_id == true", "@if flag_id == true", true },
+	{ "@endif", "@endif", true },
+	{ "@choice \"Option\" -> set flag_id = true", "@choice \"Option\" -> set flag_id = true", true },
+};
+
+static String _capitalize_first(const String &p_text) {
+	return p_text.is_empty() ? p_text : p_text.substr(0, 1).to_upper() + p_text.substr(1);
+}
 
 static String _get_string(const Dictionary &p_dict, const String &p_key) {
 	const Variant value = p_dict.get(p_key, String());
@@ -531,23 +561,86 @@ void StudioDialogueEditor::_fill_fields() {
 	_rebuild_notes();
 }
 
+void StudioDialogueEditor::_add_picker_item(int p_picker, const String &p_label, const String &p_text, bool p_line_start) {
+	OptionButton *picker = pickers[p_picker];
+	picker->add_item(p_label);
+	Dictionary item;
+	item["text"] = p_text;
+	item["line_start"] = p_line_start;
+	picker->set_item_metadata(picker->get_item_count() - 1, item);
+}
+
+void StudioDialogueEditor::_add_picker_placeholder(int p_picker, const String &p_label) {
+	pickers[p_picker]->add_item(p_label);
+	pickers[p_picker]->set_item_disabled(pickers[p_picker]->get_item_count() - 1, true);
+}
+
 void StudioDialogueEditor::_rebuild_pickers() {
-	character_picker->clear();
-	character_picker->add_item(TTR("Insert character..."));
+	for (int p = 0; p < PICKER_MAX; p++) {
+		pickers[p]->clear();
+		pickers[p]->add_item(PICKER_TITLES[p]); // Item 0: the title; picking anything else inserts it.
+	}
+
+	// Characters, and the expression and voice names they use (no duplicates, ignoring case).
+	PackedStringArray expressions_seen;
+	for (const char *expression : COMMON_EXPRESSIONS) {
+		_add_picker_item(PICKER_EXPRESSION, vformat("[%s]", expression), vformat("[%s]", expression), false);
+		expressions_seen.push_back(String(expression).to_lower());
+	}
+	PackedStringArray voices_seen;
 	for (int i = 0; i < characters.size(); i++) {
 		const Dictionary character = characters[i];
-		const String name = _get_string(character, "display_name");
-		character_picker->add_item(name.is_empty() ? _get_string(character, "id") : name);
-	}
-	character_picker->select(0);
+		const String name = _get_string(character, "display_name").is_empty() ? _get_string(character, "id") : _get_string(character, "display_name");
+		_add_picker_item(PICKER_CHARACTER, name, name + ": ", true);
 
-	flag_picker->clear();
-	flag_picker->add_item(TTR("Insert flag..."));
+		const Variant expressions_value = character.get("expressions", Dictionary());
+		const Array expression_names = expressions_value.get_type() == Variant::DICTIONARY ? Dictionary(expressions_value).keys() : Array();
+		for (int j = 0; j < expression_names.size(); j++) {
+			const String expression = _capitalize_first(expression_names[j]);
+			if (!expression.is_empty() && !expressions_seen.has(expression.to_lower())) {
+				_add_picker_item(PICKER_EXPRESSION, vformat("[%s]", expression), vformat("[%s]", expression), false);
+				expressions_seen.push_back(expression.to_lower());
+			}
+		}
+
+		const Variant voices_value = character.get("voices", Dictionary());
+		const Array voice_tags = voices_value.get_type() == Variant::DICTIONARY ? Dictionary(voices_value).keys() : Array();
+		for (int j = 0; j < voice_tags.size(); j++) {
+			const String tag = _capitalize_first(voice_tags[j]);
+			if (tag.is_valid_ascii_identifier() && !voices_seen.has(tag.to_lower())) {
+				_add_picker_item(PICKER_VOICE, vformat(":%s:", tag), vformat(":%s:", tag), false);
+				voices_seen.push_back(tag.to_lower());
+			}
+		}
+	}
+	if (characters.is_empty()) {
+		_add_picker_placeholder(PICKER_CHARACTER, TTR("(none in characters.json)"));
+	}
+	if (voices_seen.is_empty()) {
+		_add_picker_placeholder(PICKER_VOICE, TTR("(no voices in characters.json)"));
+	}
+
+	for (const DialogueSnippet &snippet : TIMING_SNIPPETS) {
+		_add_picker_item(PICKER_TIMING, snippet.label, snippet.text, snippet.line_start);
+	}
+	for (const DialogueSnippet &snippet : STAGE_SNIPPETS) {
+		_add_picker_item(PICKER_STAGE, snippet.label, snippet.text, snippet.line_start);
+	}
+	for (const DialogueSnippet &snippet : LOGIC_SNIPPETS) {
+		_add_picker_item(PICKER_LOGIC, snippet.label, snippet.text, snippet.line_start);
+	}
+
 	const Array flags = flag_defaults.keys();
 	for (int i = 0; i < flags.size(); i++) {
-		flag_picker->add_item(flags[i]);
+		_add_picker_item(PICKER_FLAG, flags[i], flags[i], false);
 	}
-	flag_picker->select(0);
+	if (flags.is_empty()) {
+		_add_picker_placeholder(PICKER_FLAG, TTR("(none in flags.json)"));
+	}
+
+	for (int p = 0; p < PICKER_MAX; p++) {
+		pickers[p]->select(0);
+	}
 }
 
 void StudioDialogueEditor::_rebuild_notes() {
@@ -635,18 +728,15 @@ void StudioDialogueEditor::_insert_snippet(const String &p_text, bool p_line_sta
 	_script_changed();
 }
 
-void StudioDialogueEditor::_character_picked(int p_index) {
-	if (p_index > 0) {
-		_insert_snippet(character_picker->get_item_text(p_index) + ": ", true);
+// Inserts the picked item, then goes back to the title so the same item can be picked again.
+void StudioDialogueEditor::_picker_selected(int p_index, int p_picker) {
+	OptionButton *picker = pickers[p_picker];
+	const Variant item = p_index > 0 ? picker->get_item_metadata(p_index) : Variant();
+	if (item.get_type() == Variant::DICTIONARY) {
+		const Dictionary snippet = item;
+		_insert_snippet(snippet["text"], snippet["line_start"]);
 	}
-	character_picker->select(0);
-}
-
-void StudioDialogueEditor::_flag_picked(int p_index) {
-	if (p_index > 0) {
-		_insert_snippet(flag_picker->get_item_text(p_index), false);
-	}
-	flag_picker->select(0);
+	picker->select(0);
 }
 
 // ---------------------------------------------------------------------------
@@ -663,6 +753,7 @@ void StudioDialogueEditor::_log(const String &p_text) {
 
 void StudioDialogueEditor::_clear_preview() {
 	type_timer->stop();
+	voice_player->stop();
 	typing = false;
 	awaiting_choice = false;
 	auto_advance = false;
@@ -716,6 +807,7 @@ void StudioDialogueEditor::_play_from(int p_line, bool p_section) {
 
 void StudioDialogueEditor::_end_preview(const String &p_message) {
 	type_timer->stop();
+	voice_player->stop();
 	typing = false;
 	auto_wait_ticks = 0;
 	speaker_label->set_text(String());
@@ -886,16 +978,25 @@ void StudioDialogueEditor::_start_line(const String &p_line) {
 	}
 	const String display_name = _get_string(run_character, "display_name");
 	speaker_label->set_text(display_name.is_empty() ? speaker : display_name);
-	if (run_character.is_empty()) {
-		portrait_rect->set_texture(Ref<Texture2D>());
-	} else {
-		_show_portrait(run_character, expression);
-	}
 
 	// Split the text into what's shown and the tags applied along the way.
 	line_text = String();
 	line_events.clear();
 	for (int i = 0; i < text.length(); i++) {
+		// :VoiceTag: (an identifier between colons). Text like 10:30 stays as text.
+		if (text[i] == ':') {
+			const int end = text.find(":", i + 1);
+			const String tag = end > i + 1 ? text.substr(i + 1, end - i - 1) : String();
+			if (tag.is_valid_ascii_identifier()) {
+				TextEvent voice;
+				voice.at = line_text.length();
+				voice.type = EVENT_VOICE;
+				voice.value = tag;
+				line_events.push_back(voice);
+				i = end;
+				continue;
+			}
+		}
 		const int close = text[i] == '[' ? text.find("]", i + 1) : -1;
 		if (close < 0) {
 			line_text += String::chr(text[i]);
@@ -938,6 +1039,21 @@ void StudioDialogueEditor::_start_line(const String &p_line) {
 		i = close;
 	}
 
+	// First face. A face tag at character 0 ("Sora: [Confused]Wait...") replaces the default face,
+	// so neutral never flashes. That tag and everything else at character 0 is applied below.
+	bool leading_expression = false;
+	for (const TextEvent &event : line_events) {
+		if (event.at > 0) {
+			break;
+		}
+		leading_expression = leading_expression || event.type == EVENT_EXPRESSION;
+	}
+	if (run_character.is_empty()) {
+		portrait_rect->set_texture(Ref<Texture2D>());
+	} else if (!leading_expression || !expression.is_empty()) {
+		_show_portrait(run_character, expression);
+	}
+
 	// [THOUGHT] anywhere in the line styles the whole line as inner monologue.
 	bool thought = false;
 	for (const TextEvent &event : line_events) {
@@ -957,6 +1073,7 @@ void StudioDialogueEditor::_start_line(const String &p_line) {
 	typing = true;
 	text_label->set_text(line_text);
 	text_label->set_visible_characters(0);
+	_apply_due_events(); // Tags at character 0 (face, voice, speed, wait) apply before the first frame.
 	type_timer->start();
 }
 
@@ -1002,6 +1119,9 @@ void StudioDialogueEditor::_apply_event(const TextEvent &p_event) {
 		case EVENT_FADE_IN:
 			_log(vformat(TTR("Line %d: fade in (not shown in the preview)"), run_line_number));
 			break;
+		case EVENT_VOICE:
+			_play_voice(p_event.value);
+			break;
 	}
 }
 
@@ -1034,9 +1154,10 @@ void StudioDialogueEditor::_set_thought_style(bool p_thought) {
 }
 
 void StudioDialogueEditor::_finish_line() {
-	// Skipping applies the remaining tags at once, except pauses.
+	// Skipping applies the remaining tags at once, except pauses and voice snippets (so clips don't pile up).
 	for (; next_event < line_events.size(); next_event++) {
-		if (line_events[next_event].type != EVENT_WAIT) {
+		const TextEventType type = line_events[next_event].type;
+		if (type != EVENT_WAIT && type != EVENT_VOICE) {
 			_apply_event(line_events[next_event]);
 		}
 	}
@@ -1089,6 +1210,40 @@ void StudioDialogueEditor::_type_tick() {
 	text_label->set_visible_characters(revealed);
 }
 
+// Plays :VoiceTag: from the speaker's "voices" map (case-insensitive), replacing any clip still playing.
+void StudioDialogueEditor::_play_voice(const String &p_tag) {
+	if (run_character.is_empty()) {
+		_log(vformat(TTR("Line %d: :%s: has no known speaker to play for."), run_line_number, p_tag));
+		return;
+	}
+	const String name = _get_string(run_character, "display_name").is_empty() ? _get_string(run_character, "id") : _get_string(run_character, "display_name");
+	const Variant voices_value = run_character.get("voices", Dictionary());
+	const Dictionary voices = voices_value.get_type() == Variant::DICTIONARY ? Dictionary(voices_value) : Dictionary();
+	String path;
+	const Array tags = voices.keys();
+	for (int i = 0; i < tags.size(); i++) {
+		if (String(tags[i]).to_lower() == p_tag.to_lower()) {
+			path = _get_string(voices, tags[i]);
+		}
+	}
+	if (path.is_empty()) {
+		_log(vformat(TTR("Line %d: %s has no \"%s\" voice in characters.json."), run_line_number, name, p_tag));
+		return;
+	}
+	Ref<AudioStream> stream;
+	if (ResourceLoader::exists(path, "AudioStream")) {
+		stream = ResourceLoader::load(path, "AudioStream");
+	}
+	if (stream.is_null()) {
+		_log(vformat(TTR("Line %d: can't load the voice clip %s."), run_line_number, path));
+		return;
+	}
+	voice_player->stop();
+	voice_player->set_stream(stream);
+	voice_player->play();
+	_log(vformat(TTR("Line %d: voice %s (%s)"), run_line_number, p_tag, path.get_file()));
+}
+
 void StudioDialogueEditor::_show_portrait(const Dictionary &p_character, const String &p_expression) {
 	const String sheet = _get_string(p_character, "portrait_sheet");
 	// Assigned in an if, not a ?: expression: Ref<Resource> and Ref<Texture2D> have no common type (MSVC C2445).
@@ -1135,6 +1290,7 @@ void StudioDialogueEditor::_notification(int p_what) {
 	if (p_what == NOTIFICATION_VISIBILITY_CHANGED) {
 		if (!is_visible_in_tree()) {
 			type_timer->stop();
+			voice_player->stop();
 			return;
 		}
 		_load_project_data();
@@ -1267,24 +1423,15 @@ StudioDialogueEditor::StudioDialogueEditor() {
 	notes_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioDialogueEditor::_info_text_changed));
 	notes_row->add_child(notes_edit);
 
-	// Tag bar: quick-insert buttons, then character and flag pickers. Wraps on narrow screens.
+	// Tag bar: seven categorized dropdowns. Wraps on narrow screens.
 	HFlowContainer *tag_bar = memnew(HFlowContainer);
 	center->add_child(tag_bar);
-	for (const DialogueSnippet &snippet : SNIPPETS) {
-		Button *button = memnew(Button);
-		button->set_text(snippet.label);
-		button->set_tooltip_text(vformat(TTR("Insert %s"), snippet.text));
-		button->connect(SceneStringName(pressed), callable_mp(this, &StudioDialogueEditor::_insert_snippet).bind(String(snippet.text), snippet.line_start));
-		tag_bar->add_child(button);
+	for (int p = 0; p < PICKER_MAX; p++) {
+		pickers[p] = memnew(OptionButton);
+		pickers[p]->set_tooltip_text(PICKER_TOOLTIPS[p]);
+		pickers[p]->connect(SceneStringName(item_selected), callable_mp(this, &StudioDialogueEditor::_picker_selected).bind(p));
+		tag_bar->add_child(pickers[p]);
 	}
-	character_picker = memnew(OptionButton);
-	character_picker->set_tooltip_text(TTRC("Start a line for a character from characters.json."));
-	character_picker->connect(SceneStringName(item_selected), callable_mp(this, &StudioDialogueEditor::_character_picked));
-	tag_bar->add_child(character_picker);
-	flag_picker = memnew(OptionButton);
-	flag_picker->set_tooltip_text(TTRC("Insert a flag ID from flags.json."));
-	flag_picker->connect(SceneStringName(item_selected), callable_mp(this, &StudioDialogueEditor::_flag_picked));
-	tag_bar->add_child(flag_picker);
 
 	script_edit = memnew(TextEdit);
 	script_edit->set_v_size_flags(SIZE_EXPAND_FILL);
@@ -1372,6 +1519,9 @@ StudioDialogueEditor::StudioDialogueEditor() {
 	type_timer->set_wait_time(1.0 / PREVIEW_FPS);
 	type_timer->connect("timeout", callable_mp(this, &StudioDialogueEditor::_type_tick));
 	add_child(type_timer);
+
+	voice_player = memnew(AudioStreamPlayer);
+	add_child(voice_player);
 
 	file_dialog = memnew(EditorFileDialog);
 	file_dialog->set_access(FileDialog::ACCESS_FILESYSTEM); // Proofreading copies can live outside the project.

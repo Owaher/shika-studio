@@ -40,6 +40,7 @@
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
 #include "editor/themes/editor_scale.h"
+#include "scene/audio/audio_stream_player.h"
 #include "scene/gui/button.h"
 #include "scene/gui/check_box.h"
 #include "scene/gui/control.h"
@@ -54,6 +55,7 @@
 #include "scene/gui/texture_rect.h"
 #include "scene/main/timer.h"
 #include "scene/scene_string_names.h"
+#include "servers/audio/audio_stream.h"
 
 static constexpr const char *CHARACTERS_PATH = "res://data/characters.json";
 static constexpr int DEFAULT_COLUMNS = 13;
@@ -150,6 +152,20 @@ static void _normalize_character(Dictionary &r_character) {
 	}
 	r_character["expressions"] = expressions;
 
+	// Optional voice snippets: lowercase tag -> audio path. Older files load with {}.
+	const Variant voices_value = r_character.get("voices", Dictionary());
+	const Dictionary voices_in = voices_value.get_type() == Variant::DICTIONARY ? Dictionary(voices_value) : Dictionary();
+	Dictionary voices;
+	const Array voice_tags = voices_in.keys();
+	for (int i = 0; i < voice_tags.size(); i++) {
+		const String tag = voice_tags[i].get_type() == Variant::STRING ? String(voice_tags[i]).to_lower() : String();
+		const Variant path = voices_in[voice_tags[i]];
+		if (tag.is_valid_ascii_identifier() && path.get_type() == Variant::STRING) {
+			voices[tag] = path;
+		}
+	}
+	r_character["voices"] = voices;
+
 	r_character["rpg_sprite_sheet"] = _get_string(r_character, "rpg_sprite_sheet");
 	r_character["notes"] = _get_string(r_character, "notes");
 }
@@ -158,6 +174,10 @@ static String _character_label(const Dictionary &p_character) {
 	const String id = p_character.get("id", String());
 	const String display_name = p_character.get("display_name", String());
 	return display_name.is_empty() ? id : vformat("%s (%s)", display_name, id);
+}
+
+static String _voice_label(const String &p_tag, const String &p_path) {
+	return vformat("%s - %s", p_tag, p_path.is_empty() ? TTR("(no file)") : p_path.get_file());
 }
 
 static String _animation_label(const Dictionary &p_animation) {
@@ -340,6 +360,7 @@ void StudioCharactersPage::_fill_character_fields() {
 		portrait_texture.unref();
 		sheet_rect->set_texture(Ref<Texture2D>());
 		preview_timer->stop();
+		voice_preview_player->stop();
 		return;
 	}
 
@@ -369,6 +390,8 @@ void StudioCharactersPage::_fill_character_fields() {
 	portrait_texture = _load_texture(character["portrait_sheet"]);
 	_update_frame_size_label();
 	_update_portrait_previews();
+	_rebuild_voice_list();
+	_select_voice(-1); // Also stops any clip that's playing.
 
 	_rebuild_animation_list();
 	const Array animations = character["animations"];
@@ -448,6 +471,7 @@ void StudioCharactersPage::_new_character() {
 	character["animations"] = animations;
 	character["portrait_sheet"] = "";
 	character["expressions"] = expressions;
+	character["voices"] = Dictionary();
 	character["rpg_sprite_sheet"] = "";
 	character["notes"] = "";
 
@@ -674,7 +698,16 @@ void StudioCharactersPage::_expression_changed(const String &p_text, int p_slot)
 
 void StudioCharactersPage::_browse(int p_target) {
 	browse_target = BrowseTarget(p_target);
-	const String current = (browse_target == BROWSE_SPRITE_SHEET ? sprite_sheet_edit : portrait_sheet_edit)->get_text().strip_edges();
+	LineEdit *edit = browse_target == BROWSE_SPRITE_SHEET ? sprite_sheet_edit : (browse_target == BROWSE_PORTRAIT_SHEET ? portrait_sheet_edit : voice_file_edit);
+	file_dialog->clear_filters();
+	if (browse_target == BROWSE_VOICE_FILE) {
+		file_dialog->set_title(TTRC("Choose a Voice Clip"));
+		file_dialog->add_filter("*.ogg, *.wav, *.mp3", TTRC("Audio Files"));
+	} else {
+		file_dialog->set_title(TTRC("Choose a PNG Sheet"));
+		file_dialog->add_filter("*.png", TTRC("PNG Images"));
+	}
+	const String current = edit->get_text().strip_edges();
 	if (!current.is_empty()) {
 		file_dialog->set_current_path(current);
 	} else {
@@ -687,10 +720,146 @@ void StudioCharactersPage::_file_selected(const String &p_path) {
 	if (browse_target == BROWSE_SPRITE_SHEET) {
 		sprite_sheet_edit->set_text(p_path);
 		_sprite_sheet_changed(p_path);
-	} else {
+	} else if (browse_target == BROWSE_PORTRAIT_SHEET) {
 		portrait_sheet_edit->set_text(p_path);
 		_portrait_sheet_changed(p_path);
+	} else {
+		voice_file_edit->set_text(p_path);
+		_voice_file_changed(p_path);
 	}
+}
+
+Dictionary StudioCharactersPage::_get_voices() const {
+	return _get_current_character().get("voices", Dictionary());
+}
+
+void StudioCharactersPage::_rebuild_voice_list() {
+	voice_list->clear();
+	const Dictionary voices = _get_voices();
+	const Array tags = voices.keys();
+	for (int i = 0; i < tags.size(); i++) {
+		voice_list->add_item(_voice_label(tags[i], voices[tags[i]]));
+	}
+}
+
+void StudioCharactersPage::_select_voice(int p_index) {
+	current_voice = p_index;
+	voice_preview_player->stop();
+	if (p_index >= 0) {
+		voice_list->select(p_index);
+		voice_list->ensure_current_is_visible();
+	} else {
+		voice_list->deselect_all();
+	}
+	voice_fields->set_visible(p_index >= 0);
+	remove_voice_button->set_disabled(p_index < 0);
+	play_voice_button->set_disabled(p_index < 0);
+	if (p_index < 0) {
+		return;
+	}
+	const Dictionary voices = _get_voices();
+	const String tag = voices.keys()[p_index];
+	updating_fields = true;
+	voice_tag_edit->set_text(tag);
+	voice_file_edit->set_text(voices[tag]);
+	updating_fields = false;
+}
+
+void StudioCharactersPage::_voice_selected(int p_index) {
+	_select_voice(p_index);
+}
+
+void StudioCharactersPage::_add_voice() {
+	Dictionary voices = _get_voices();
+	if (_get_current_character().is_empty()) {
+		return;
+	}
+	String tag;
+	for (int n = 1;; n++) {
+		tag = "voice_" + itos(n);
+		if (!voices.has(tag)) {
+			break;
+		}
+	}
+	voices[tag] = "";
+	_rebuild_voice_list();
+	_select_voice(voices.size() - 1);
+	_set_dirty(true);
+	voice_tag_edit->grab_focus();
+	voice_tag_edit->select_all();
+}
+
+void StudioCharactersPage::_remove_voice() {
+	Dictionary voices = _get_voices();
+	if (current_voice < 0 || current_voice >= voices.size()) {
+		return;
+	}
+	voices.erase(voices.keys()[current_voice]);
+	_rebuild_voice_list();
+	_select_voice(MIN(current_voice, voices.size() - 1));
+	_set_dirty(true);
+}
+
+// Renames the tag in place, keeping its position. Half-typed or duplicate names wait until they're valid.
+void StudioCharactersPage::_voice_tag_changed(const String &p_text) {
+	Dictionary character = _get_current_character();
+	const Dictionary voices = _get_voices();
+	if (updating_fields || character.is_empty() || current_voice < 0 || current_voice >= voices.size()) {
+		return;
+	}
+	const Array tags = voices.keys();
+	const String old_tag = tags[current_voice];
+	const String new_tag = p_text.strip_edges().to_lower();
+	if (new_tag == old_tag) {
+		return;
+	}
+	if (!new_tag.is_valid_ascii_identifier()) {
+		_set_status(TTR("Voice tags use letters, digits and _, with no spaces, and can't start with a digit (for example \"surprise\")."));
+		return;
+	}
+	if (voices.has(new_tag)) {
+		_set_status(vformat(TTR("This character already has a \"%s\" voice."), new_tag));
+		return;
+	}
+	Dictionary renamed;
+	for (int i = 0; i < tags.size(); i++) {
+		renamed[i == current_voice ? Variant(new_tag) : tags[i]] = voices[tags[i]];
+	}
+	character["voices"] = renamed;
+	voice_list->set_item_text(current_voice, _voice_label(new_tag, renamed[new_tag]));
+	_set_dirty(true);
+}
+
+void StudioCharactersPage::_voice_file_changed(const String &p_text) {
+	Dictionary voices = _get_voices();
+	if (updating_fields || current_voice < 0 || current_voice >= voices.size()) {
+		return;
+	}
+	const String tag = voices.keys()[current_voice];
+	voices[tag] = p_text.strip_edges();
+	voice_list->set_item_text(current_voice, _voice_label(tag, voices[tag]));
+	voice_preview_player->stop();
+	_set_dirty(true);
+}
+
+void StudioCharactersPage::_play_voice() {
+	const Dictionary voices = _get_voices();
+	if (current_voice < 0 || current_voice >= voices.size()) {
+		return;
+	}
+	const String path = voices[voices.keys()[current_voice]];
+	Ref<AudioStream> stream;
+	if (!path.is_empty() && ResourceLoader::exists(path, "AudioStream")) {
+		stream = ResourceLoader::load(path, "AudioStream");
+	}
+	if (stream.is_null()) {
+		_set_status(path.is_empty() ? TTR("Choose an audio file for this voice first.") : vformat(TTR("Can't load %s. Check that the file exists and has been imported."), path));
+		return;
+	}
+	voice_preview_player->stop();
+	voice_preview_player->set_stream(stream);
+	voice_preview_player->play();
+	_set_status(vformat(TTR("Playing %s."), path.get_file()));
 }
 
 void StudioCharactersPage::_restart_preview() {
@@ -960,6 +1129,7 @@ void StudioCharactersPage::_notification(int p_what) {
 	if (p_what == NOTIFICATION_VISIBILITY_CHANGED) {
 		if (!is_visible_in_tree()) {
 			preview_timer->stop();
+			voice_preview_player->stop();
 		} else if (!dirty) {
 			_load_from_disk(); // Pick up edits made outside Studio. Unsaved edits are kept.
 		} else {
@@ -1252,11 +1422,66 @@ StudioCharactersPage::StudioCharactersPage() {
 		cell->add_child(expression_edits[slot]);
 	}
 
+	// Voice snippets, used in dialogue as :Tag:.
+	right->add_child(memnew(HSeparator));
+	Label *voices_heading = memnew(Label);
+	voices_heading->set_text(TTRC("Voice Snippets"));
+	right->add_child(voices_heading);
+
+	voice_list = memnew(ItemList);
+	voice_list->set_custom_minimum_size(Size2(0, 90) * EDSCALE);
+	voice_list->connect(SceneStringName(item_selected), callable_mp(this, &StudioCharactersPage::_voice_selected));
+	right->add_child(voice_list);
+
+	HBoxContainer *voice_buttons = memnew(HBoxContainer);
+	right->add_child(voice_buttons);
+	Button *add_voice_button = memnew(Button);
+	add_voice_button->set_text(TTRC("+ Voice"));
+	add_voice_button->connect(SceneStringName(pressed), callable_mp(this, &StudioCharactersPage::_add_voice));
+	voice_buttons->add_child(add_voice_button);
+	remove_voice_button = memnew(Button);
+	remove_voice_button->set_text(TTRC("Remove"));
+	remove_voice_button->connect(SceneStringName(pressed), callable_mp(this, &StudioCharactersPage::_remove_voice));
+	voice_buttons->add_child(remove_voice_button);
+	play_voice_button = memnew(Button);
+	play_voice_button->set_text(TTRC("Play"));
+	play_voice_button->connect(SceneStringName(pressed), callable_mp(this, &StudioCharactersPage::_play_voice));
+	voice_buttons->add_child(play_voice_button);
+
+	voice_fields = memnew(VBoxContainer);
+	right->add_child(voice_fields);
+	GridContainer *voice_grid = memnew(GridContainer);
+	voice_grid->set_columns(2);
+	voice_fields->add_child(voice_grid);
+
+	voice_tag_edit = memnew(LineEdit);
+	voice_tag_edit->set_placeholder("surprise");
+	voice_tag_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioCharactersPage::_voice_tag_changed));
+	_add_field_row(voice_grid, TTRC("Tag Name"), voice_tag_edit);
+
+	HBoxContainer *voice_file_row = memnew(HBoxContainer);
+	voice_file_edit = memnew(LineEdit);
+	voice_file_edit->set_h_size_flags(SIZE_EXPAND_FILL);
+	voice_file_edit->set_placeholder("res://characters/nova_surprise.ogg");
+	voice_file_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioCharactersPage::_voice_file_changed));
+	voice_file_row->add_child(voice_file_edit);
+	Button *voice_browse = memnew(Button);
+	voice_browse->set_text(TTRC("Browse..."));
+	voice_browse->connect(SceneStringName(pressed), callable_mp(this, &StudioCharactersPage::_browse).bind(int(BROWSE_VOICE_FILE)));
+	voice_file_row->add_child(voice_browse);
+	_add_field_row(voice_grid, TTRC("Audio File"), voice_file_row);
+
+	Label *voice_hint = memnew(Label);
+	voice_hint->set_text(TTRC("Use :Tag: in dialogue lines to play a snippet, for example :Surprise:."));
+	voice_hint->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	voice_fields->add_child(voice_hint);
+
+	voice_preview_player = memnew(AudioStreamPlayer);
+	add_child(voice_preview_player);
+
 	file_dialog = memnew(EditorFileDialog);
-	file_dialog->set_title(TTRC("Choose a PNG Sheet"));
 	file_dialog->set_file_mode(FileDialog::FILE_MODE_OPEN_FILE);
 	file_dialog->set_access(FileDialog::ACCESS_RESOURCES);
-	file_dialog->add_filter("*.png", TTRC("PNG Images"));
 	file_dialog->connect("file_selected", callable_mp(this, &StudioCharactersPage::_file_selected));
 	add_child(file_dialog);
 

@@ -34,6 +34,7 @@
 #include "scene/resources/atlas_texture.h"
 #include "scene/resources/font.h"
 
+class AudioStreamPlayer;
 class Button;
 class CheckBox;
 class ConfirmationDialog;
@@ -63,6 +64,18 @@ class StudioDialogueEditor : public HBoxContainer {
 		PENDING_PREPARE, // Open or prepare pending_prepare_id (from a scene trigger).
 	};
 
+	// Tag bar dropdowns, in display order.
+	enum Picker {
+		PICKER_CHARACTER,
+		PICKER_EXPRESSION,
+		PICKER_VOICE,
+		PICKER_TIMING,
+		PICKER_STAGE,
+		PICKER_LOGIC,
+		PICKER_FLAG,
+		PICKER_MAX,
+	};
+
 	// A tag inside a dialogue line, applied when the typewriter reaches character `at`.
 	enum TextEventType {
 		EVENT_WAIT,
@@ -76,6 +89,7 @@ class StudioDialogueEditor : public HBoxContainer {
 		EVENT_MUSIC,
 		EVENT_FADE_OUT,
 		EVENT_FADE_IN,
+		EVENT_VOICE, // :VoiceTag:
 	};
 
 	struct TextEvent {
@@ -120,8 +134,7 @@ class StudioDialogueEditor : public HBoxContainer {
 	LineEdit *scene_id_edit = nullptr;
 	CheckBox *lock_movement_check = nullptr;
 	LineEdit *notes_edit = nullptr;
-	OptionButton *character_picker = nullptr;
-	OptionButton *flag_picker = nullptr;
+	OptionButton *pickers[PICKER_MAX] = {};
 	TextEdit *script_edit = nullptr;
 
 	// Right column: live dialogue-box preview.
@@ -135,6 +148,7 @@ class StudioDialogueEditor : public HBoxContainer {
 	ItemList *sections_list = nullptr;
 	Label *preview_log_label = nullptr;
 	Timer *type_timer = nullptr;
+	AudioStreamPlayer *voice_player = nullptr; // Plays :VoiceTag: snippets.
 	Ref<FontVariation> thought_font; // Slanted editor font for [THOUGHT] lines.
 
 	// Preview state.
@@ -195,8 +209,9 @@ class StudioDialogueEditor : public HBoxContainer {
 	void _note_selected(int p_index);
 	void _section_selected(int p_index);
 	void _insert_snippet(const String &p_text, bool p_line_start);
-	void _character_picked(int p_index);
-	void _flag_picked(int p_index);
+	void _add_picker_item(int p_picker, const String &p_label, const String &p_text, bool p_line_start);
+	void _add_picker_placeholder(int p_picker, const String &p_label);
+	void _picker_selected(int p_index, int p_picker);
 
 	// Preview.
 	void _log(const String &p_text);
@@ -215,6 +230,7 @@ class StudioDialogueEditor : public HBoxContainer {
 	void _finish_line();
 	void _type_tick();
 	void _show_portrait(const Dictionary &p_character, const String &p_expression);
+	void _play_voice(const String &p_tag);
 	void _clear_preview();
 
 protected:

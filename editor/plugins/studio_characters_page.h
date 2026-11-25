@@ -33,6 +33,7 @@
 #include "scene/gui/box_container.h"
 #include "scene/resources/atlas_texture.h"
 
+class AudioStreamPlayer;
 class Button;
 class CheckBox;
 class EditorFileDialog;
@@ -52,6 +53,7 @@ class StudioCharactersPage : public HBoxContainer {
 	enum BrowseTarget {
 		BROWSE_SPRITE_SHEET,
 		BROWSE_PORTRAIT_SHEET,
+		BROWSE_VOICE_FILE,
 	};
 
 	static constexpr int PORTRAIT_COLUMNS = 4;
@@ -117,6 +119,16 @@ class StudioCharactersPage : public HBoxContainer {
 	TextureRect *portrait_rects[PORTRAIT_SLOTS] = {};
 	Ref<AtlasTexture> portrait_atlases[PORTRAIT_SLOTS];
 
+	// Voice snippets: the character's "voices" map (tag -> audio path).
+	ItemList *voice_list = nullptr;
+	Button *remove_voice_button = nullptr;
+	Button *play_voice_button = nullptr;
+	VBoxContainer *voice_fields = nullptr;
+	LineEdit *voice_tag_edit = nullptr;
+	LineEdit *voice_file_edit = nullptr;
+	AudioStreamPlayer *voice_preview_player = nullptr;
+	int current_voice = -1;
+
 	EditorFileDialog *file_dialog = nullptr;
 	BrowseTarget browse_target = BROWSE_SPRITE_SHEET;
 
@@ -157,6 +169,16 @@ class StudioCharactersPage : public HBoxContainer {
 	void _show_preview_frame();
 	void _update_portrait_previews();
 	void _update_preview_timer();
+
+	Dictionary _get_voices() const;
+	void _rebuild_voice_list();
+	void _select_voice(int p_index);
+	void _voice_selected(int p_index);
+	void _add_voice();
+	void _remove_voice();
+	void _voice_tag_changed(const String &p_text);
+	void _voice_file_changed(const String &p_text);
+	void _play_voice();
 
 	bool _get_sheet_layout(Rect2 &r_cell_area, Size2 &r_cell_size, int &r_columns, int &r_rows) const;
 	void _sheet_overlay_draw();
