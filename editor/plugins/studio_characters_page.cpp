@@ -167,6 +167,8 @@ static void _normalize_character(Dictionary &r_character) {
 	r_character["voices"] = voices;
 
 	r_character["rpg_sprite_sheet"] = _get_string(r_character, "rpg_sprite_sheet");
+	r_character["rpg_columns"] = CLAMP(_get_int(r_character, "rpg_columns", 3), 1, 64);
+	r_character["rpg_rows"] = CLAMP(_get_int(r_character, "rpg_rows", 4), 1, 64);
 	r_character["notes"] = _get_string(r_character, "notes");
 }
 
@@ -175,6 +177,8 @@ static String _character_label(const Dictionary &p_character) {
 	const String display_name = p_character.get("display_name", String());
 	return display_name.is_empty() ? id : vformat("%s (%s)", display_name, id);
 }
+
+static constexpr const char *RPG_DIRECTION_LABELS[] = { TTRC("Down"), TTRC("Left"), TTRC("Right"), TTRC("Up") };
 
 static String _voice_label(const String &p_tag, const String &p_path) {
 	return vformat("%s - %s", p_tag, p_path.is_empty() ? TTR("(no file)") : p_path.get_file());
@@ -361,6 +365,7 @@ void StudioCharactersPage::_fill_character_fields() {
 		sheet_rect->set_texture(Ref<Texture2D>());
 		preview_timer->stop();
 		voice_preview_player->stop();
+		rpg_texture.unref();
 		return;
 	}
 
@@ -373,6 +378,9 @@ void StudioCharactersPage::_fill_character_fields() {
 	fps_spin->set_value_no_signal(character["fps"]);
 	left_facing_option->select(bool(character["flip_left"]) ? 0 : 1);
 	portrait_sheet_edit->set_text(character["portrait_sheet"]);
+	rpg_sheet_edit->set_text(character["rpg_sprite_sheet"]);
+	rpg_columns_spin->set_value_no_signal(character["rpg_columns"]);
+	rpg_rows_spin->set_value_no_signal(character["rpg_rows"]);
 
 	const Dictionary expressions = character["expressions"];
 	for (int slot = 0; slot < PORTRAIT_SLOTS; slot++) {
@@ -390,6 +398,8 @@ void StudioCharactersPage::_fill_character_fields() {
 	portrait_texture = _load_texture(character["portrait_sheet"]);
 	_update_frame_size_label();
 	_update_portrait_previews();
+	rpg_texture = _load_texture(character["rpg_sprite_sheet"]);
+	_update_rpg_preview();
 	_rebuild_voice_list();
 	_select_voice(-1); // Also stops any clip that's playing.
 
@@ -473,6 +483,8 @@ void StudioCharactersPage::_new_character() {
 	character["expressions"] = expressions;
 	character["voices"] = Dictionary();
 	character["rpg_sprite_sheet"] = "";
+	character["rpg_columns"] = 3;
+	character["rpg_rows"] = 4;
 	character["notes"] = "";
 
 	characters.push_back(character);
@@ -698,7 +710,14 @@ void StudioCharactersPage::_expression_changed(const String &p_text, int p_slot)
 
 void StudioCharactersPage::_browse(int p_target) {
 	browse_target = BrowseTarget(p_target);
-	LineEdit *edit = browse_target == BROWSE_SPRITE_SHEET ? sprite_sheet_edit : (browse_target == BROWSE_PORTRAIT_SHEET ? portrait_sheet_edit : voice_file_edit);
+	LineEdit *edit = voice_file_edit;
+	if (browse_target == BROWSE_SPRITE_SHEET) {
+		edit = sprite_sheet_edit;
+	} else if (browse_target == BROWSE_PORTRAIT_SHEET) {
+		edit = portrait_sheet_edit;
+	} else if (browse_target == BROWSE_RPG_SHEET) {
+		edit = rpg_sheet_edit;
+	}
 	file_dialog->clear_filters();
 	if (browse_target == BROWSE_VOICE_FILE) {
 		file_dialog->set_title(TTRC("Choose a Voice Clip"));
@@ -723,9 +742,61 @@ void StudioCharactersPage::_file_selected(const String &p_path) {
 	} else if (browse_target == BROWSE_PORTRAIT_SHEET) {
 		portrait_sheet_edit->set_text(p_path);
 		_portrait_sheet_changed(p_path);
+	} else if (browse_target == BROWSE_RPG_SHEET) {
+		rpg_sheet_edit->set_text(p_path);
+		_rpg_sheet_changed(p_path);
 	} else {
 		voice_file_edit->set_text(p_path);
 		_voice_file_changed(p_path);
+	}
+}
+
+void StudioCharactersPage::_rpg_sheet_changed(const String &p_text) {
+	Dictionary character = _get_current_character();
+	if (updating_fields || character.is_empty()) {
+		return;
+	}
+	character["rpg_sprite_sheet"] = p_text.strip_edges();
+	rpg_texture = _load_texture(character["rpg_sprite_sheet"]);
+	_update_rpg_preview();
+	_set_dirty(true);
+}
+
+void StudioCharactersPage::_rpg_grid_changed(double p_value) {
+	Dictionary character = _get_current_character();
+	if (updating_fields || character.is_empty()) {
+		return;
+	}
+	character["rpg_columns"] = int(rpg_columns_spin->get_value());
+	character["rpg_rows"] = int(rpg_rows_spin->get_value());
+	_update_rpg_preview();
+	_set_dirty(true);
+}
+
+// Frame 0 of each direction's row: Down, Left, Right, Up (MZ order).
+void StudioCharactersPage::_update_rpg_preview() {
+	const Dictionary character = _get_current_character();
+	const String sheet = character.get("rpg_sprite_sheet", String());
+	const int columns = character.get("rpg_columns", 3);
+	const int rows = character.get("rpg_rows", 4);
+	const Size2 frame = rpg_texture.is_valid() ? Size2(rpg_texture->get_width() / columns, rpg_texture->get_height() / rows) : Size2();
+	if (rpg_texture.is_null()) {
+		rpg_info_label->set_text(sheet.is_empty() ? TTR("Optional: a top-down sheet for RPG maps, for example res://characters/nova_rpg.png.") : vformat(TTR("Can't load %s. Check that the file exists and has been imported."), sheet));
+	} else {
+		String text = vformat(TTR("Frame size: %d x %d px (%d columns x %d rows)"), int(frame.x), int(frame.y), columns, rows);
+		if (rpg_texture->get_width() % columns != 0 || rpg_texture->get_height() % rows != 0) {
+			text += "\n" + TTR("The sheet doesn't divide evenly by this grid, so check Columns and Rows.");
+		}
+		rpg_info_label->set_text(text);
+	}
+	for (int d = 0; d < RPG_DIRECTIONS; d++) {
+		if (rpg_texture.is_valid() && frame.x > 0 && frame.y > 0 && d < rows) {
+			rpg_preview_atlases[d]->set_atlas(rpg_texture);
+			rpg_preview_atlases[d]->set_region(Rect2(Vector2(0, d * frame.y), frame));
+			rpg_preview_rects[d]->set_texture(rpg_preview_atlases[d]);
+		} else {
+			rpg_preview_rects[d]->set_texture(Ref<Texture2D>());
+		}
 	}
 }
 
@@ -1240,6 +1311,59 @@ StudioCharactersPage::StudioCharactersPage() {
 	frame_size_label = memnew(Label);
 	frame_size_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	middle->add_child(frame_size_label);
+
+	// RPG chibi sprite sheet: top-down, one row per direction.
+	middle->add_child(memnew(HSeparator));
+	Label *rpg_heading = memnew(Label);
+	rpg_heading->set_text(TTRC("RPG Chibi Sprite Sheet"));
+	middle->add_child(rpg_heading);
+	GridContainer *rpg_grid = memnew(GridContainer);
+	rpg_grid->set_columns(2);
+	middle->add_child(rpg_grid);
+
+	HBoxContainer *rpg_row = memnew(HBoxContainer);
+	rpg_sheet_edit = memnew(LineEdit);
+	rpg_sheet_edit->set_h_size_flags(SIZE_EXPAND_FILL);
+	rpg_sheet_edit->set_placeholder("res://characters/nova_rpg.png");
+	rpg_sheet_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioCharactersPage::_rpg_sheet_changed));
+	rpg_row->add_child(rpg_sheet_edit);
+	Button *rpg_browse = memnew(Button);
+	rpg_browse->set_text(TTRC("Browse..."));
+	rpg_browse->connect(SceneStringName(pressed), callable_mp(this, &StudioCharactersPage::_browse).bind(int(BROWSE_RPG_SHEET)));
+	rpg_row->add_child(rpg_browse);
+	_add_field_row(rpg_grid, TTRC("RPG Sheet"), rpg_row);
+
+	rpg_columns_spin = _make_spin(1, 64);
+	rpg_columns_spin->set_tooltip_text(TTRC("Frames per direction (MZ sheets use 3)."));
+	rpg_columns_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioCharactersPage::_rpg_grid_changed));
+	_add_field_row(rpg_grid, TTRC("Columns"), rpg_columns_spin);
+
+	rpg_rows_spin = _make_spin(1, 64);
+	rpg_rows_spin->set_tooltip_text(TTRC("One row per direction: down, left, right, up."));
+	rpg_rows_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioCharactersPage::_rpg_grid_changed));
+	_add_field_row(rpg_grid, TTRC("Rows"), rpg_rows_spin);
+
+	rpg_info_label = memnew(Label);
+	rpg_info_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	middle->add_child(rpg_info_label);
+
+	HBoxContainer *rpg_preview_row = memnew(HBoxContainer);
+	middle->add_child(rpg_preview_row);
+	for (int d = 0; d < RPG_DIRECTIONS; d++) {
+		VBoxContainer *cell = memnew(VBoxContainer);
+		rpg_preview_row->add_child(cell);
+		rpg_preview_atlases[d].instantiate();
+		rpg_preview_rects[d] = memnew(TextureRect);
+		rpg_preview_rects[d]->set_custom_minimum_size(Size2(56, 72) * EDSCALE);
+		rpg_preview_rects[d]->set_expand_mode(TextureRect::EXPAND_IGNORE_SIZE);
+		rpg_preview_rects[d]->set_stretch_mode(TextureRect::STRETCH_KEEP_ASPECT_CENTERED);
+		rpg_preview_rects[d]->set_texture_filter(TEXTURE_FILTER_NEAREST);
+		cell->add_child(rpg_preview_rects[d]);
+		Label *direction = memnew(Label);
+		direction->set_text(RPG_DIRECTION_LABELS[d]);
+		direction->set_horizontal_alignment(HORIZONTAL_ALIGNMENT_CENTER);
+		cell->add_child(direction);
+	}
 
 	middle->add_child(memnew(HSeparator));
 

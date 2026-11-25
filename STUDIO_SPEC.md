@@ -76,7 +76,7 @@ Character data decisions (resolved 2026-11-25)
 - Frame grid: each sprite sheet sets its Columns and Rows. Frame width and height are calculated from the sheet size (for example, an 832x512 sheet with 13 columns and 4 rows gives 64x128 px frames).
 - Portraits: a separate MZ-style portrait sheet, 4 columns by 2 rows of 144x144 px cells (slots 0-7). Each slot maps to an expression name (neutral, happy, sad, confused, and so on).
 - Naming rule for characters: IDs use `<installment>_char_<name>` (for example `rm_char_nova`). Files are `res://characters/<name>_sprites.png`, `res://characters/<name>_portraits.png`, and optionally `res://characters/<name>_rpg.png`.
-- RPG link: the character record in `res://data/characters.json` has an optional `rpg_sprite_sheet` string field. It's empty by default for now.
+- RPG link: the character record in `res://data/characters.json` has an optional `rpg_sprite_sheet` string field (`res://characters/<name>_rpg.png`) for the top-down 4-direction chibi sprite. It's empty by default. The sheet's grid is set by `rpg_columns` (default 3, the frames per direction) and `rpg_rows` (default 4, one row per direction in MZ order: down, left, right, up). Frame size is calculated from the sheet.
 - Voices: each character record can have an optional `voices` dictionary that maps lowercase voice tag names (for example `"surprise"`, `"laugh"`, `"sigh"`) to audio file paths (`.ogg`, `.wav` or `.mp3`, kept in `res://characters/`). It's empty (`{}`) by default, and older files without it load as empty.
 - Picked frames: each animation can have an optional `frames` list of integer cell indices (`row * columns + col`). It's empty by default. When it isn't empty, those cells play in order instead of Row, Start Frame and Frame Count.
 
@@ -89,6 +89,24 @@ Exploration (RPG) mode
 - Painted collision per tile; "walk behind" areas
 - RPG character sprites: 3 frames per direction, linked to the same character record as the story sprite
 - Quest markers on the map
+
+Map format decisions (resolved 2026-11-25)
+- Map IDs follow `<installment>_ch<NN>_map_<slug>` (for example `rm_ch01_map_dorm_hall`).
+- Each map is saved as tab-indented JSON at `res://maps/<map_id>.json` with:
+  - `schema_version: 1`, `id`, `title`, `chapter`
+  - `tile_size` (default 48), `width` (default 50) and `height` (default 50), in tiles
+  - `tileset` (a PNG path) and `music`
+  - `layers`: an ordered array of tile layers, bottom to top, each `{ "name": "Ground", "visible": true, "tiles": [[...]] }`, where `tiles` is a 2D array of tile indices with -1 for an empty tile. New maps have one layer, `Ground`. Extra layers (for example carpets or decor over floors) can be added, reordered and hidden. Older maps with a single `ground` 2D array open as one `Ground` layer.
+  - `collision`: a 2D array of 0/1 passability
+  - `props`, `characters`, `spawns` and `triggers`
+  - `exits`, each with `target_type` (`"map"` or `"scene"`), `target_id`, `target_spawn`, `locked_message` and `transition`
+- Grids: each layer's `tiles` and `collision` have `height` rows of `width` cells. They're written one row per line so maps stay readable in git. A tile index counts tileset cells left to right, then top to bottom (`row * columns + col`).
+- Units: cast, spawns, exits and triggers use tile coordinates, where `x`/`y` is the top-left tile and `width`/`height` are in tiles. Props use pixels, where `x`/`y` is the prop's bottom-center point.
+- `characters` (placed cast): `character_id` (from `res://data/characters.json`), `x`, `y`, `facing` (`down`, `up`, `left` or `right`).
+- `props`: `id`, `texture` (a PNG path), `x`, `y` (pixels), `scale` (0.05-10.0, default 1.0), `above_player` (drawn over the player, for "walk behind" areas). Whether props get their own collision is still open.
+- `spawns`: `id`, `x`, `y`, `facing`.
+- `exits`: `id`, `x`, `y`, `width`, `height`, `target_type`, `target_id`, `target_spawn`, `locked_message`, `transition` (`fade` or `video`), and `transition_video` (the video path when `transition` is `video`).
+- `triggers`: `id`, `type` (`tripwire`, `interact` or `on_enter`), `x`, `y`, `width`, `height`, `dialogue_id`, `once`.
 
 Mode switching
 - Sidescroller and RPG switch through doors and area changes; both are story-capable

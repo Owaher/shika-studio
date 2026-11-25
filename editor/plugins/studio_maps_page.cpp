@@ -1,0 +1,2098 @@
+/**************************************************************************/
+/*  studio_maps_page.cpp                                                  */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#include "studio_maps_page.h"
+
+#include "core/input/input.h"
+#include "core/input/input_event.h"
+#include "core/io/dir_access.h"
+#include "core/io/file_access.h"
+#include "core/io/json.h"
+#include "core/io/resource_loader.h"
+#include "core/math/math_funcs.h"
+#include "core/object/callable_mp.h"
+#include "editor/editor_node.h"
+#include "editor/file_system/editor_file_system.h"
+#include "editor/gui/editor_file_dialog.h"
+#include "editor/themes/editor_scale.h"
+#include "scene/gui/base_button.h"
+#include "scene/gui/button.h"
+#include "scene/gui/check_box.h"
+#include "scene/gui/control.h"
+#include "scene/gui/dialogs.h"
+#include "scene/gui/grid_container.h"
+#include "scene/gui/item_list.h"
+#include "scene/gui/label.h"
+#include "scene/gui/line_edit.h"
+#include "scene/gui/option_button.h"
+#include "scene/gui/scroll_bar.h"
+#include "scene/gui/scroll_container.h"
+#include "scene/gui/separator.h"
+#include "scene/gui/spin_box.h"
+#include "scene/gui/tab_container.h"
+#include "scene/resources/font.h"
+#include "scene/scene_string_names.h"
+
+static constexpr const char *MAPS_DIR = "res://maps";
+static constexpr const char *CHARACTERS_PATH = "res://data/characters.json";
+static constexpr int MAP_SCHEMA_VERSION = 1;
+static constexpr int DEFAULT_TILE_SIZE = 48;
+static constexpr int DEFAULT_MAP_SIZE = 50;
+static constexpr int MIN_MAP_SIZE = 10;
+static constexpr int MAX_MAP_SIZE = 200;
+static constexpr int MIN_TILE_SIZE = 8;
+static constexpr int MAX_TILE_SIZE = 256;
+static constexpr int MAX_PIXEL = MAX_MAP_SIZE * MAX_TILE_SIZE;
+static constexpr double ZOOM_LEVELS[] = { 0.25, 0.5, 0.75, 1.0, 1.5, 2.0 };
+static constexpr int DEFAULT_ZOOM_INDEX = 3;
+// MZ row order of a 4-direction RPG sheet, matched to the cast's `facing`.
+static constexpr const char *FACING_ROWS[] = { "down", "left", "right", "up" };
+
+// Field specs for the five entity kinds. Cast, spawns, exits and triggers use tile coordinates
+// (x, y = the top-left tile; width, height in tiles). Props use pixels (x, y = bottom-center).
+enum MapFieldType {
+	FIELD_TEXT,
+	FIELD_PATH, // Text with a Browse button (a PNG for props).
+	FIELD_INT,
+	FIELD_FLOAT,
+	FIELD_BOOL,
+	FIELD_ENUM,
+	FIELD_CHARACTER, // An ID from res://data/characters.json.
+};
+
+struct MapFieldSpec {
+	const char *key;
+	const char *label;
+	MapFieldType type;
+	double min_value;
+	double max_value;
+	double default_value; // For FIELD_INT, FIELD_FLOAT and FIELD_BOOL.
+	const char *options; // For FIELD_ENUM: comma-separated; the first is the default.
+};
+
+static const MapFieldSpec CAST_FIELDS[] = {
+	{ "character_id", TTRC("Character"), FIELD_CHARACTER, 0, 0, 0, "" },
+	{ "x", TTRC("Tile X"), FIELD_INT, 0, MAX_MAP_SIZE - 1, 0, "" },
+	{ "y", TTRC("Tile Y"), FIELD_INT, 0, MAX_MAP_SIZE - 1, 0, "" },
+	{ "facing", TTRC("Facing"), FIELD_ENUM, 0, 0, 0, "down,up,left,right" },
+};
+
+static const MapFieldSpec PROP_FIELDS[] = {
+	{ "id", TTRC("ID"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "texture", TTRC("Texture"), FIELD_PATH, 0, 0, 0, "" },
+	{ "x", TTRC("X (px)"), FIELD_INT, 0, MAX_PIXEL, 0, "" },
+	{ "y", TTRC("Y (px)"), FIELD_INT, 0, MAX_PIXEL, 0, "" },
+	{ "scale", TTRC("Scale"), FIELD_FLOAT, 0.05, 10.0, 1.0, "" },
+	{ "above_player", TTRC("Above Player"), FIELD_BOOL, 0, 0, 0, "" },
+};
+
+static const MapFieldSpec SPAWN_FIELDS[] = {
+	{ "id", TTRC("ID"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "x", TTRC("Tile X"), FIELD_INT, 0, MAX_MAP_SIZE - 1, 0, "" },
+	{ "y", TTRC("Tile Y"), FIELD_INT, 0, MAX_MAP_SIZE - 1, 0, "" },
+	{ "facing", TTRC("Facing"), FIELD_ENUM, 0, 0, 0, "down,up,left,right" },
+};
+
+static const MapFieldSpec EXIT_FIELDS[] = {
+	{ "id", TTRC("ID"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "x", TTRC("Tile X"), FIELD_INT, 0, MAX_MAP_SIZE - 1, 0, "" },
+	{ "y", TTRC("Tile Y"), FIELD_INT, 0, MAX_MAP_SIZE - 1, 0, "" },
+	{ "width", TTRC("Width (tiles)"), FIELD_INT, 1, MAX_MAP_SIZE, 1, "" },
+	{ "height", TTRC("Height (tiles)"), FIELD_INT, 1, MAX_MAP_SIZE, 1, "" },
+	{ "target_type", TTRC("Target Type"), FIELD_ENUM, 0, 0, 0, "map,scene" },
+	{ "target_id", TTRC("Target ID"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "target_spawn", TTRC("Target Spawn"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "locked_message", TTRC("Locked Message"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "transition", TTRC("Transition"), FIELD_ENUM, 0, 0, 0, "fade,video" },
+	{ "transition_video", TTRC("Transition Video"), FIELD_TEXT, 0, 0, 0, "" },
+};
+
+static const MapFieldSpec TRIGGER_FIELDS[] = {
+	{ "id", TTRC("ID"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "type", TTRC("Type"), FIELD_ENUM, 0, 0, 0, "tripwire,interact,on_enter" },
+	{ "x", TTRC("Tile X"), FIELD_INT, 0, MAX_MAP_SIZE - 1, 0, "" },
+	{ "y", TTRC("Tile Y"), FIELD_INT, 0, MAX_MAP_SIZE - 1, 0, "" },
+	{ "width", TTRC("Width (tiles)"), FIELD_INT, 1, MAX_MAP_SIZE, 1, "" },
+	{ "height", TTRC("Height (tiles)"), FIELD_INT, 1, MAX_MAP_SIZE, 1, "" },
+	{ "dialogue_id", TTRC("Dialogue ID"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "once", TTRC("Once"), FIELD_BOOL, 0, 0, 1, "" },
+};
+
+struct MapFieldList {
+	const MapFieldSpec *fields;
+	int count;
+};
+
+static MapFieldList _get_fields(int p_kind) {
+	switch (p_kind) {
+		case StudioMapsPage::KIND_CHARACTER:
+			return { CAST_FIELDS, int(std_size(CAST_FIELDS)) };
+		case StudioMapsPage::KIND_PROP:
+			return { PROP_FIELDS, int(std_size(PROP_FIELDS)) };
+		case StudioMapsPage::KIND_SPAWN:
+			return { SPAWN_FIELDS, int(std_size(SPAWN_FIELDS)) };
+		case StudioMapsPage::KIND_EXIT:
+			return { EXIT_FIELDS, int(std_size(EXIT_FIELDS)) };
+		default:
+			return { TRIGGER_FIELDS, int(std_size(TRIGGER_FIELDS)) };
+	}
+}
+
+// Map file key, tab title, ID prefix and canvas color for each kind.
+static constexpr const char *KIND_KEYS[] = { "characters", "props", "spawns", "exits", "triggers" };
+static constexpr const char *KIND_TITLES[] = { TTRC("Cast"), TTRC("Props"), TTRC("Spawns"), TTRC("Exits"), TTRC("Triggers") };
+static constexpr const char *KIND_ID_PREFIXES[] = { "", "prop", "spawn", "exit", "trigger" };
+static const Color KIND_COLORS[] = { Color(0.35, 0.6, 1.0), Color(0.9, 0.9, 0.5), Color(0.35, 0.9, 0.45), Color(1.0, 0.6, 0.2), Color(0.75, 0.45, 1.0) };
+
+static constexpr const char *TOOL_LABELS[] = { TTRC("Paint Tile"), TTRC("Erase Tile"), TTRC("Toggle Collision"), TTRC("Place Entity") };
+static constexpr const char *TOOL_TOOLTIPS[] = {
+	TTRC("Paint the palette's selected tile. Drag to paint several cells."),
+	TTRC("Clear tiles. Drag to clear several cells."),
+	TTRC("Block or unblock cells. A drag sets every cell to the first cell's new state."),
+	TTRC("Move the selected item of the active tab to the clicked tile (props: to the clicked pixel)."),
+};
+
+// Reading values from parsed JSON.
+static int _get_int(const Dictionary &p_dict, const String &p_key, int p_default) {
+	const Variant value = p_dict.get(p_key, p_default);
+	return (value.get_type() == Variant::INT || value.get_type() == Variant::FLOAT) ? int(value) : p_default;
+}
+
+static double _get_float(const Dictionary &p_dict, const String &p_key, double p_default) {
+	const Variant value = p_dict.get(p_key, p_default);
+	return (value.get_type() == Variant::INT || value.get_type() == Variant::FLOAT) ? double(value) : p_default;
+}
+
+static bool _get_bool(const Dictionary &p_dict, const String &p_key, bool p_default) {
+	const Variant value = p_dict.get(p_key, p_default);
+	return value.get_type() == Variant::BOOL ? bool(value) : p_default;
+}
+
+static String _get_string(const Dictionary &p_dict, const String &p_key) {
+	const Variant value = p_dict.get(p_key, String());
+	return value.get_type() == Variant::STRING ? String(value) : String();
+}
+
+static bool _is_valid_id(const String &p_id) {
+	return p_id.is_valid_ascii_identifier() && p_id == p_id.to_lower();
+}
+
+// True if p_id looks like <installment>_ch<NN>_map_<slug>.
+static bool _matches_map_pattern(const String &p_id, const String &p_installment_id) {
+	const String prefix = p_installment_id + "_ch";
+	if (p_installment_id.is_empty() || !p_id.begins_with(prefix) || p_id.length() < prefix.length() + 2) {
+		return false;
+	}
+	const String rest = p_id.substr(prefix.length() + 2);
+	return p_id.substr(prefix.length(), 2).is_valid_int() && rest.begins_with("_map_") && rest.length() > String("_map_").length();
+}
+
+static Ref<Texture2D> _load_texture(const String &p_path) {
+	if (p_path.is_empty() || !ResourceLoader::exists(p_path, "Texture2D")) {
+		return Ref<Texture2D>();
+	}
+	return ResourceLoader::load(p_path, "Texture2D");
+}
+
+// Returns a p_height x p_width grid of ints, copying what fits from p_value and filling the rest.
+static Array _normalize_grid(const Variant &p_value, int p_width, int p_height, int p_fill, int p_min, int p_max) {
+	const Array rows_in = p_value.get_type() == Variant::ARRAY ? Array(p_value) : Array();
+	Array rows;
+	for (int y = 0; y < p_height; y++) {
+		const Array row_in = (y < rows_in.size() && rows_in[y].get_type() == Variant::ARRAY) ? Array(rows_in[y]) : Array();
+		Array row;
+		for (int x = 0; x < p_width; x++) {
+			const Variant cell = x < row_in.size() ? row_in[x] : Variant(p_fill);
+			const bool number = cell.get_type() == Variant::INT || cell.get_type() == Variant::FLOAT;
+			row.push_back(number ? CLAMP(int(cell), p_min, p_max) : p_fill);
+		}
+		rows.push_back(row);
+	}
+	return rows;
+}
+
+// One row per line, so a tile map stays readable and diffs well in git. p_indent is the
+// indentation of the key that holds the grid.
+static String _grid_to_json(const Array &p_rows, const String &p_indent) {
+	String text = "[\n";
+	for (int y = 0; y < p_rows.size(); y++) {
+		const Array row = p_rows[y];
+		PackedStringArray cells;
+		for (int x = 0; x < row.size(); x++) {
+			cells.push_back(itos(int(row[x])));
+		}
+		text += p_indent + "\t[" + String(", ").join(cells) + "]" + (y + 1 < p_rows.size() ? ",\n" : "\n");
+	}
+	return text + p_indent + "]";
+}
+
+static Dictionary _make_layer(const String &p_name, int p_width, int p_height) {
+	Dictionary layer;
+	layer["name"] = p_name;
+	layer["visible"] = true;
+	layer["tiles"] = _normalize_grid(Array(), p_width, p_height, -1, -1, 1 << 20);
+	return layer;
+}
+
+// Fills in missing fields of an entity and turns JSON numbers back into ints. Unknown keys are kept.
+static void _normalize_entity(Dictionary &r_entity, int p_kind) {
+	const MapFieldList list = _get_fields(p_kind);
+	for (int i = 0; i < list.count; i++) {
+		const MapFieldSpec &field = list.fields[i];
+		switch (field.type) {
+			case FIELD_TEXT:
+			case FIELD_PATH:
+			case FIELD_CHARACTER:
+				r_entity[field.key] = _get_string(r_entity, field.key);
+				break;
+			case FIELD_INT:
+				r_entity[field.key] = CLAMP(_get_int(r_entity, field.key, int(field.default_value)), int(field.min_value), int(field.max_value));
+				break;
+			case FIELD_FLOAT:
+				r_entity[field.key] = CLAMP(_get_float(r_entity, field.key, field.default_value), field.min_value, field.max_value);
+				break;
+			case FIELD_BOOL:
+				r_entity[field.key] = _get_bool(r_entity, field.key, field.default_value != 0);
+				break;
+			case FIELD_ENUM: {
+				const PackedStringArray options = String(field.options).split(",");
+				const String value = _get_string(r_entity, field.key);
+				r_entity[field.key] = options.has(value) ? value : options[0];
+			} break;
+		}
+	}
+}
+
+// Checks the shape of a parsed map file. Returns an empty string if it can be edited safely.
+static String _check_map_structure(const Variant &p_data) {
+	if (p_data.get_type() != Variant::DICTIONARY) {
+		return TTR("The file isn't a JSON object.");
+	}
+	const Dictionary data = p_data;
+	const char *grid_keys[] = { "ground", "collision" }; // "ground" is the pre-layers format.
+	for (const char *key : grid_keys) {
+		if (!data.has(key)) {
+			continue;
+		}
+		if (data[key].get_type() != Variant::ARRAY) {
+			return vformat(TTR("\"%s\" isn't a list of rows."), key);
+		}
+		const Array rows = data[key];
+		for (int y = 0; y < rows.size(); y++) {
+			if (rows[y].get_type() != Variant::ARRAY) {
+				return vformat(TTR("Row %d of \"%s\" isn't a list."), y + 1, key);
+			}
+		}
+	}
+	if (data.has("layers")) {
+		if (data["layers"].get_type() != Variant::ARRAY) {
+			return TTR("\"layers\" isn't a list.");
+		}
+		const Array layers = data["layers"];
+		for (int i = 0; i < layers.size(); i++) {
+			if (layers[i].get_type() != Variant::DICTIONARY) {
+				return vformat(TTR("Layer %d isn't an object."), i + 1);
+			}
+			const Variant tiles = Dictionary(layers[i]).get("tiles", Array());
+			if (tiles.get_type() != Variant::ARRAY) {
+				return vformat(TTR("Layer %d's \"tiles\" isn't a list of rows."), i + 1);
+			}
+			const Array rows = tiles;
+			for (int y = 0; y < rows.size(); y++) {
+				if (rows[y].get_type() != Variant::ARRAY) {
+					return vformat(TTR("Row %d of layer %d isn't a list."), y + 1, i + 1);
+				}
+			}
+		}
+	}
+	for (const char *key : KIND_KEYS) {
+		if (!data.has(key)) {
+			continue;
+		}
+		if (data[key].get_type() != Variant::ARRAY) {
+			return vformat(TTR("\"%s\" isn't a list."), key);
+		}
+		const Array entries = data[key];
+		for (int i = 0; i < entries.size(); i++) {
+			if (entries[i].get_type() != Variant::DICTIONARY) {
+				return vformat(TTR("Entry %d of \"%s\" isn't an object."), i + 1, key);
+			}
+		}
+	}
+	return String();
+}
+
+static void _normalize_map(Dictionary &r_map) {
+	r_map["schema_version"] = _get_int(r_map, "schema_version", MAP_SCHEMA_VERSION);
+	r_map["id"] = _get_string(r_map, "id");
+	r_map["title"] = _get_string(r_map, "title");
+	r_map["chapter"] = CLAMP(_get_int(r_map, "chapter", 1), 1, 99);
+	r_map["tile_size"] = CLAMP(_get_int(r_map, "tile_size", DEFAULT_TILE_SIZE), MIN_TILE_SIZE, MAX_TILE_SIZE);
+	const int width = CLAMP(_get_int(r_map, "width", DEFAULT_MAP_SIZE), MIN_MAP_SIZE, MAX_MAP_SIZE);
+	const int height = CLAMP(_get_int(r_map, "height", DEFAULT_MAP_SIZE), MIN_MAP_SIZE, MAX_MAP_SIZE);
+	r_map["width"] = width;
+	r_map["height"] = height;
+	r_map["tileset"] = _get_string(r_map, "tileset");
+	r_map["music"] = _get_string(r_map, "music");
+
+	// Tile layers, bottom to top. A pre-layers map's single "ground" grid becomes one "Ground" layer.
+	Array layers;
+	const Variant layers_value = r_map.get("layers", Variant());
+	if (layers_value.get_type() == Variant::ARRAY) {
+		const Array layers_in = layers_value;
+		for (int i = 0; i < layers_in.size(); i++) {
+			Dictionary layer = layers_in[i];
+			const String name = _get_string(layer, "name");
+			layer["name"] = name.is_empty() ? vformat("Layer %d", i + 1) : name;
+			layer["visible"] = _get_bool(layer, "visible", true);
+			layer["tiles"] = _normalize_grid(layer.get("tiles", Array()), width, height, -1, -1, 1 << 20);
+			layers.push_back(layer);
+		}
+	} else if (r_map.has("ground")) {
+		Dictionary ground = _make_layer("Ground", width, height);
+		ground["tiles"] = _normalize_grid(r_map["ground"], width, height, -1, -1, 1 << 20);
+		layers.push_back(ground);
+	}
+	if (layers.is_empty()) {
+		layers.push_back(_make_layer("Ground", width, height));
+	}
+	r_map.erase("ground");
+	r_map["layers"] = layers;
+	r_map["collision"] = _normalize_grid(r_map.get("collision", Array()), width, height, 0, 0, 1);
+	for (int kind = 0; kind < StudioMapsPage::KIND_MAX; kind++) {
+		Array entities = r_map.get(KIND_KEYS[kind], Array());
+		for (int i = 0; i < entities.size(); i++) {
+			Dictionary entity = entities[i];
+			_normalize_entity(entity, kind);
+		}
+		r_map[KIND_KEYS[kind]] = entities;
+	}
+
+	// Spec key order first, then any keys Studio doesn't know, so converted files save tidily.
+	const char *ordered_keys[] = { "schema_version", "id", "title", "chapter", "tile_size", "width", "height", "tileset", "music", "layers", "collision", "props", "characters", "spawns", "exits", "triggers" };
+	Dictionary ordered;
+	for (const char *key : ordered_keys) {
+		ordered[key] = r_map[key];
+	}
+	const Array keys = r_map.keys();
+	for (int i = 0; i < keys.size(); i++) {
+		if (!ordered.has(keys[i])) {
+			ordered[keys[i]] = r_map[keys[i]];
+		}
+	}
+	r_map = ordered;
+}
+
+static String _entity_label(const Dictionary &p_entity, int p_kind) {
+	const Vector2i position(_get_int(p_entity, "x", 0), _get_int(p_entity, "y", 0));
+	switch (p_kind) {
+		case StudioMapsPage::KIND_CHARACTER: {
+			const String id = _get_string(p_entity, "character_id");
+			return vformat("%s @ (%d, %d)", id.is_empty() ? TTR("(no character)") : id, position.x, position.y);
+		}
+		case StudioMapsPage::KIND_PROP:
+			return vformat("%s @ (%d, %d) px", _get_string(p_entity, "id"), position.x, position.y);
+		case StudioMapsPage::KIND_EXIT: {
+			const String target = _get_string(p_entity, "target_id");
+			return vformat("%s -> %s %s", _get_string(p_entity, "id"), _get_string(p_entity, "target_type"), target.is_empty() ? "?" : target);
+		}
+		case StudioMapsPage::KIND_TRIGGER:
+			return vformat("%s (%s)", _get_string(p_entity, "id"), _get_string(p_entity, "type"));
+		default:
+			return vformat("%s @ (%d, %d)", _get_string(p_entity, "id"), position.x, position.y);
+	}
+}
+
+static SpinBox *_make_spin(double p_min, double p_max, double p_step) {
+	SpinBox *spin = memnew(SpinBox);
+	spin->set_min(p_min);
+	spin->set_max(p_max);
+	spin->set_step(p_step);
+	spin->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+	return spin;
+}
+
+static void _add_field_row(GridContainer *p_grid, const String &p_label, Control *p_field) {
+	Label *label = memnew(Label);
+	label->set_text(p_label);
+	p_grid->add_child(label);
+	p_field->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+	p_grid->add_child(p_field);
+}
+
+static GridContainer *_make_grid(Control *p_parent) {
+	GridContainer *grid = memnew(GridContainer);
+	grid->set_columns(2);
+	p_parent->add_child(grid);
+	return grid;
+}
+
+// ---------------------------------------------------------------------------
+// Helpers.
+
+Array StudioMapsPage::_get_entities(int p_kind) const {
+	return map.get(KIND_KEYS[p_kind], Array());
+}
+
+Dictionary StudioMapsPage::_get_entity(int p_kind, int p_index) const {
+	const Array entities = _get_entities(p_kind);
+	if (p_index < 0 || p_index >= entities.size()) {
+		return Dictionary();
+	}
+	return entities[p_index];
+}
+
+int StudioMapsPage::_get_width() const {
+	return map.get("width", DEFAULT_MAP_SIZE);
+}
+
+int StudioMapsPage::_get_height() const {
+	return map.get("height", DEFAULT_MAP_SIZE);
+}
+
+int StudioMapsPage::_get_tile_size() const {
+	return map.get("tile_size", DEFAULT_TILE_SIZE);
+}
+
+int StudioMapsPage::_get_tileset_columns() const {
+	return tileset_texture.is_valid() ? tileset_texture->get_width() / _get_tile_size() : 0;
+}
+
+void StudioMapsPage::_set_dirty(bool p_dirty) {
+	dirty = p_dirty;
+	save_button->set_text(dirty ? TTR("Save Map (unsaved)") : TTR("Save Map"));
+}
+
+void StudioMapsPage::_set_status(const String &p_text) {
+	status_label->set_text(p_text);
+}
+
+// Character IDs for the Cast picker, plus each character's RPG sheet for drawing placed cast.
+void StudioMapsPage::_load_characters() {
+	character_ids.clear();
+	rpg_sprites.clear();
+	if (!FileAccess::exists(CHARACTERS_PATH)) {
+		return;
+	}
+	Ref<JSON> json;
+	json.instantiate();
+	if (json->parse(FileAccess::get_file_as_string(CHARACTERS_PATH)) != OK || json->get_data().get_type() != Variant::DICTIONARY) {
+		return;
+	}
+	const Variant list = Dictionary(json->get_data()).get("characters", Variant());
+	if (list.get_type() != Variant::ARRAY) {
+		return;
+	}
+	const Array characters = list;
+	for (int i = 0; i < characters.size(); i++) {
+		if (characters[i].get_type() == Variant::DICTIONARY) {
+			const Dictionary character = characters[i];
+			const String id = _get_string(character, "id");
+			if (id.is_empty()) {
+				continue;
+			}
+			character_ids.push_back(id);
+			RpgSprite sprite;
+			sprite.texture = _load_texture(_get_string(character, "rpg_sprite_sheet"));
+			sprite.columns = CLAMP(_get_int(character, "rpg_columns", 3), 1, 64);
+			sprite.rows = CLAMP(_get_int(character, "rpg_rows", 4), 1, 64);
+			rpg_sprites.insert(id, sprite);
+		}
+	}
+}
+
+Array StudioMapsPage::_get_layers() const {
+	return map.get("layers", Array());
+}
+
+Dictionary StudioMapsPage::_get_current_layer() const {
+	const Array layers = _get_layers();
+	return (current_layer >= 0 && current_layer < layers.size()) ? Dictionary(layers[current_layer]) : Dictionary();
+}
+
+// ---------------------------------------------------------------------------
+// Map files.
+
+void StudioMapsPage::_refresh_map_list() {
+	map_files.clear();
+	map_list->clear();
+	const bool folder_exists = DirAccess::dir_exists_absolute(MAPS_DIR);
+	if (folder_exists) {
+		PackedStringArray files = DirAccess::get_files_at(MAPS_DIR);
+		files.sort();
+		for (const String &file : files) {
+			if (file.get_extension().to_lower() == "json") {
+				map_files.push_back(String(MAPS_DIR).path_join(file));
+				map_list->add_item(file.get_basename());
+			}
+		}
+	}
+	// Installments made before Stage 3C have no res://maps; Save Map creates it, so New Map only needs an installment.
+	new_map_button->set_disabled(!folder_exists && installment_id.is_empty());
+	if (!folder_exists) {
+		_set_status(installment_id.is_empty() ? TTR("There's no installment yet. Use \"Initialize Installment\" in the bar above.") : TTR("There's no res://maps folder yet. It's created when you save your first map."));
+	}
+	_select_loaded_in_list();
+}
+
+void StudioMapsPage::_select_loaded_in_list() {
+	map_list->deselect_all();
+	const int index = map_files.find(loaded_path);
+	if (!loaded_path.is_empty() && index >= 0) {
+		map_list->select(index);
+		map_list->ensure_current_is_visible();
+	}
+}
+
+void StudioMapsPage::_open_map_file(const String &p_path) {
+	Ref<JSON> json;
+	json.instantiate();
+	const Error err = json->parse(FileAccess::get_file_as_string(p_path));
+	const String problem = err != OK ? vformat(TTR("line %d: %s"), json->get_error_line(), json->get_error_message()) : _check_map_structure(json->get_data());
+	if (!problem.is_empty()) {
+		// Never edit (and later overwrite) a file that couldn't be read.
+		_set_status(vformat(TTR("%s can't be opened (%s). Fix it, then select it again."), p_path, problem));
+		_select_loaded_in_list();
+		return;
+	}
+
+	map = json->get_data();
+	const bool legacy_ground = map.has("ground") && !map.has("layers");
+	_normalize_map(map);
+	loaded_path = p_path;
+	map_open = true;
+	undo_stack.clear();
+	redo_stack.clear();
+	_set_dirty(false);
+	_fill_all();
+	_select_loaded_in_list();
+	_set_status(legacy_ground ? vformat(TTR("Opened %s. Its single ground grid is now the \"Ground\" layer; saving writes the new layers format."), p_path) : vformat(TTR("Opened %s."), p_path));
+}
+
+void StudioMapsPage::_create_new_map() {
+	const String prefix = (installment_id.is_empty() ? String("map") : installment_id) + "_ch01_map_";
+	String id;
+	for (int n = 1;; n++) {
+		id = prefix + String::num_int64(n).pad_zeros(2);
+		if (!FileAccess::exists(String(MAPS_DIR).path_join(id + ".json"))) {
+			break;
+		}
+	}
+
+	Dictionary spawn;
+	spawn["id"] = "start";
+	spawn["x"] = DEFAULT_MAP_SIZE / 2;
+	spawn["y"] = DEFAULT_MAP_SIZE / 2;
+	spawn["facing"] = "down";
+	Array spawns;
+	spawns.push_back(spawn);
+
+	// Key order here is the order written to the map file (see STUDIO_SPEC.md, "Map format decisions").
+	map = Dictionary();
+	map["schema_version"] = MAP_SCHEMA_VERSION;
+	map["id"] = id;
+	map["title"] = TTR("New Map");
+	map["chapter"] = 1;
+	map["tile_size"] = DEFAULT_TILE_SIZE;
+	map["width"] = DEFAULT_MAP_SIZE;
+	map["height"] = DEFAULT_MAP_SIZE;
+	map["tileset"] = "";
+	map["music"] = "";
+	Array layers;
+	layers.push_back(_make_layer("Ground", DEFAULT_MAP_SIZE, DEFAULT_MAP_SIZE));
+	map["layers"] = layers;
+	map["collision"] = _normalize_grid(Array(), DEFAULT_MAP_SIZE, DEFAULT_MAP_SIZE, 0, 0, 1);
+	map["props"] = Array();
+	map["characters"] = Array();
+	map["spawns"] = spawns;
+	map["exits"] = Array();
+	map["triggers"] = Array();
+
+	loaded_path = String();
+	map_open = true;
+	undo_stack.clear();
+	redo_stack.clear();
+	current_layer = 0;
+	_fill_all();
+	_set_dirty(true);
+	_select_loaded_in_list();
+	_set_status(vformat(TTR("New map %s. It's saved to res://maps/%s.json when you press Save Map."), id, id));
+	id_edit->grab_focus();
+	id_edit->select_all();
+}
+
+void StudioMapsPage::_close_map() {
+	map = Dictionary();
+	loaded_path = String();
+	map_open = false;
+	_set_dirty(false);
+	_fill_all();
+}
+
+void StudioMapsPage::_map_list_selected(int p_index) {
+	if (p_index < 0 || p_index >= map_files.size() || map_files[p_index] == loaded_path) {
+		return;
+	}
+	if (dirty) {
+		pending_action = p_index;
+		_select_loaded_in_list(); // Keep showing the open map until the user decides.
+		discard_dialog->popup_centered();
+		return;
+	}
+	_open_map_file(map_files[p_index]);
+}
+
+void StudioMapsPage::_new_map_pressed() {
+	if (dirty) {
+		pending_action = PENDING_NEW_MAP;
+		discard_dialog->popup_centered();
+		return;
+	}
+	_create_new_map();
+}
+
+void StudioMapsPage::_discard_confirmed() {
+	const int action = pending_action;
+	pending_action = PENDING_NONE;
+	_set_dirty(false);
+	if (action == PENDING_NEW_MAP) {
+		_create_new_map();
+	} else if (action >= 0 && action < map_files.size()) {
+		_open_map_file(map_files[action]);
+	}
+}
+
+void StudioMapsPage::_save_map() {
+	if (!map_open) {
+		return;
+	}
+
+	PackedStringArray problems;
+	const String id = map["id"];
+	if (!_is_valid_id(id)) {
+		problems.push_back(vformat(TTR("Map ID \"%s\" isn't valid. Use lowercase letters, digits and _, and don't start with a digit."), id));
+	}
+	const String path = String(MAPS_DIR).path_join(id + ".json");
+	if (problems.is_empty() && FileAccess::exists(path) && path != loaded_path) {
+		problems.push_back(vformat(TTR("%s already exists. Choose another Map ID."), path));
+	}
+	for (int kind = KIND_PROP; kind < KIND_MAX; kind++) {
+		const Array entities = _get_entities(kind);
+		PackedStringArray seen;
+		for (int i = 0; i < entities.size(); i++) {
+			const String entity_id = _get_string(entities[i], "id");
+			if (!_is_valid_id(entity_id)) {
+				problems.push_back(vformat(TTR("%s %d: \"%s\" isn't a valid ID."), KIND_TITLES[kind], i + 1, entity_id));
+			} else if (seen.has(entity_id)) {
+				problems.push_back(vformat(TTR("%s %d: the ID \"%s\" is used more than once."), KIND_TITLES[kind], i + 1, entity_id));
+			}
+			seen.push_back(entity_id);
+		}
+	}
+	if (!problems.is_empty()) {
+		EditorNode::get_singleton()->show_warning(String("\n").join(problems), TTR("Map Not Saved"));
+		return;
+	}
+
+	// Write each grid one row per line; everything else is ordinary tab-indented JSON. Layer tiles
+	// sit three levels deep (map -> layers -> layer), collision one level deep.
+	Dictionary out = map.duplicate();
+	const Array layers = _get_layers();
+	Array out_layers;
+	for (int i = 0; i < layers.size(); i++) {
+		Dictionary layer = Dictionary(layers[i]).duplicate();
+		layer["tiles"] = vformat("__STUDIO_LAYER_%d__", i);
+		out_layers.push_back(layer);
+	}
+	out["layers"] = out_layers;
+	out["collision"] = "__STUDIO_COLLISION__";
+	String text = JSON::stringify(out, "\t", false);
+	for (int i = 0; i < layers.size(); i++) {
+		text = text.replace(vformat("\"__STUDIO_LAYER_%d__\"", i), _grid_to_json(Dictionary(layers[i])["tiles"], "\t\t\t"));
+	}
+	text = text.replace("\"__STUDIO_COLLISION__\"", _grid_to_json(map["collision"], "\t"));
+
+	Error err = OK;
+	if (!DirAccess::dir_exists_absolute(MAPS_DIR)) {
+		err = DirAccess::make_dir_recursive_absolute(MAPS_DIR);
+		if (err != OK) {
+			EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't create the folder %s (error %d)."), MAPS_DIR, err));
+			return;
+		}
+	}
+	Ref<FileAccess> file = FileAccess::open(path, FileAccess::WRITE, &err);
+	if (file.is_null() || !file->store_string(text + "\n")) {
+		EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't write %s (error %d)."), path, file.is_null() ? err : ERR_FILE_CANT_WRITE));
+		return;
+	}
+	file->close();
+	if (EditorFileSystem::get_singleton()) {
+		EditorFileSystem::get_singleton()->update_file(path);
+	}
+
+	String status = vformat(TTR("Saved %s."), path);
+	if (!loaded_path.is_empty() && loaded_path != path) {
+		status += "\n" + vformat(TTR("The ID changed, so this was saved as a new file. %s is still there."), loaded_path);
+	}
+	if (!_matches_map_pattern(id, installment_id)) {
+		// The naming rule is a convention, so it's a reminder and doesn't block saving.
+		status += "\n" + vformat(TTR("The ID doesn't follow the %s_ch<NN>_map_<slug> naming rule."), installment_id.is_empty() ? String("<installment>") : installment_id);
+	}
+	loaded_path = path;
+	_set_dirty(false);
+	_refresh_map_list();
+	_set_status(status);
+}
+
+// ---------------------------------------------------------------------------
+// Filling widgets from data.
+
+void StudioMapsPage::_fill_all() {
+	inspector->set_visible(map_open);
+	save_button->set_disabled(!map_open);
+	for (int kind = 0; kind < KIND_MAX; kind++) {
+		current_entity[kind] = -1;
+	}
+	if (map_open) {
+		_fill_settings();
+		_reload_tileset();
+		_reload_prop_textures();
+		current_layer = CLAMP(current_layer, 0, _get_layers().size() - 1);
+		_rebuild_layer_list();
+		_select_layer(current_layer);
+		for (int kind = 0; kind < KIND_MAX; kind++) {
+			_rebuild_entity_list(kind);
+			_select_entity(kind, -1);
+		}
+	} else {
+		tileset_texture.unref();
+		prop_textures.clear();
+		palette->set_custom_minimum_size(Size2());
+	}
+	_update_undo_buttons();
+	_update_canvas_size();
+	palette->queue_redraw();
+	canvas->queue_redraw();
+}
+
+void StudioMapsPage::_fill_settings() {
+	updating_fields = true;
+	id_edit->set_text(map["id"]);
+	title_edit->set_text(map["title"]);
+	chapter_spin->set_value_no_signal(map["chapter"]);
+	width_spin->set_value_no_signal(map["width"]);
+	height_spin->set_value_no_signal(map["height"]);
+	tile_size_spin->set_value_no_signal(map["tile_size"]);
+	tileset_edit->set_text(map["tileset"]);
+	music_edit->set_text(map["music"]);
+	updating_fields = false;
+}
+
+// Resizes ground and collision to the current width and height, keeping the cells that still fit.
+void StudioMapsPage::_resize_grids() {
+	Array layers = _get_layers();
+	for (int i = 0; i < layers.size(); i++) {
+		Dictionary layer = layers[i];
+		layer["tiles"] = _normalize_grid(layer["tiles"], _get_width(), _get_height(), -1, -1, 1 << 20);
+	}
+	map["collision"] = _normalize_grid(map["collision"], _get_width(), _get_height(), 0, 0, 1);
+}
+
+// ---------------------------------------------------------------------------
+// Tile layers. Index 0 is drawn first (the bottom layer).
+
+void StudioMapsPage::_rebuild_layer_list() {
+	layer_list->clear();
+	const Array layers = _get_layers();
+	for (int i = 0; i < layers.size(); i++) {
+		const Dictionary layer = layers[i];
+		layer_list->add_item(bool(layer["visible"]) ? String(layer["name"]) : vformat(TTR("%s (hidden)"), String(layer["name"])));
+	}
+}
+
+void StudioMapsPage::_select_layer(int p_index) {
+	const int count = _get_layers().size();
+	current_layer = CLAMP(p_index, 0, count - 1);
+	if (count > 0) {
+		layer_list->select(current_layer);
+		layer_list->ensure_current_is_visible();
+	}
+	remove_layer_button->set_disabled(count <= 1); // A map always keeps one layer.
+	layer_up_button->set_disabled(current_layer >= count - 1);
+	layer_down_button->set_disabled(current_layer <= 0);
+	const Dictionary layer = _get_current_layer();
+	updating_fields = true;
+	layer_name_edit->set_text(layer.get("name", String()));
+	layer_visible_check->set_pressed_no_signal(layer.get("visible", true));
+	updating_fields = false;
+}
+
+void StudioMapsPage::_layer_selected(int p_index) {
+	_select_layer(p_index);
+}
+
+void StudioMapsPage::_add_layer() {
+	if (!map_open) {
+		return;
+	}
+	_record_undo();
+	Array layers = _get_layers();
+	layers.push_back(_make_layer(vformat("Layer %d", layers.size() + 1), _get_width(), _get_height()));
+	_rebuild_layer_list();
+	_select_layer(layers.size() - 1);
+	canvas->queue_redraw();
+	_set_dirty(true);
+}
+
+void StudioMapsPage::_remove_layer() {
+	Array layers = _get_layers();
+	if (layers.size() <= 1) {
+		_set_status(TTR("A map needs at least one tile layer."));
+		return;
+	}
+	_record_undo();
+	layers.remove_at(current_layer);
+	_rebuild_layer_list();
+	_select_layer(MIN(current_layer, layers.size() - 1));
+	canvas->queue_redraw();
+	_set_dirty(true);
+}
+
+// "Up" moves the layer toward the top (drawn later); "Down" toward the bottom.
+void StudioMapsPage::_move_layer(int p_direction) {
+	Array layers = _get_layers();
+	const int target = current_layer + p_direction;
+	if (target < 0 || target >= layers.size()) {
+		return;
+	}
+	_record_undo();
+	const Variant moved = layers[current_layer];
+	layers[current_layer] = layers[target];
+	layers[target] = moved;
+	_rebuild_layer_list();
+	_select_layer(target);
+	canvas->queue_redraw();
+	_set_dirty(true);
+}
+
+void StudioMapsPage::_layer_name_changed(const String &p_text) {
+	Dictionary layer = _get_current_layer();
+	if (updating_fields || layer.is_empty()) {
+		return;
+	}
+	layer["name"] = p_text.strip_edges();
+	layer_list->set_item_text(current_layer, bool(layer["visible"]) ? String(layer["name"]) : vformat(TTR("%s (hidden)"), String(layer["name"])));
+	_set_dirty(true);
+}
+
+void StudioMapsPage::_layer_visible_toggled(bool p_pressed) {
+	Dictionary layer = _get_current_layer();
+	if (updating_fields || layer.is_empty()) {
+		return;
+	}
+	_record_undo();
+	layer["visible"] = p_pressed;
+	_rebuild_layer_list();
+	_select_layer(current_layer);
+	canvas->queue_redraw();
+	_set_dirty(true);
+}
+
+// ---------------------------------------------------------------------------
+// Undo / redo: snapshots of the tile layers, collision and map size.
+
+Dictionary StudioMapsPage::_make_snapshot() const {
+	Dictionary snapshot;
+	snapshot["layers"] = _get_layers().duplicate(true);
+	snapshot["collision"] = Array(map.get("collision", Array())).duplicate(true);
+	snapshot["width"] = _get_width();
+	snapshot["height"] = _get_height();
+	return snapshot;
+}
+
+void StudioMapsPage::_push_undo(const Dictionary &p_snapshot) {
+	undo_stack.push_back(p_snapshot);
+	if (undo_stack.size() > MAX_UNDO) {
+		undo_stack.remove_at(0);
+	}
+	redo_stack.clear();
+	_update_undo_buttons();
+}
+
+void StudioMapsPage::_record_undo() {
+	_push_undo(_make_snapshot());
+}
+
+void StudioMapsPage::_restore_snapshot(const Dictionary &p_snapshot) {
+	map["layers"] = Array(p_snapshot["layers"]).duplicate(true); // Copies, so later edits leave the stacks alone.
+	map["collision"] = Array(p_snapshot["collision"]).duplicate(true);
+	map["width"] = p_snapshot["width"];
+	map["height"] = p_snapshot["height"];
+	_fill_settings();
+	_rebuild_layer_list();
+	_select_layer(current_layer);
+	_update_canvas_size();
+	canvas->queue_redraw();
+	_set_dirty(true);
+}
+
+void StudioMapsPage::_undo() {
+	if (!map_open || undo_stack.is_empty()) {
+		return;
+	}
+	redo_stack.push_back(_make_snapshot());
+	const Dictionary snapshot = undo_stack[undo_stack.size() - 1];
+	undo_stack.remove_at(undo_stack.size() - 1);
+	_restore_snapshot(snapshot);
+	_update_undo_buttons();
+}
+
+void StudioMapsPage::_redo() {
+	if (!map_open || redo_stack.is_empty()) {
+		return;
+	}
+	undo_stack.push_back(_make_snapshot());
+	const Dictionary snapshot = redo_stack[redo_stack.size() - 1];
+	redo_stack.remove_at(redo_stack.size() - 1);
+	_restore_snapshot(snapshot);
+	_update_undo_buttons();
+}
+
+void StudioMapsPage::_update_undo_buttons() {
+	undo_button->set_disabled(!map_open || undo_stack.is_empty());
+	redo_button->set_disabled(!map_open || redo_stack.is_empty());
+}
+
+void StudioMapsPage::_update_canvas_size() {
+	const Size2 size = map_open ? Size2(_get_width(), _get_height()) * _get_tile_size() * zoom : Size2();
+	canvas->set_custom_minimum_size(size);
+}
+
+void StudioMapsPage::_reload_tileset() {
+	tileset_texture = _load_texture(map.get("tileset", String()));
+	const int tile = _get_tile_size();
+	if (tileset_texture.is_valid()) {
+		palette->set_custom_minimum_size(tileset_texture->get_size());
+		const int columns = _get_tileset_columns();
+		const int rows = tileset_texture->get_height() / tile;
+		palette_label->set_text(vformat(TTR("%d x %d tiles of %d px. Click a tile to paint with it."), columns, rows, tile));
+		if (tileset_texture->get_width() % tile != 0 || tileset_texture->get_height() % tile != 0) {
+			palette_label->set_text(palette_label->get_text() + "\n" + TTR("The tileset doesn't divide evenly by the tile size."));
+		}
+	} else {
+		palette->set_custom_minimum_size(Size2());
+		const String path = map.get("tileset", String());
+		palette_label->set_text(path.is_empty() ? TTR("Choose a tileset PNG in Map Settings.") : vformat(TTR("Can't load %s. Check that the file exists and has been imported."), path));
+	}
+	palette->queue_redraw();
+	canvas->queue_redraw();
+}
+
+void StudioMapsPage::_reload_prop_textures() {
+	prop_textures.clear();
+	const Array props = _get_entities(KIND_PROP);
+	for (int i = 0; i < props.size(); i++) {
+		prop_textures.push_back(_load_texture(_get_string(props[i], "texture")));
+	}
+}
+
+void StudioMapsPage::_rebuild_entity_list(int p_kind) {
+	entity_lists[p_kind]->clear();
+	const Array entities = _get_entities(p_kind);
+	for (int i = 0; i < entities.size(); i++) {
+		entity_lists[p_kind]->add_item(_entity_label(entities[i], p_kind));
+	}
+}
+
+void StudioMapsPage::_select_entity(int p_kind, int p_index) {
+	current_entity[p_kind] = p_index;
+	if (p_index >= 0) {
+		entity_lists[p_kind]->select(p_index);
+		entity_lists[p_kind]->ensure_current_is_visible();
+	} else {
+		entity_lists[p_kind]->deselect_all();
+	}
+	entity_field_boxes[p_kind]->set_visible(p_index >= 0);
+	remove_entity_buttons[p_kind]->set_disabled(p_index < 0);
+	if (p_kind == KIND_TRIGGER) {
+		edit_dialogue_button->set_disabled(p_index < 0);
+	}
+	_fill_entity_fields(p_kind);
+	canvas->queue_redraw();
+}
+
+void StudioMapsPage::_fill_entity_fields(int p_kind) {
+	const Dictionary entity = _get_entity(p_kind, current_entity[p_kind]);
+	if (entity.is_empty()) {
+		return;
+	}
+	const MapFieldList list = _get_fields(p_kind);
+	updating_fields = true;
+	for (int i = 0; i < list.count; i++) {
+		const MapFieldSpec &field = list.fields[i];
+		Control *widget = entity_widgets[p_kind][i];
+		switch (field.type) {
+			case FIELD_TEXT:
+			case FIELD_PATH:
+				Object::cast_to<LineEdit>(widget)->set_text(entity[field.key]);
+				break;
+			case FIELD_INT:
+			case FIELD_FLOAT:
+				Object::cast_to<SpinBox>(widget)->set_value_no_signal(entity[field.key]);
+				break;
+			case FIELD_BOOL:
+				Object::cast_to<CheckBox>(widget)->set_pressed_no_signal(entity[field.key]);
+				break;
+			case FIELD_ENUM: {
+				OptionButton *option = Object::cast_to<OptionButton>(widget);
+				const PackedStringArray options = String(field.options).split(",");
+				option->select(MAX(0, options.find(entity[field.key])));
+			} break;
+			case FIELD_CHARACTER: {
+				// Rebuild from characters.json each time; keep an ID that's no longer there so it isn't lost.
+				OptionButton *option = Object::cast_to<OptionButton>(widget);
+				const String current = entity[field.key];
+				option->clear();
+				for (const String &id : character_ids) {
+					option->add_item(id);
+					option->set_item_metadata(-1, id);
+				}
+				if (!current.is_empty() && !character_ids.has(current)) {
+					option->add_item(vformat(TTR("%s (not in characters.json)"), current));
+					option->set_item_metadata(-1, current);
+				}
+				if (option->get_item_count() == 0) {
+					option->add_item(TTR("(no characters yet)"));
+					option->set_item_metadata(-1, String());
+				}
+				int selected = 0;
+				for (int item = 0; item < option->get_item_count(); item++) {
+					if (String(option->get_item_metadata(item)) == current) {
+						selected = item;
+					}
+				}
+				option->select(selected);
+			} break;
+		}
+	}
+	updating_fields = false;
+}
+
+// ---------------------------------------------------------------------------
+// Map settings.
+
+void StudioMapsPage::_id_changed(const String &p_text) {
+	if (updating_fields || !map_open) {
+		return;
+	}
+	map["id"] = p_text.strip_edges();
+	_set_dirty(true);
+}
+
+void StudioMapsPage::_title_changed(const String &p_text) {
+	if (updating_fields || !map_open) {
+		return;
+	}
+	map["title"] = p_text.strip_edges();
+	_set_dirty(true);
+}
+
+void StudioMapsPage::_tileset_changed(const String &p_text) {
+	if (updating_fields || !map_open) {
+		return;
+	}
+	map["tileset"] = p_text.strip_edges();
+	_reload_tileset();
+	_set_dirty(true);
+}
+
+void StudioMapsPage::_music_changed(const String &p_text) {
+	if (updating_fields || !map_open) {
+		return;
+	}
+	map["music"] = p_text.strip_edges();
+	_set_dirty(true);
+}
+
+void StudioMapsPage::_settings_value_changed(double p_value) {
+	if (updating_fields || !map_open) {
+		return;
+	}
+	const bool size_changed = int(width_spin->get_value()) != _get_width() || int(height_spin->get_value()) != _get_height();
+	const bool tile_changed = int(tile_size_spin->get_value()) != _get_tile_size();
+	if (size_changed) {
+		_record_undo(); // Undo brings back cells a shrink drops.
+	}
+	map["chapter"] = int(chapter_spin->get_value());
+	map["width"] = int(width_spin->get_value());
+	map["height"] = int(height_spin->get_value());
+	map["tile_size"] = int(tile_size_spin->get_value());
+	if (size_changed) {
+		_resize_grids(); // Shrinking drops the cells outside the new size.
+	}
+	if (tile_changed) {
+		_reload_tileset();
+	}
+	_update_canvas_size();
+	canvas->queue_redraw();
+	_set_dirty(true);
+}
+
+void StudioMapsPage::_tool_selected(int p_tool) {
+	tool = CLAMP(p_tool, 0, TOOL_MAX - 1);
+	for (int i = 0; i < TOOL_MAX; i++) {
+		tool_buttons[i]->set_pressed_no_signal(i == tool);
+	}
+}
+
+void StudioMapsPage::_zoom_selected(int p_index) {
+	// Keep the center of the view in place.
+	const Vector2 center = Vector2(canvas_scroll->get_h_scroll(), canvas_scroll->get_v_scroll()) + canvas_scroll->get_size() * 0.5;
+	_set_zoom(p_index, center, true);
+}
+
+// Changes zoom so that p_anchor (a canvas point) stays under the same spot in the view.
+void StudioMapsPage::_set_zoom(int p_index, const Vector2 &p_anchor, bool p_keep_anchor) {
+	const int index = CLAMP(p_index, 0, int(std_size(ZOOM_LEVELS)) - 1);
+	if (index == zoom_index) {
+		return;
+	}
+	const real_t ratio = ZOOM_LEVELS[index] / zoom;
+	const Vector2 view_offset = p_anchor - Vector2(canvas_scroll->get_h_scroll(), canvas_scroll->get_v_scroll());
+	zoom_index = index;
+	zoom = ZOOM_LEVELS[index];
+	zoom_option->select(index);
+	_update_canvas_size();
+	canvas->queue_redraw();
+	if (p_keep_anchor) {
+		// Deferred: the ScrollContainer picks up the new canvas size first.
+		const Vector2 scroll = p_anchor * ratio - view_offset;
+		callable_mp(canvas_scroll, &ScrollContainer::set_h_scroll).call_deferred(int(scroll.x));
+		callable_mp(canvas_scroll, &ScrollContainer::set_v_scroll).call_deferred(int(scroll.y));
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Cast, props, spawns, exits and triggers.
+
+void StudioMapsPage::_entity_tab_changed(int p_tab) {
+	active_kind = CLAMP(p_tab, 0, KIND_MAX - 1);
+	canvas->queue_redraw();
+}
+
+void StudioMapsPage::_entity_selected(int p_index, int p_kind) {
+	_select_entity(p_kind, p_index);
+}
+
+void StudioMapsPage::_add_entity(int p_kind) {
+	if (!map_open) {
+		return;
+	}
+	Array entities = _get_entities(p_kind);
+	Dictionary entity;
+	_normalize_entity(entity, p_kind);
+
+	// New items appear in the middle of the visible part of the canvas.
+	const int tile = _get_tile_size();
+	const Vector2 center = (Vector2(canvas_scroll->get_h_scroll(), canvas_scroll->get_v_scroll()) + canvas_scroll->get_size() * 0.5) / zoom;
+	if (p_kind == KIND_PROP) {
+		entity["x"] = CLAMP(int(center.x), 0, _get_width() * tile);
+		entity["y"] = CLAMP(int(center.y), 0, _get_height() * tile);
+	} else {
+		entity["x"] = CLAMP(int(center.x / tile), 0, _get_width() - 1);
+		entity["y"] = CLAMP(int(center.y / tile), 0, _get_height() - 1);
+	}
+	if (p_kind == KIND_CHARACTER) {
+		entity["character_id"] = character_ids.is_empty() ? String() : character_ids[0];
+	} else {
+		String id;
+		for (int n = 1;; n++) {
+			id = vformat("%s_%d", KIND_ID_PREFIXES[p_kind], n);
+			bool used = false;
+			for (int i = 0; i < entities.size(); i++) {
+				used = used || _get_string(entities[i], "id") == id;
+			}
+			if (!used) {
+				break;
+			}
+		}
+		entity["id"] = id;
+	}
+
+	entities.push_back(entity);
+	if (p_kind == KIND_PROP) {
+		prop_textures.push_back(Ref<Texture2D>());
+	}
+	_rebuild_entity_list(p_kind);
+	_select_entity(p_kind, entities.size() - 1);
+	_set_dirty(true);
+}
+
+void StudioMapsPage::_remove_entity(int p_kind) {
+	Array entities = _get_entities(p_kind);
+	const int index = current_entity[p_kind];
+	if (index < 0 || index >= entities.size()) {
+		return;
+	}
+	entities.remove_at(index);
+	if (p_kind == KIND_PROP && index < prop_textures.size()) {
+		prop_textures.remove_at(index);
+	}
+	_rebuild_entity_list(p_kind);
+	_select_entity(p_kind, MIN(index, entities.size() - 1));
+	_set_dirty(true);
+}
+
+void StudioMapsPage::_set_entity_field(int p_kind, int p_field, const Variant &p_value) {
+	Dictionary entity = _get_entity(p_kind, current_entity[p_kind]);
+	if (updating_fields || entity.is_empty()) {
+		return;
+	}
+	const String key = _get_fields(p_kind).fields[p_field].key;
+	entity[key] = p_value;
+	if (p_kind == KIND_PROP && key == "texture" && current_entity[p_kind] < prop_textures.size()) {
+		prop_textures.write[current_entity[p_kind]] = _load_texture(p_value);
+	}
+	entity_lists[p_kind]->set_item_text(current_entity[p_kind], _entity_label(entity, p_kind));
+	canvas->queue_redraw();
+	_set_dirty(true);
+}
+
+void StudioMapsPage::_entity_text_changed(const String &p_text, int p_kind, int p_field) {
+	_set_entity_field(p_kind, p_field, p_text.strip_edges());
+}
+
+void StudioMapsPage::_entity_value_changed(double p_value, int p_kind, int p_field) {
+	const bool is_float = _get_fields(p_kind).fields[p_field].type == FIELD_FLOAT;
+	_set_entity_field(p_kind, p_field, is_float ? Variant(p_value) : Variant(int(p_value)));
+}
+
+void StudioMapsPage::_entity_toggled(bool p_pressed, int p_kind, int p_field) {
+	_set_entity_field(p_kind, p_field, p_pressed);
+}
+
+void StudioMapsPage::_entity_option_selected(int p_index, int p_kind, int p_field) {
+	const MapFieldSpec &field = _get_fields(p_kind).fields[p_field];
+	if (field.type == FIELD_CHARACTER) {
+		OptionButton *option = Object::cast_to<OptionButton>(entity_widgets[p_kind][p_field]);
+		_set_entity_field(p_kind, p_field, String(option->get_item_metadata(p_index)));
+	} else {
+		_set_entity_field(p_kind, p_field, String(field.options).split(",")[p_index]);
+	}
+}
+
+// Opens the trigger's dialogue in Story > Dialogue Script. An empty dialogue_id gets
+// <installment>_ch<NN>_dlg_<trigger id>, which marks the map unsaved.
+void StudioMapsPage::_edit_trigger_dialogue() {
+	Dictionary trigger = _get_entity(KIND_TRIGGER, current_entity[KIND_TRIGGER]);
+	if (!map_open || trigger.is_empty()) {
+		return;
+	}
+	String dialogue_id = _get_string(trigger, "dialogue_id");
+	if (dialogue_id.is_empty()) {
+		const String chapter = String::num_int64(int(map["chapter"])).pad_zeros(2);
+		dialogue_id = vformat("%s_ch%s_dlg_%s", installment_id.is_empty() ? String("story") : installment_id, chapter, _get_string(trigger, "id"));
+		trigger["dialogue_id"] = dialogue_id;
+		_fill_entity_fields(KIND_TRIGGER);
+		entity_lists[KIND_TRIGGER]->set_item_text(current_entity[KIND_TRIGGER], _entity_label(trigger, KIND_TRIGGER));
+		_set_dirty(true);
+		_set_status(vformat(TTR("Linked the trigger to %s. Save the map to keep the link."), dialogue_id));
+	}
+	if (edit_dialogue_callback.is_valid()) {
+		edit_dialogue_callback.call(dialogue_id, _get_string(map, "id"));
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Files.
+
+void StudioMapsPage::_browse(int p_target) {
+	browse_target = BrowseTarget(p_target);
+	file_dialog->clear_filters();
+	String current;
+	if (browse_target == BROWSE_MUSIC) {
+		file_dialog->set_title(TTRC("Choose Map Music"));
+		file_dialog->add_filter("*.ogg, *.mp3, *.wav", TTRC("Audio Files"));
+		file_dialog->set_current_dir("res://music");
+		current = music_edit->get_text().strip_edges();
+	} else if (browse_target == BROWSE_TILESET) {
+		file_dialog->set_title(TTRC("Choose a Tileset PNG"));
+		file_dialog->add_filter("*.png", TTRC("PNG Images"));
+		file_dialog->set_current_dir("res://maps");
+		current = tileset_edit->get_text().strip_edges();
+	} else {
+		const Dictionary prop = _get_entity(KIND_PROP, current_entity[KIND_PROP]);
+		if (prop.is_empty()) {
+			return;
+		}
+		file_dialog->set_title(TTRC("Choose a Prop PNG"));
+		file_dialog->add_filter("*.png", TTRC("PNG Images"));
+		file_dialog->set_current_dir("res://maps");
+		current = _get_string(prop, "texture");
+	}
+	if (!current.is_empty()) {
+		file_dialog->set_current_path(current);
+	}
+	file_dialog->popup_file_dialog();
+}
+
+void StudioMapsPage::_file_selected(const String &p_path) {
+	if (browse_target == BROWSE_MUSIC) {
+		music_edit->set_text(p_path);
+		_music_changed(p_path);
+	} else if (browse_target == BROWSE_TILESET) {
+		tileset_edit->set_text(p_path);
+		_tileset_changed(p_path);
+	} else {
+		// The prop's texture field is a LineEdit inside the Props tab.
+		const MapFieldList list = _get_fields(KIND_PROP);
+		for (int i = 0; i < list.count; i++) {
+			if (list.fields[i].type == FIELD_PATH) {
+				Object::cast_to<LineEdit>(entity_widgets[KIND_PROP][i])->set_text(p_path);
+				_set_entity_field(KIND_PROP, i, p_path);
+			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Palette and canvas.
+
+void StudioMapsPage::_palette_draw() {
+	if (tileset_texture.is_null()) {
+		return;
+	}
+	const int tile = _get_tile_size();
+	const Size2 size = tileset_texture->get_size();
+	palette->draw_texture(tileset_texture, Point2());
+	const Color grid_color(1, 1, 1, 0.25);
+	for (int x = 0; x <= int(size.x) / tile; x++) {
+		palette->draw_line(Vector2(x * tile, 0), Vector2(x * tile, size.y), grid_color);
+	}
+	for (int y = 0; y <= int(size.y) / tile; y++) {
+		palette->draw_line(Vector2(0, y * tile), Vector2(size.x, y * tile), grid_color);
+	}
+	const int columns = _get_tileset_columns();
+	if (selected_tile >= 0 && columns > 0) {
+		const Rect2 rect(Vector2(selected_tile % columns, selected_tile / columns) * tile, Size2(tile, tile));
+		palette->draw_rect(rect, Color(1.0, 0.85, 0.2), false, 2 * EDSCALE);
+	}
+}
+
+void StudioMapsPage::_palette_gui_input(const Ref<InputEvent> &p_event) {
+	const Ref<InputEventMouseButton> mb = p_event;
+	if (mb.is_null() || !mb->is_pressed() || mb->get_button_index() != MouseButton::LEFT || tileset_texture.is_null()) {
+		return;
+	}
+	const int tile = _get_tile_size();
+	const int columns = _get_tileset_columns();
+	const int rows = tileset_texture->get_height() / tile;
+	const int col = int(mb->get_position().x) / tile;
+	const int row = int(mb->get_position().y) / tile;
+	if (col < 0 || col >= columns || row < 0 || row >= rows) {
+		return;
+	}
+	selected_tile = row * columns + col;
+	palette->accept_event();
+	palette->queue_redraw();
+	_tool_selected(TOOL_PAINT); // Picking a tile means you want to paint with it.
+	_set_status(vformat(TTR("Tile %d selected. Paint Tile is on."), selected_tile));
+}
+
+Vector2i StudioMapsPage::_cell_at(const Vector2 &p_canvas_point) const {
+	const real_t cell = _get_tile_size() * zoom;
+	return Vector2i(Math::floor(p_canvas_point.x / cell), Math::floor(p_canvas_point.y / cell));
+}
+
+// Applies the current tool at a canvas point. p_first is true for the click that starts a drag.
+void StudioMapsPage::_apply_tool(const Vector2 &p_canvas_point, bool p_first) {
+	const Vector2i cell = _cell_at(p_canvas_point);
+	const bool inside = cell.x >= 0 && cell.y >= 0 && cell.x < _get_width() && cell.y < _get_height();
+
+	if (tool == TOOL_PLACE) {
+		if (!p_first) {
+			return; // Placing is one click, not a drag.
+		}
+		Dictionary entity = _get_entity(active_kind, current_entity[active_kind]);
+		if (entity.is_empty()) {
+			_set_status(vformat(TTR("Select an item in the %s tab, then click the map to place it."), KIND_TITLES[active_kind]));
+			return;
+		}
+		if (active_kind == KIND_PROP) {
+			const Vector2 pixel = p_canvas_point / zoom;
+			entity["x"] = CLAMP(int(Math::round(pixel.x)), 0, _get_width() * _get_tile_size());
+			entity["y"] = CLAMP(int(Math::round(pixel.y)), 0, _get_height() * _get_tile_size());
+		} else if (inside) {
+			entity["x"] = cell.x;
+			entity["y"] = cell.y;
+		} else {
+			return;
+		}
+		entity_lists[active_kind]->set_item_text(current_entity[active_kind], _entity_label(entity, active_kind));
+		_fill_entity_fields(active_kind);
+		canvas->queue_redraw();
+		_set_dirty(true);
+		return;
+	}
+
+	if (!inside || (!p_first && cell == last_painted_cell)) {
+		return;
+	}
+	last_painted_cell = cell;
+
+	Array row;
+	int value = 0;
+	if (tool == TOOL_COLLISION) {
+		row = Array(map["collision"])[cell.y];
+		if (p_first) {
+			paint_collision_value = int(row[cell.x]) == 0 ? 1 : 0;
+		}
+		value = paint_collision_value;
+	} else {
+		if (tool == TOOL_PAINT && selected_tile < 0) {
+			_set_status(TTR("Pick a tile in the palette first."));
+			return;
+		}
+		const Dictionary layer = _get_current_layer();
+		if (!bool(layer.get("visible", true))) {
+			_set_status(vformat(TTR("The layer \"%s\" is hidden. Show it before painting on it."), String(layer["name"])));
+			return;
+		}
+		row = Array(layer["tiles"])[cell.y];
+		value = tool == TOOL_PAINT ? selected_tile : -1;
+	}
+	if (int(row[cell.x]) == value) {
+		return;
+	}
+	if (!stroke_recorded) {
+		_push_undo(stroke_snapshot); // One undo step per stroke, recorded on its first real change.
+		stroke_recorded = true;
+	}
+	row[cell.x] = value;
+	canvas->queue_redraw();
+	_set_dirty(true);
+}
+
+void StudioMapsPage::_canvas_draw() {
+	if (!map_open) {
+		return;
+	}
+	const int tile = _get_tile_size();
+	const real_t cell = tile * zoom;
+	const int width = _get_width();
+	const int height = _get_height();
+	const Ref<Font> font = canvas->get_theme_font(SceneStringName(font), SNAME("Label"));
+	const int font_size = canvas->get_theme_font_size(SceneStringName(font_size), SNAME("Label"));
+	const auto draw_label = [&](const Vector2 &p_position, const String &p_text, const Color &p_color) {
+		if (font.is_valid()) {
+			canvas->draw_string(font, p_position, p_text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, p_color);
+		}
+	};
+	const auto tile_rect = [&](const Dictionary &p_entity, int p_width, int p_height) {
+		return Rect2(Vector2(_get_int(p_entity, "x", 0), _get_int(p_entity, "y", 0)) * cell, Vector2(p_width, p_height) * cell);
+	};
+
+	// Only draw the cells in view; large maps have up to 40,000 of them.
+	const Rect2 view(Vector2(canvas_scroll->get_h_scroll(), canvas_scroll->get_v_scroll()), canvas_scroll->get_size());
+	const int x0 = CLAMP(int(view.position.x / cell), 0, width);
+	const int y0 = CLAMP(int(view.position.y / cell), 0, height);
+	const int x1 = CLAMP(int(view.get_end().x / cell) + 1, 0, width);
+	const int y1 = CLAMP(int(view.get_end().y / cell) + 1, 0, height);
+
+	canvas->draw_rect(Rect2(Vector2(), Vector2(width, height) * cell), Color(0.08, 0.08, 0.1));
+
+	// 1. Tile layers, bottom to top; hidden layers are skipped.
+	const Array layers = _get_layers();
+	const int columns = _get_tileset_columns();
+	const int tile_count = columns > 0 ? columns * (tileset_texture->get_height() / tile) : 0;
+	for (int l = 0; l < layers.size(); l++) {
+		const Dictionary layer = layers[l];
+		if (!bool(layer["visible"])) {
+			continue;
+		}
+		const Array tiles = layer["tiles"];
+		for (int y = y0; y < y1; y++) {
+			const Array row = tiles[y];
+			for (int x = x0; x < x1; x++) {
+				const int index = row[x];
+				if (index < 0) {
+					continue;
+				}
+				const Rect2 dest(Vector2(x, y) * cell, Vector2(cell, cell));
+				if (index < tile_count) {
+					canvas->draw_texture_rect_region(tileset_texture, dest, Rect2(Vector2(index % columns, index / columns) * tile, Vector2(tile, tile)));
+				} else {
+					canvas->draw_rect(dest, Color(0.6, 0.1, 0.3, 0.6)); // Index outside the tileset.
+				}
+			}
+		}
+	}
+
+	// 2. Props below the player, 3. cast and spawns, 4. props above the player ("walk behind").
+	const Array props = _get_entities(KIND_PROP);
+	const auto draw_props = [&](bool p_above) {
+		for (int i = 0; i < props.size() && i < prop_textures.size(); i++) {
+			const Dictionary prop = props[i];
+			if (bool(prop["above_player"]) != p_above) {
+				continue;
+			}
+			const Vector2 bottom_center = Vector2(_get_int(prop, "x", 0), _get_int(prop, "y", 0)) * zoom;
+			if (prop_textures[i].is_valid()) {
+				const Size2 size = prop_textures[i]->get_size() * real_t(prop["scale"]) * zoom;
+				canvas->draw_texture_rect(prop_textures[i], Rect2(bottom_center - Vector2(size.x * 0.5, size.y), size));
+			} else {
+				canvas->draw_rect(Rect2(bottom_center - Vector2(cell * 0.5, cell), Vector2(cell, cell)), KIND_COLORS[KIND_PROP], false, 2 * EDSCALE);
+			}
+		}
+	};
+	draw_props(false);
+
+	const Array cast = _get_entities(KIND_CHARACTER);
+	for (int i = 0; i < cast.size(); i++) {
+		const Dictionary member = cast[i];
+		const Rect2 rect = tile_rect(member, 1, 1);
+		const String character_id = _get_string(member, "character_id");
+		const RpgSprite *sprite = rpg_sprites.getptr(character_id);
+		if (sprite && sprite->texture.is_valid()) {
+			// Frame 0 of the facing's row (MZ order: down, left, right, up), standing on the tile's bottom-center.
+			const Size2 frame = Size2(sprite->texture->get_width() / sprite->columns, sprite->texture->get_height() / sprite->rows);
+			int row = 0;
+			for (int r = 0; r < int(std_size(FACING_ROWS)); r++) {
+				if (_get_string(member, "facing") == FACING_ROWS[r]) {
+					row = MIN(r, sprite->rows - 1);
+				}
+			}
+			const Size2 size = frame * zoom;
+			const Vector2 bottom_center(rect.get_center().x, rect.get_end().y);
+			canvas->draw_texture_rect_region(sprite->texture, Rect2(bottom_center - Vector2(size.x * 0.5, size.y), size), Rect2(Vector2(0, row * frame.y), frame));
+		} else {
+			canvas->draw_rect(rect, Color(KIND_COLORS[KIND_CHARACTER], 0.45));
+		}
+		draw_label(rect.position + Vector2(0, -2 * EDSCALE), character_id, KIND_COLORS[KIND_CHARACTER]);
+	}
+	const Array spawns = _get_entities(KIND_SPAWN);
+	for (int i = 0; i < spawns.size(); i++) {
+		const Rect2 rect = tile_rect(spawns[i], 1, 1);
+		canvas->draw_circle(rect.get_center(), cell * 0.3, KIND_COLORS[KIND_SPAWN]);
+		draw_label(rect.position + Vector2(0, -2 * EDSCALE), _get_string(spawns[i], "id"), KIND_COLORS[KIND_SPAWN]);
+	}
+	draw_props(true);
+
+	// 5. Collision tint over blocked cells.
+	const Array collision = map["collision"];
+	for (int y = y0; y < y1; y++) {
+		const Array row = collision[y];
+		for (int x = x0; x < x1; x++) {
+			if (int(row[x]) != 0) {
+				canvas->draw_rect(Rect2(Vector2(x, y) * cell, Vector2(cell, cell)), Color(1.0, 0.15, 0.15, 0.35));
+			}
+		}
+	}
+
+	// 6. Exit and trigger zones.
+	for (int kind = KIND_EXIT; kind <= KIND_TRIGGER; kind++) {
+		const Array zones = _get_entities(kind);
+		for (int i = 0; i < zones.size(); i++) {
+			const Rect2 rect = tile_rect(zones[i], _get_int(zones[i], "width", 1), _get_int(zones[i], "height", 1));
+			canvas->draw_rect(rect, Color(KIND_COLORS[kind], 0.2));
+			canvas->draw_rect(rect, KIND_COLORS[kind], false, 2 * EDSCALE);
+			draw_label(rect.position + Vector2(2 * EDSCALE, font_size + 2 * EDSCALE), _entity_label(zones[i], kind), KIND_COLORS[kind]);
+		}
+	}
+
+	// 7. Grid lines over the visible cells.
+	const Color grid_color(1, 1, 1, 0.12);
+	for (int x = x0; x <= x1; x++) {
+		canvas->draw_line(Vector2(x * cell, y0 * cell), Vector2(x * cell, y1 * cell), grid_color);
+	}
+	for (int y = y0; y <= y1; y++) {
+		canvas->draw_line(Vector2(x0 * cell, y * cell), Vector2(x1 * cell, y * cell), grid_color);
+	}
+
+	// 8. White outline around the selected item of the active tab.
+	const Dictionary selected = _get_entity(active_kind, current_entity[active_kind]);
+	if (!selected.is_empty()) {
+		Rect2 rect;
+		if (active_kind == KIND_PROP) {
+			const int index = current_entity[KIND_PROP];
+			const Vector2 bottom_center = Vector2(_get_int(selected, "x", 0), _get_int(selected, "y", 0)) * zoom;
+			const Size2 size = (index < prop_textures.size() && prop_textures[index].is_valid()) ? prop_textures[index]->get_size() * real_t(selected["scale"]) * zoom : Size2(cell, cell);
+			rect = Rect2(bottom_center - Vector2(size.x * 0.5, size.y), size);
+		} else if (active_kind == KIND_EXIT || active_kind == KIND_TRIGGER) {
+			rect = tile_rect(selected, _get_int(selected, "width", 1), _get_int(selected, "height", 1));
+		} else {
+			rect = tile_rect(selected, 1, 1);
+		}
+		canvas->draw_rect(rect.grow(2 * EDSCALE), Color(1, 1, 1), false, 2 * EDSCALE);
+	}
+}
+
+void StudioMapsPage::_canvas_gui_input(const Ref<InputEvent> &p_event) {
+	if (!map_open) {
+		return;
+	}
+
+	// Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo (the canvas takes focus when clicked).
+	const Ref<InputEventKey> key = p_event;
+	if (key.is_valid() && key->is_pressed() && !key->is_echo() && key->is_command_or_control_pressed()) {
+		if (key->get_keycode() == Key::Z && !key->is_shift_pressed()) {
+			_undo();
+			canvas->accept_event();
+		} else if (key->get_keycode() == Key::Y || (key->get_keycode() == Key::Z && key->is_shift_pressed())) {
+			_redo();
+			canvas->accept_event();
+		}
+		return;
+	}
+
+	const Ref<InputEventMouse> mouse = p_event;
+	if (mouse.is_null()) {
+		return;
+	}
+	const Vector2 point = mouse->get_position();
+	const Vector2i cell = _cell_at(point);
+	const Vector2 pixel = point / zoom;
+	if (cell.x >= 0 && cell.y >= 0 && cell.x < _get_width() && cell.y < _get_height()) {
+		readout_label->set_text(vformat(TTR("Tile (%d, %d)  |  Pixel (%d, %d)"), cell.x, cell.y, int(pixel.x), int(pixel.y)));
+	} else {
+		readout_label->set_text(TTR("Cursor: outside the map"));
+	}
+
+	const Ref<InputEventMouseButton> mb = p_event;
+	// Ctrl + mouse wheel zooms around the cursor.
+	if (mb.is_valid() && mb->is_pressed() && mb->is_command_or_control_pressed() && (mb->get_button_index() == MouseButton::WHEEL_UP || mb->get_button_index() == MouseButton::WHEEL_DOWN)) {
+		_set_zoom(zoom_index + (mb->get_button_index() == MouseButton::WHEEL_UP ? 1 : -1), point, true);
+		canvas->accept_event();
+		return;
+	}
+	if (mb.is_valid() && mb->get_button_index() == MouseButton::LEFT) {
+		canvas->accept_event();
+		canvas->grab_focus();
+		// Space + left-drag pans with any tool.
+		if (mb->is_pressed() && Input::get_singleton()->is_key_pressed(Key::SPACE)) {
+			panning = true;
+			pan_start_mouse = mb->get_global_position();
+			pan_start_scroll = Vector2(canvas_scroll->get_h_scroll(), canvas_scroll->get_v_scroll());
+			canvas->set_default_cursor_shape(CURSOR_DRAG);
+			return;
+		}
+		if (!mb->is_pressed() && panning) {
+			panning = false;
+			canvas->set_default_cursor_shape(CURSOR_CROSS);
+			return;
+		}
+		painting = mb->is_pressed();
+		if (painting) {
+			last_painted_cell = Vector2i(-1, -1);
+			stroke_snapshot = _make_snapshot();
+			stroke_recorded = false;
+			_apply_tool(point, true);
+		}
+		return;
+	}
+
+	const Ref<InputEventMouseMotion> motion = p_event;
+	if (motion.is_valid() && panning) {
+		const Vector2 scroll = pan_start_scroll - (motion->get_global_position() - pan_start_mouse);
+		canvas_scroll->set_h_scroll(int(scroll.x));
+		canvas_scroll->set_v_scroll(int(scroll.y));
+		return;
+	}
+	if (motion.is_valid() && painting && motion->get_button_mask().has_flag(MouseButtonMask::LEFT)) {
+		_apply_tool(point, false); // Click-and-drag painting.
+	}
+}
+
+void StudioMapsPage::_canvas_mouse_exited() {
+	readout_label->set_text(TTR("Cursor: outside the map"));
+}
+
+// ---------------------------------------------------------------------------
+
+void StudioMapsPage::_notification(int p_what) {
+	if (p_what == NOTIFICATION_VISIBILITY_CHANGED && is_visible_in_tree()) {
+		// Reload characters every time the tab is shown, so RPG sheets edited on the Characters tab
+		// appear on the map straight away, even when this map has unsaved edits.
+		_load_characters();
+		_refresh_map_list();
+		if (map_open && !dirty && !loaded_path.is_empty()) {
+			if (FileAccess::exists(loaded_path)) {
+				_open_map_file(loaded_path); // Pick up edits made outside Studio. Unsaved edits are kept.
+			} else {
+				_close_map();
+			}
+		} else if (map_open) {
+			_fill_entity_fields(KIND_CHARACTER); // Refresh the Cast picker from characters.json.
+		}
+		canvas->queue_redraw(); // Draw placed cast with the reloaded RPG sheets.
+	}
+}
+
+void StudioMapsPage::set_installment_id(const String &p_installment_id) {
+	if (installment_id == p_installment_id) {
+		return;
+	}
+	installment_id = p_installment_id;
+	if (is_visible_in_tree()) {
+		_refresh_map_list(); // For example, right after "Initialize Installment" creates res://maps.
+	}
+}
+
+void StudioMapsPage::set_edit_dialogue_callback(const Callable &p_callback) {
+	edit_dialogue_callback = p_callback;
+}
+
+StudioMapsPage::StudioMapsPage() {
+	// Left column: map browser and tileset palette.
+	VBoxContainer *left = memnew(VBoxContainer);
+	left->set_custom_minimum_size(Size2(240, 0) * EDSCALE);
+	add_child(left);
+
+	Label *maps_heading = memnew(Label);
+	maps_heading->set_text(TTRC("Maps"));
+	left->add_child(maps_heading);
+
+	map_list = memnew(ItemList);
+	map_list->set_custom_minimum_size(Size2(0, 120) * EDSCALE);
+	map_list->connect(SceneStringName(item_selected), callable_mp(this, &StudioMapsPage::_map_list_selected));
+	left->add_child(map_list);
+
+	new_map_button = memnew(Button);
+	new_map_button->set_text(TTRC("+ New Map"));
+	new_map_button->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_new_map_pressed));
+	left->add_child(new_map_button);
+
+	save_button = memnew(Button);
+	save_button->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_save_map));
+	left->add_child(save_button);
+
+	status_label = memnew(Label);
+	status_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	left->add_child(status_label);
+
+	left->add_child(memnew(HSeparator));
+	Label *palette_heading = memnew(Label);
+	palette_heading->set_text(TTRC("Tileset Palette"));
+	left->add_child(palette_heading);
+	palette_label = memnew(Label);
+	palette_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	left->add_child(palette_label);
+
+	ScrollContainer *palette_scroll = memnew(ScrollContainer);
+	palette_scroll->set_v_size_flags(SIZE_EXPAND_FILL);
+	left->add_child(palette_scroll);
+	palette = memnew(Control);
+	palette->set_texture_filter(TEXTURE_FILTER_NEAREST);
+	palette->set_default_cursor_shape(CURSOR_POINTING_HAND);
+	palette->connect(SceneStringName(draw), callable_mp(this, &StudioMapsPage::_palette_draw));
+	palette->connect(SceneStringName(gui_input), callable_mp(this, &StudioMapsPage::_palette_gui_input));
+	palette_scroll->add_child(palette);
+
+	// Center column: tool bar, zoom, grid canvas and readout.
+	VBoxContainer *center = memnew(VBoxContainer);
+	center->set_h_size_flags(SIZE_EXPAND_FILL);
+	center->set_stretch_ratio(2);
+	add_child(center);
+
+	HBoxContainer *tool_bar = memnew(HBoxContainer);
+	center->add_child(tool_bar);
+	Ref<ButtonGroup> tool_group;
+	tool_group.instantiate();
+	for (int i = 0; i < TOOL_MAX; i++) {
+		tool_buttons[i] = memnew(Button);
+		tool_buttons[i]->set_text(TOOL_LABELS[i]);
+		tool_buttons[i]->set_tooltip_text(TOOL_TOOLTIPS[i]);
+		tool_buttons[i]->set_toggle_mode(true);
+		tool_buttons[i]->set_button_group(tool_group);
+		tool_buttons[i]->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_tool_selected).bind(i));
+		tool_bar->add_child(tool_buttons[i]);
+	}
+	tool_bar->add_child(memnew(VSeparator));
+	Label *zoom_label = memnew(Label);
+	zoom_label->set_text(TTRC("Zoom"));
+	tool_bar->add_child(zoom_label);
+	zoom_option = memnew(OptionButton);
+	for (const double level : ZOOM_LEVELS) {
+		zoom_option->add_item(itos(int(level * 100)) + "%");
+	}
+	zoom_option->select(DEFAULT_ZOOM_INDEX);
+	zoom_option->set_tooltip_text(TTRC("Ctrl + mouse wheel also zooms. Hold Space and drag to pan."));
+	zoom_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioMapsPage::_zoom_selected));
+	tool_bar->add_child(zoom_option);
+	tool_bar->add_child(memnew(VSeparator));
+	undo_button = memnew(Button);
+	undo_button->set_text(TTRC("Undo"));
+	undo_button->set_tooltip_text(TTRC("Undo the last paint, collision, layer or resize change (Ctrl+Z on the map)."));
+	undo_button->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_undo));
+	tool_bar->add_child(undo_button);
+	redo_button = memnew(Button);
+	redo_button->set_text(TTRC("Redo"));
+	redo_button->set_tooltip_text(TTRC("Redo (Ctrl+Y or Ctrl+Shift+Z on the map)."));
+	redo_button->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_redo));
+	tool_bar->add_child(redo_button);
+
+	canvas_scroll = memnew(ScrollContainer);
+	canvas_scroll->set_v_size_flags(SIZE_EXPAND_FILL);
+	center->add_child(canvas_scroll);
+	canvas = memnew(Control);
+	canvas->set_focus_mode(FOCUS_ALL); // Receives Ctrl+Z / Ctrl+Y before the editor's own shortcuts.
+	canvas->set_texture_filter(TEXTURE_FILTER_NEAREST); // Keep pixel-art tiles crisp when zoomed in.
+	canvas->set_default_cursor_shape(CURSOR_CROSS);
+	canvas->connect(SceneStringName(draw), callable_mp(this, &StudioMapsPage::_canvas_draw));
+	canvas->connect(SceneStringName(gui_input), callable_mp(this, &StudioMapsPage::_canvas_gui_input));
+	canvas->connect(SceneStringName(mouse_exited), callable_mp(this, &StudioMapsPage::_canvas_mouse_exited));
+	canvas_scroll->add_child(canvas);
+	// The canvas only draws the cells in view, so redraw when the view scrolls.
+	canvas_scroll->get_h_scroll_bar()->connect(SceneStringName(value_changed), callable_mp((CanvasItem *)canvas, &CanvasItem::queue_redraw).unbind(1));
+	canvas_scroll->get_v_scroll_bar()->connect(SceneStringName(value_changed), callable_mp((CanvasItem *)canvas, &CanvasItem::queue_redraw).unbind(1));
+	canvas_scroll->connect(SceneStringName(resized), callable_mp((CanvasItem *)canvas, &CanvasItem::queue_redraw));
+
+	readout_label = memnew(Label);
+	readout_label->set_text(TTRC("Cursor: outside the map"));
+	center->add_child(readout_label);
+
+	// Right column: scrollable map and entity inspector.
+	ScrollContainer *right_scroll = memnew(ScrollContainer);
+	right_scroll->set_h_size_flags(SIZE_EXPAND_FILL);
+	right_scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
+	add_child(right_scroll);
+
+	VBoxContainer *right = memnew(VBoxContainer);
+	right->set_h_size_flags(SIZE_EXPAND_FILL);
+	right_scroll->add_child(right);
+	inspector = right;
+
+	Label *settings_heading = memnew(Label);
+	settings_heading->set_text(TTRC("Map Settings"));
+	right->add_child(settings_heading);
+	GridContainer *settings_grid = _make_grid(right);
+
+	id_edit = memnew(LineEdit);
+	id_edit->set_placeholder("rm_ch01_map_dorm_hall");
+	id_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioMapsPage::_id_changed));
+	_add_field_row(settings_grid, TTRC("Map ID"), id_edit);
+
+	title_edit = memnew(LineEdit);
+	title_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioMapsPage::_title_changed));
+	_add_field_row(settings_grid, TTRC("Title"), title_edit);
+
+	chapter_spin = _make_spin(1, 99, 1);
+	chapter_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioMapsPage::_settings_value_changed));
+	_add_field_row(settings_grid, TTRC("Chapter"), chapter_spin);
+
+	width_spin = _make_spin(MIN_MAP_SIZE, MAX_MAP_SIZE, 1);
+	width_spin->set_suffix(TTRC("tiles"));
+	width_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioMapsPage::_settings_value_changed));
+	_add_field_row(settings_grid, TTRC("Width"), width_spin);
+
+	height_spin = _make_spin(MIN_MAP_SIZE, MAX_MAP_SIZE, 1);
+	height_spin->set_suffix(TTRC("tiles"));
+	height_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioMapsPage::_settings_value_changed));
+	_add_field_row(settings_grid, TTRC("Height"), height_spin);
+
+	tile_size_spin = _make_spin(MIN_TILE_SIZE, MAX_TILE_SIZE, 1);
+	tile_size_spin->set_suffix("px");
+	tile_size_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioMapsPage::_settings_value_changed));
+	_add_field_row(settings_grid, TTRC("Tile Size"), tile_size_spin);
+
+	HBoxContainer *tileset_row = memnew(HBoxContainer);
+	tileset_edit = memnew(LineEdit);
+	tileset_edit->set_h_size_flags(SIZE_EXPAND_FILL);
+	tileset_edit->set_placeholder("res://maps/dorm_tiles.png");
+	tileset_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioMapsPage::_tileset_changed));
+	tileset_row->add_child(tileset_edit);
+	Button *tileset_browse = memnew(Button);
+	tileset_browse->set_text(TTRC("Browse..."));
+	tileset_browse->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_browse).bind(int(BROWSE_TILESET)));
+	tileset_row->add_child(tileset_browse);
+	_add_field_row(settings_grid, TTRC("Tileset PNG"), tileset_row);
+
+	HBoxContainer *music_row = memnew(HBoxContainer);
+	music_edit = memnew(LineEdit);
+	music_edit->set_h_size_flags(SIZE_EXPAND_FILL);
+	music_edit->set_placeholder(TTRC("Empty: keep the previous area's music"));
+	music_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioMapsPage::_music_changed));
+	music_row->add_child(music_edit);
+	Button *music_browse = memnew(Button);
+	music_browse->set_text(TTRC("Browse..."));
+	music_browse->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_browse).bind(int(BROWSE_MUSIC)));
+	music_row->add_child(music_browse);
+	_add_field_row(settings_grid, TTRC("Music"), music_row);
+
+	// Tile layers.
+	right->add_child(memnew(HSeparator));
+	Label *layers_heading = memnew(Label);
+	layers_heading->set_text(TTRC("Tile Layers (bottom first)"));
+	right->add_child(layers_heading);
+	layer_list = memnew(ItemList);
+	layer_list->set_custom_minimum_size(Size2(0, 90) * EDSCALE);
+	layer_list->connect(SceneStringName(item_selected), callable_mp(this, &StudioMapsPage::_layer_selected));
+	right->add_child(layer_list);
+
+	HBoxContainer *layer_buttons = memnew(HBoxContainer);
+	right->add_child(layer_buttons);
+	Button *add_layer_button = memnew(Button);
+	add_layer_button->set_text(TTRC("+ Layer"));
+	add_layer_button->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_add_layer));
+	layer_buttons->add_child(add_layer_button);
+	remove_layer_button = memnew(Button);
+	remove_layer_button->set_text(TTRC("Remove"));
+	remove_layer_button->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_remove_layer));
+	layer_buttons->add_child(remove_layer_button);
+	layer_up_button = memnew(Button);
+	layer_up_button->set_text(TTRC("Up"));
+	layer_up_button->set_tooltip_text(TTRC("Move the layer toward the top (drawn later)."));
+	layer_up_button->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_move_layer).bind(1));
+	layer_buttons->add_child(layer_up_button);
+	layer_down_button = memnew(Button);
+	layer_down_button->set_text(TTRC("Down"));
+	layer_down_button->set_tooltip_text(TTRC("Move the layer toward the bottom (drawn earlier)."));
+	layer_down_button->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_move_layer).bind(-1));
+	layer_buttons->add_child(layer_down_button);
+
+	GridContainer *layer_grid = _make_grid(right);
+	layer_name_edit = memnew(LineEdit);
+	layer_name_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioMapsPage::_layer_name_changed));
+	_add_field_row(layer_grid, TTRC("Name"), layer_name_edit);
+	layer_visible_check = memnew(CheckBox);
+	layer_visible_check->set_text(TTRC("Shown on the canvas"));
+	layer_visible_check->connect(SceneStringName(toggled), callable_mp(this, &StudioMapsPage::_layer_visible_toggled));
+	_add_field_row(layer_grid, TTRC("Visible"), layer_visible_check);
+
+	// Cast, props, spawns, exits and triggers: one tab each, built from the field specs.
+	right->add_child(memnew(HSeparator));
+	Label *entities_heading = memnew(Label);
+	entities_heading->set_text(TTRC("Cast, Props, Spawns, Exits & Triggers"));
+	right->add_child(entities_heading);
+	entity_tabs = memnew(TabContainer);
+	entity_tabs->connect("tab_changed", callable_mp(this, &StudioMapsPage::_entity_tab_changed));
+	right->add_child(entity_tabs);
+
+	for (int kind = 0; kind < KIND_MAX; kind++) {
+		VBoxContainer *tab = memnew(VBoxContainer);
+		entity_tabs->add_child(tab);
+		entity_tabs->set_tab_title(kind, KIND_TITLES[kind]);
+
+		entity_lists[kind] = memnew(ItemList);
+		entity_lists[kind]->set_custom_minimum_size(Size2(0, 100) * EDSCALE);
+		entity_lists[kind]->connect(SceneStringName(item_selected), callable_mp(this, &StudioMapsPage::_entity_selected).bind(kind));
+		tab->add_child(entity_lists[kind]);
+
+		HBoxContainer *buttons = memnew(HBoxContainer);
+		tab->add_child(buttons);
+		Button *add_button = memnew(Button);
+		add_button->set_text(TTRC("+ Add"));
+		add_button->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_add_entity).bind(kind));
+		buttons->add_child(add_button);
+		remove_entity_buttons[kind] = memnew(Button);
+		remove_entity_buttons[kind]->set_text(TTRC("Remove"));
+		remove_entity_buttons[kind]->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_remove_entity).bind(kind));
+		buttons->add_child(remove_entity_buttons[kind]);
+		if (kind == KIND_TRIGGER) {
+			edit_dialogue_button = memnew(Button);
+			edit_dialogue_button->set_text(TTRC("Edit Dialogue"));
+			edit_dialogue_button->set_tooltip_text(TTRC("Open this trigger's dialogue in Story > Dialogue Script, or start a new one."));
+			edit_dialogue_button->set_disabled(true);
+			edit_dialogue_button->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_edit_trigger_dialogue));
+			buttons->add_child(edit_dialogue_button);
+		}
+
+		VBoxContainer *field_box = memnew(VBoxContainer);
+		tab->add_child(field_box);
+		entity_field_boxes[kind] = field_box;
+		GridContainer *grid = _make_grid(field_box);
+
+		const MapFieldList list = _get_fields(kind);
+		for (int i = 0; i < list.count; i++) {
+			const MapFieldSpec &field = list.fields[i];
+			Control *widget = nullptr;
+			Control *row = nullptr;
+			switch (field.type) {
+				case FIELD_TEXT:
+				case FIELD_PATH: {
+					LineEdit *edit = memnew(LineEdit);
+					edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioMapsPage::_entity_text_changed).bind(kind, i));
+					widget = edit;
+					if (field.type == FIELD_PATH) {
+						HBoxContainer *path_row = memnew(HBoxContainer);
+						edit->set_h_size_flags(SIZE_EXPAND_FILL);
+						path_row->add_child(edit);
+						Button *browse = memnew(Button);
+						browse->set_text(TTRC("Browse..."));
+						browse->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_browse).bind(int(BROWSE_PROP_TEXTURE)));
+						path_row->add_child(browse);
+						row = path_row;
+					}
+				} break;
+				case FIELD_INT:
+				case FIELD_FLOAT: {
+					SpinBox *spin = _make_spin(field.min_value, field.max_value, field.type == FIELD_FLOAT ? 0.05 : 1.0);
+					spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioMapsPage::_entity_value_changed).bind(kind, i));
+					widget = spin;
+				} break;
+				case FIELD_BOOL: {
+					CheckBox *check = memnew(CheckBox);
+					check->connect(SceneStringName(toggled), callable_mp(this, &StudioMapsPage::_entity_toggled).bind(kind, i));
+					widget = check;
+				} break;
+				case FIELD_ENUM:
+				case FIELD_CHARACTER: {
+					OptionButton *option = memnew(OptionButton);
+					if (field.type == FIELD_ENUM) {
+						for (const String &item : String(field.options).split(",")) {
+							option->add_item(item);
+						}
+					}
+					option->connect(SceneStringName(item_selected), callable_mp(this, &StudioMapsPage::_entity_option_selected).bind(kind, i));
+					widget = option;
+				} break;
+			}
+			_add_field_row(grid, field.label, row ? row : widget);
+			entity_widgets[kind].push_back(widget);
+		}
+	}
+
+	file_dialog = memnew(EditorFileDialog);
+	file_dialog->set_file_mode(FileDialog::FILE_MODE_OPEN_FILE);
+	file_dialog->set_access(FileDialog::ACCESS_RESOURCES);
+	file_dialog->connect("file_selected", callable_mp(this, &StudioMapsPage::_file_selected));
+	add_child(file_dialog);
+
+	discard_dialog = memnew(ConfirmationDialog);
+	discard_dialog->set_title(TTRC("Unsaved Map"));
+	discard_dialog->set_text(TTRC("This map has unsaved changes. Discard them?"));
+	discard_dialog->set_ok_button_text(TTRC("Discard"));
+	discard_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioMapsPage::_discard_confirmed));
+	add_child(discard_dialog);
+
+	_tool_selected(TOOL_PAINT);
+	_set_dirty(false);
+	_fill_all();
+}

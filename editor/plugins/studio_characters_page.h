@@ -54,7 +54,10 @@ class StudioCharactersPage : public HBoxContainer {
 		BROWSE_SPRITE_SHEET,
 		BROWSE_PORTRAIT_SHEET,
 		BROWSE_VOICE_FILE,
+		BROWSE_RPG_SHEET,
 	};
+
+	static constexpr int RPG_DIRECTIONS = 4; // MZ order: down, left, right, up.
 
 	static constexpr int PORTRAIT_COLUMNS = 4;
 	static constexpr int PORTRAIT_ROWS = 2;
@@ -90,6 +93,14 @@ class StudioCharactersPage : public HBoxContainer {
 	SpinBox *fps_spin = nullptr;
 	OptionButton *left_facing_option = nullptr;
 	Label *frame_size_label = nullptr;
+	// RPG chibi sprite sheet (top-down, 4 directions).
+	LineEdit *rpg_sheet_edit = nullptr;
+	SpinBox *rpg_columns_spin = nullptr;
+	SpinBox *rpg_rows_spin = nullptr;
+	Label *rpg_info_label = nullptr;
+	Ref<Texture2D> rpg_texture;
+	TextureRect *rpg_preview_rects[RPG_DIRECTIONS] = {};
+	Ref<AtlasTexture> rpg_preview_atlases[RPG_DIRECTIONS];
 	ItemList *animation_list = nullptr;
 	Button *remove_animation_button = nullptr;
 	VBoxContainer *animation_fields = nullptr;
@@ -145,6 +156,7 @@ class StudioCharactersPage : public HBoxContainer {
 	void _fill_character_fields();
 	void _fill_animation_fields();
 	void _update_frame_size_label();
+	void _update_rpg_preview();
 
 	void _character_selected(int p_index);
 	void _new_character();
@@ -160,6 +172,8 @@ class StudioCharactersPage : public HBoxContainer {
 	void _anim_name_changed(const String &p_text);
 	void _anim_value_changed(double p_value);
 	void _portrait_sheet_changed(const String &p_text);
+	void _rpg_sheet_changed(const String &p_text);
+	void _rpg_grid_changed(double p_value);
 	void _expression_changed(const String &p_text, int p_slot);
 	void _browse(int p_target);
 	void _file_selected(const String &p_path);

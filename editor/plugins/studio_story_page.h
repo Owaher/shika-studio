@@ -251,6 +251,8 @@ protected:
 
 public:
 	void set_installment_id(const String &p_installment_id);
+	// Switches to Dialogue Script and opens (or prepares) p_dialogue_id, owned by a scene or map ID.
+	void edit_dialogue(const String &p_dialogue_id, const String &p_owner_id);
 
 	StudioStoryPage();
 };

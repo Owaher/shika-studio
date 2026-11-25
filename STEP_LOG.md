@@ -184,16 +184,19 @@ This stage was done before Stage 3C, which is still next.
     - Voices play on a child `AudioStreamPlayer`, `voice_player`: a case-insensitive lookup in the speaker's `voices`, then `ResourceLoader::load`, stopping any previous clip. The log shows `Line N: voice <tag> (<file>)`, or a warning for no speaker, no such voice, or a clip that can't load. It stops in `_clear_preview()`, `_end_preview()` and when hidden. Skipping a line with Next skips its remaining voice snippets, as it does `[WAIT]`s.
     - The flat tag buttons and two pickers are replaced by 7 `OptionButton` dropdowns in the `HFlowContainer`: Character..., Expression... (6 common faces plus every other name in `characters.json`, no duplicates ignoring case), Voice..., Timing & Style..., Stage & Audio..., Logic & Notes... and Flag.... Items carry their text and own-line setting as metadata; each dropdown resets to item 0 after inserting, and empty lists show a greyed-out "(none in ...)" item.
   - **Headers:** `scene/audio/audio_stream_player.h` (`AudioStreamPlayer`, line 41) and `servers/audio/audio_stream.h` (`AudioStream`, line 157), included in both `.cpp` files. Godot's own editor code includes `audio_stream.h` directly as well.
-- [ ] Build the editor.
-- [ ] Test:
-  - add, rename, remove and play voices on a character; save and reload `characters.json`; check that an old file loads with `{}`
-  - `:Surprise:` at the start of a line and mid-sentence plays at that character; an unknown tag or a line with no speaker logs a warning; `10:30` stays text
-  - `Sora: [Confused]Wait...` shows the confused face from the first frame
-  - the voice stops on Restart, at the end, and when switching tabs
-  - each of the 7 dropdowns inserts correctly and can pick the same item twice
-- [ ] Commit Stage 3B-3.
+- [x] Built: `studio_characters_page.obj`, `studio_dialogue_editor.obj` and `studio_editor_plugin.obj` were compiled at 18:14:36-38, after the last source edit at 17:53:43, and `bin/godot.windows.editor.x86_64.exe` was linked at 18:14:46. The user ran the build outside this session.
+- [x] Tested by the user. This session didn't launch the editor or play audio itself.
+- [x] Committed in `f5170f8` "Stage 3B-3: Add per-character voice snippets, mid-line tags, and categorized dropdowns".
 
-### Next milestone: Stage 3C, Maps tab: 48 px top-down RPG map editor
+**Stage 3B-3 complete and tested.**
+
+### Milestone summary: Characters and Dialogue Script complete and tested
+- **Characters tab:** Stage 3A (`2d27341`), 3A.5 (`5493bd3`) and 3B-3 voice snippets (`f5170f8`): the character list, sprite-sheet grid and animations, full-sheet visualizer and manual frame picker, portrait slots and expressions, and voice snippets.
+- **Story > Dialogue Script:** Stage 3B-2 and 3B-2.5 (`477981f`) and 3B-3 (`f5170f8`): the script editor, notes and sections, the live MZ preview with typewriter speeds, choices and flags, `:VoiceTag:` playback, and the 7 categorized dropdowns.
+- **Story > Scene Builder** was finished earlier in Stage 3B-1 and 3B-1.5 (`fb4c659`).
+- Still open across these pages: undo and redo, a save prompt when the editor closes with unsaved edits, autocomplete while typing, and the Stage 2A restart check.
+
+### Next milestone (immediate): Stage 3C, Maps tab: 48 px top-down RPG map editor
 - Goal, from `STUDIO_SPEC.md` "Exploration (RPG) mode":
   - tile maps with 48 px tiles, 50x50 by default and no hard limit
   - ground painted tile by tile; decoration and objects placed freely
@@ -209,4 +212,64 @@ This stage was done before Stage 3C, which is still next.
   - whether props have their own collision or only tiles do (open in the spec)
   - how map exits and spawns line up with scene exits and spawns
 - Still open from earlier: undo and redo on Studio pages, a save prompt when the editor closes with unsaved edits, and the Stage 2A restart check.
-- [ ] Not started.
+- [x] Decided and recorded in `STUDIO_SPEC.md` under "Map format decisions (resolved 2026-11-25)":
+  - IDs follow `<installment>_ch<NN>_map_<slug>`, and each map is tab-indented JSON at `res://maps/<map_id>.json` with the listed fields.
+  - `ground` and `collision` grids are written one row per line, and tile indices count `row * columns + col`.
+  - Cast, spawns, exits and triggers use tile units; props use pixels at their bottom-center.
+  - Sub-fields, approved by the user: cast `facing`; props `id`, `texture`, `x`, `y`, `scale`, `above_player`; spawns `facing`; exits `width`, `height`, `target_type` (map or scene), `target_id`, `target_spawn`, `locked_message`, `transition`, `transition_video`; triggers `type`, `width`, `height`, `dialogue_id`, `once`.
+  - Prop collision stays open.
+- [x] Code applied (not built or committed yet):
+  - **New `editor/plugins/studio_maps_page.h` / `.cpp`** with `StudioMapsPage`, which inherits `HBoxContainer`. The `.h` includes `scene/gui/box_container.h`, `core/object/callable_mp.h` (for the `Callable edit_dialogue_callback` member) and `scene/resources/texture.h`.
+  - **Left column:** the list of `res://maps/*.json`, "+ New Map" (the next free `<installment>_ch01_map_NN`: 50x50 at 48 px with a `start` spawn), "Save Map" (marked "(unsaved)" while there are edits), a status line, and a scrollable Tileset Palette. The palette slices the tileset into `tile_size` cells; clicking one selects that tile index and switches on Paint Tile. Unsaved edits ask "Discard them?"; a broken file or one with the wrong shape is never opened.
+  - **Center column:**
+    - The tool bar has Paint Tile, Erase Tile, Toggle Collision (a drag applies the first cell's new state) and Place Entity (tile units, or pixels for props). A 50% / 100% / 150% zoom sits next to it.
+    - The grid canvas sits in a `ScrollContainer` and draws only the visible cells, redrawing when either scroll bar moves or the view is resized. It draws ground tiles, props (below and above the player), cast, spawns, a red tint over blocked cells, exit and trigger zones, grid lines and the selection outline.
+    - A `Tile (x, y) | Pixel (x, y)` readout follows the mouse.
+  - **Right column:** Map Settings (ID, Title, Chapter, Width and Height 10-200, Tile Size 8-256, Tileset PNG Browse, Music Browse). Resizing keeps the cells that still fit; shrinking drops the rest. Cast / Props / Spawns / Exits / Triggers tabs work like the Story tab, and Props has a texture Browse.
+  - **Edit Dialogue** on Triggers: fills an empty `dialogue_id` with `<installment>_ch<NN>_dlg_<trigger id>`, then calls the plugin's callback with `(dialogue_id, _get_string(map, "id"))`.
+  - **Saving:** blocks invalid or clashing map IDs and invalid or repeated prop, spawn, exit or trigger IDs. The naming pattern is only a reminder. The grids are written one row per line, and unknown keys are kept. Save also creates `res://maps` if it's missing, so installments made before this stage work too.
+  - **`studio_editor_plugin.h` / `.cpp`:**
+    - Includes `editor/plugins/studio_maps_page.h`, creates the page for `PAGE_MAPS` and passes it the installment ID.
+    - Adds `"res://maps"` to the installment folders, so Initialize creates it and the Assets tab lists it.
+    - Adds `_edit_dialogue_from_map(const String &, const String &)`, which switches the Studio tab to `PAGE_STORY` and calls `story_page->edit_dialogue(...)`.
+  - **`studio_story_page.h` / `.cpp`:** a new public `edit_dialogue(dialogue_id, owner_id)` that switches to Dialogue Script and opens or prepares that dialogue. `_edit_trigger_dialogue()` now uses it.
+- [ ] Build the editor.
+- [ ] Test on a scratch project:
+  - New, Save and reopen a map, checking the compact grid rows in the JSON
+  - the discard prompt
+  - a tileset with 48 px tiles in the palette
+  - paint, erase and collision with click-and-drag
+  - zoom at 50/100/150%
+  - scrolling a 200x200 map, which only redraws the visible cells
+  - placing each entity kind, with props in pixels
+  - resizing the map, and changing the tile size
+  - the Cast picker
+  - Edit Dialogue from a map trigger, which jumps to Story > Dialogue Script
+  - a project initialized before this stage, where Save Map creates `res://maps`
+  - a broken map file, which can't be overwritten
+- [ ] Commit Stage 3C (stage `studio_maps_page.h` and `.cpp` explicitly).
+- Not in this stage: decoration, objects and above-player tile layers and custom layers (only `ground` is painted; props marked above the player cover "walk behind"), MZ and autotile tilesets, quest markers, RPG sprites drawn on the map, checks that exit targets exist, and undo (including for resizing).
+
+### Stage 3C.5: tile layers, map navigation, undo / redo, and RPG chibi sprites
+- [x] Spec (`STUDIO_SPEC.md`):
+  - "Map format decisions" now uses `layers`, an ordered array of `{name, visible, tiles}` tile layers from bottom to top. New maps have one `Ground` layer; layers can be added, reordered and hidden; older single-`ground` maps open as a `Ground` layer.
+  - "Character data decisions" documents `rpg_sprite_sheet` (`res://characters/<name>_rpg.png`) with `rpg_columns` (default 3) and `rpg_rows` (default 4, MZ row order: down, left, right, up).
+- [x] Code applied (not built or committed yet):
+  - **Maps tab** (`studio_maps_page.h` / `.cpp`):
+    - **Layers on load:** `_normalize_map` builds `layers` and converts a legacy `ground` grid into one `Ground` layer (the status says so). It also rebuilds the map in spec key order.
+    - **Tile Layers panel:** a list (bottom first, hidden layers marked), + Layer, Remove (disabled at one layer), Up / Down, Name and Visible. Painting and erasing work on the selected layer and refuse a hidden one. The canvas draws all visible layers bottom to top. Saving writes each layer's `tiles` one row per line.
+    - **Navigation:** Space + left-drag pans with any tool. Ctrl + wheel zooms 25 / 50 / 75 / 100 / 150 / 200% around the cursor, and the Zoom dropdown has the same steps.
+    - **Undo / redo:** up to 30 snapshots of `{layers, collision, width, height}`. One step per brush stroke (recorded only when the stroke changes something), plus layer add / remove / reorder / show-hide and map resizes. There are Undo / Redo buttons, and Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z work when the canvas has focus (it takes focus when clicked).
+    - **Cast sprites:** placed cast are drawn with frame 0 of their facing's row (down, left, right, up) from `rpg_sprite_sheet`, standing on the tile's bottom-center, or as the colored box if there's no sheet. `_load_characters()` runs every time the Maps tab is shown, followed by a canvas redraw, so sheets edited on the Characters tab appear straight away, even with unsaved map edits.
+    - **New headers:** `core/input/input.h` and `core/templates/hash_map.h`.
+  - **Characters tab** (`studio_characters_page.h` / `.cpp`): an "RPG Chibi Sprite Sheet" section below the sidescroller sheet settings, with an RPG Sheet box and Browse (`*.png` in `res://characters`), Columns (default 3), Rows (default 4), a frame-size line and Down / Left / Right / Up frame-0 previews. `rpg_columns` and `rpg_rows` are loaded with defaults and saved.
+  - **`studio_editor_plugin.cpp`:** the starter `_example` gains `rpg_columns: 3` and `rpg_rows: 4`.
+- [ ] Build the editor.
+- [ ] Test:
+  - a legacy single-`ground` map opens as `Ground` and saves as `layers`
+  - add, remove, reorder, rename and hide layers; painting a hidden layer is refused; the JSON has compact rows per layer
+  - Space + drag panning, and Ctrl + wheel zoom keeping the cursor point
+  - undo / redo of strokes, collision, layer changes and a shrink, with both the buttons and Ctrl+Z / Ctrl+Y
+  - RPG sheet preview on the Characters tab; placed cast show the facing row on the map, and edits appear after switching back to Maps
+- [ ] Commit Stage 3C and 3C.5 together (stage `studio_maps_page.h` and `.cpp` explicitly).
+- Not in this stage: undo for entity edits, settings other than size, and layer renames; animated cast on the map.

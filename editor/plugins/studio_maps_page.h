@@ -1,0 +1,276 @@
+/**************************************************************************/
+/*  studio_maps_page.h                                                    */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#pragma once
+
+#include "core/object/callable_mp.h"
+#include "core/templates/hash_map.h"
+#include "scene/gui/box_container.h"
+#include "scene/resources/texture.h"
+
+class Button;
+class CheckBox;
+class ConfirmationDialog;
+class EditorFileDialog;
+class ItemList;
+class Label;
+class LineEdit;
+class OptionButton;
+class ScrollContainer;
+class SpinBox;
+class TabContainer;
+
+// Studio > Maps: 48 px top-down RPG map editor. Edits res://maps/<map_id>.json (map settings,
+// painted ground tiles, painted collision, props, cast, spawns, exits and triggers) on a zoomable
+// grid canvas, with a tileset palette for picking the tile to paint.
+class StudioMapsPage : public HBoxContainer {
+	GDCLASS(StudioMapsPage, HBoxContainer);
+
+public:
+	enum EntityKind {
+		KIND_CHARACTER,
+		KIND_PROP,
+		KIND_SPAWN,
+		KIND_EXIT,
+		KIND_TRIGGER,
+		KIND_MAX,
+	};
+
+private:
+	enum Tool {
+		TOOL_PAINT,
+		TOOL_ERASE,
+		TOOL_COLLISION,
+		TOOL_PLACE,
+		TOOL_MAX,
+	};
+
+	enum BrowseTarget {
+		BROWSE_TILESET,
+		BROWSE_MUSIC,
+		BROWSE_PROP_TEXTURE,
+	};
+
+	static constexpr int PENDING_NONE = -1;
+	static constexpr int PENDING_NEW_MAP = -2;
+	static constexpr int MAX_UNDO = 30;
+
+	// A character's top-down sprite, from characters.json, for drawing placed cast.
+	struct RpgSprite {
+		Ref<Texture2D> texture;
+		int columns = 3;
+		int rows = 4;
+	};
+
+	// Data. `map` is the whole map file, so unknown keys survive a save. Arrays and Dictionaries
+	// are shared, so editing map["layers"][i]["tiles"][y] edits `map` too.
+	Dictionary map;
+	String loaded_path; // Empty for a new map that hasn't been saved yet.
+	bool map_open = false;
+	bool dirty = false;
+	bool updating_fields = false; // Set while filling widgets from data, so change signals don't write back.
+	String installment_id;
+	PackedStringArray character_ids; // From res://data/characters.json, for the Cast picker.
+	HashMap<String, RpgSprite> rpg_sprites; // Character ID -> RPG sheet, for drawing placed cast.
+	PackedStringArray map_files; // res://maps/*.json, in list order.
+	Ref<Texture2D> tileset_texture;
+	Vector<Ref<Texture2D>> prop_textures; // Parallel to map["props"].
+	int selected_tile = -1;
+	int current_layer = 0; // Paint Tile and Erase Tile work on this layer.
+	int tool = TOOL_PAINT;
+	int zoom_index = 3; // 100% in ZOOM_LEVELS.
+	real_t zoom = 1.0;
+	int current_entity[KIND_MAX] = { -1, -1, -1, -1, -1 };
+	int active_kind = KIND_CHARACTER;
+	int pending_action = PENDING_NONE; // What to do after "Discard unsaved changes?" is confirmed.
+	Callable edit_dialogue_callback; // (dialogue_id, map_id): opens Story > Dialogue Script.
+
+	// Drag painting.
+	bool painting = false;
+	int paint_collision_value = 1; // Toggle Collision drags set every cell to the first cell's new value.
+	Vector2i last_painted_cell = Vector2i(-1, -1);
+	Dictionary stroke_snapshot; // Taken when a stroke starts; pushed to undo on its first change.
+	bool stroke_recorded = false;
+
+	// Space + drag panning.
+	bool panning = false;
+	Vector2 pan_start_mouse;
+	Vector2 pan_start_scroll;
+
+	// Undo / redo snapshots of {layers, collision, width, height}.
+	Vector<Dictionary> undo_stack;
+	Vector<Dictionary> redo_stack;
+	BrowseTarget browse_target = BROWSE_TILESET;
+
+	// Left column: map browser and tileset palette.
+	ItemList *map_list = nullptr;
+	Button *new_map_button = nullptr;
+	Button *save_button = nullptr;
+	Label *status_label = nullptr;
+	Control *palette = nullptr;
+	Label *palette_label = nullptr;
+
+	// Center column: tool bar, zoom and grid canvas.
+	Button *tool_buttons[TOOL_MAX] = {};
+	OptionButton *zoom_option = nullptr;
+	Button *undo_button = nullptr;
+	Button *redo_button = nullptr;
+	ScrollContainer *canvas_scroll = nullptr;
+	Control *canvas = nullptr;
+	Label *readout_label = nullptr;
+
+	// Right column: inspector, hidden until a map is open.
+	Control *inspector = nullptr;
+	LineEdit *id_edit = nullptr;
+	LineEdit *title_edit = nullptr;
+	SpinBox *chapter_spin = nullptr;
+	SpinBox *width_spin = nullptr;
+	SpinBox *height_spin = nullptr;
+	SpinBox *tile_size_spin = nullptr;
+	LineEdit *tileset_edit = nullptr;
+	LineEdit *music_edit = nullptr;
+
+	// Tile layers.
+	ItemList *layer_list = nullptr;
+	Button *remove_layer_button = nullptr;
+	Button *layer_up_button = nullptr;
+	Button *layer_down_button = nullptr;
+	LineEdit *layer_name_edit = nullptr;
+	CheckBox *layer_visible_check = nullptr;
+
+	TabContainer *entity_tabs = nullptr;
+	ItemList *entity_lists[KIND_MAX] = {};
+	Button *remove_entity_buttons[KIND_MAX] = {};
+	Control *entity_field_boxes[KIND_MAX] = {};
+	Vector<Control *> entity_widgets[KIND_MAX]; // One widget per field, in field-spec order.
+	Button *edit_dialogue_button = nullptr; // On the Triggers tab.
+
+	EditorFileDialog *file_dialog = nullptr;
+	ConfirmationDialog *discard_dialog = nullptr;
+
+	// Helpers.
+	Array _get_entities(int p_kind) const;
+	Dictionary _get_entity(int p_kind, int p_index) const;
+	int _get_width() const;
+	int _get_height() const;
+	int _get_tile_size() const;
+	int _get_tileset_columns() const;
+	void _set_dirty(bool p_dirty);
+	void _set_status(const String &p_text);
+	void _load_characters();
+	Array _get_layers() const;
+	Dictionary _get_current_layer() const;
+
+	// Map files.
+	void _refresh_map_list();
+	void _select_loaded_in_list();
+	void _open_map_file(const String &p_path);
+	void _create_new_map();
+	void _close_map();
+	void _map_list_selected(int p_index);
+	void _new_map_pressed();
+	void _discard_confirmed();
+	void _save_map();
+
+	// Filling widgets from data.
+	void _fill_all();
+	void _fill_settings();
+	void _resize_grids();
+	void _update_canvas_size();
+	void _reload_tileset();
+	void _reload_prop_textures();
+	void _rebuild_entity_list(int p_kind);
+	void _select_entity(int p_kind, int p_index);
+	void _fill_entity_fields(int p_kind);
+
+	// Tile layers.
+	void _rebuild_layer_list();
+	void _select_layer(int p_index);
+	void _layer_selected(int p_index);
+	void _add_layer();
+	void _remove_layer();
+	void _move_layer(int p_direction);
+	void _layer_name_changed(const String &p_text);
+	void _layer_visible_toggled(bool p_pressed);
+
+	// Undo / redo.
+	Dictionary _make_snapshot() const;
+	void _push_undo(const Dictionary &p_snapshot);
+	void _record_undo();
+	void _restore_snapshot(const Dictionary &p_snapshot);
+	void _undo();
+	void _redo();
+	void _update_undo_buttons();
+
+	// Map settings.
+	void _id_changed(const String &p_text);
+	void _title_changed(const String &p_text);
+	void _tileset_changed(const String &p_text);
+	void _music_changed(const String &p_text);
+	void _settings_value_changed(double p_value);
+	void _tool_selected(int p_tool);
+	void _zoom_selected(int p_index);
+	void _set_zoom(int p_index, const Vector2 &p_anchor, bool p_keep_anchor);
+
+	// Cast, props, spawns, exits and triggers.
+	void _entity_tab_changed(int p_tab);
+	void _entity_selected(int p_index, int p_kind);
+	void _add_entity(int p_kind);
+	void _remove_entity(int p_kind);
+	void _set_entity_field(int p_kind, int p_field, const Variant &p_value);
+	void _entity_text_changed(const String &p_text, int p_kind, int p_field);
+	void _entity_value_changed(double p_value, int p_kind, int p_field);
+	void _entity_toggled(bool p_pressed, int p_kind, int p_field);
+	void _entity_option_selected(int p_index, int p_kind, int p_field);
+	void _edit_trigger_dialogue();
+
+	// Files.
+	void _browse(int p_target);
+	void _file_selected(const String &p_path);
+
+	// Palette and canvas.
+	void _palette_draw();
+	void _palette_gui_input(const Ref<InputEvent> &p_event);
+	Vector2i _cell_at(const Vector2 &p_canvas_point) const;
+	void _apply_tool(const Vector2 &p_canvas_point, bool p_first);
+	void _canvas_draw();
+	void _canvas_gui_input(const Ref<InputEvent> &p_event);
+	void _canvas_mouse_exited();
+
+protected:
+	void _notification(int p_what);
+
+public:
+	void set_installment_id(const String &p_installment_id);
+	// Called with (dialogue_id, map_id) when a trigger's "Edit Dialogue" is pressed.
+	void set_edit_dialogue_callback(const Callable &p_callback);
+
+	StudioMapsPage();
+};

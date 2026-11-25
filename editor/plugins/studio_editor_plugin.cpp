@@ -40,6 +40,7 @@
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/plugins/studio_characters_page.h"
+#include "editor/plugins/studio_maps_page.h"
 #include "editor/plugins/studio_story_page.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/box_container.h"
@@ -61,6 +62,7 @@ static constexpr const char *INSTALLMENT_FOLDERS[] = {
 	"res://music",
 	"res://cutscenes",
 	"res://scenes",
+	"res://maps",
 	"res://data",
 };
 
@@ -177,6 +179,9 @@ void StudioEditorPlugin::_refresh_installment_view() {
 	if (story_page) {
 		story_page->set_installment_id(active_installment_id); // Prefix for new scene IDs.
 	}
+	if (maps_page) {
+		maps_page->set_installment_id(active_installment_id); // Prefix for new map IDs.
+	}
 }
 
 void StudioEditorPlugin::_initialize_installment() {
@@ -229,6 +234,8 @@ void StudioEditorPlugin::_initialize_installment() {
 	character_example["expressions"] = expression_examples;
 	character_example["voices"] = Dictionary();
 	character_example["rpg_sprite_sheet"] = "";
+	character_example["rpg_columns"] = 3;
+	character_example["rpg_rows"] = 4;
 	character_example["notes"] = "";
 
 	Dictionary characters;
@@ -281,6 +288,13 @@ void StudioEditorPlugin::_open_project_folder() {
 	if (err != OK) {
 		EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't open %s (error %d)."), path, err));
 	}
+}
+
+// A map trigger's "Edit Dialogue": show the Story tab in Dialogue Script mode for that dialogue.
+// The Maps page passes both IDs as Strings (the map ID via _get_string(map, "id")).
+void StudioEditorPlugin::_edit_dialogue_from_map(const String &p_dialogue_id, const String &p_map_id) {
+	nav_tabs->set_current_tab(PAGE_STORY); // Emits tab_changed, which shows the Story page.
+	story_page->edit_dialogue(p_dialogue_id, p_map_id);
 }
 
 void StudioEditorPlugin::make_visible(bool p_visible) {
@@ -361,6 +375,10 @@ StudioEditorPlugin::StudioEditorPlugin() {
 		if (i == PAGE_STORY) {
 			story_page = memnew(StudioStoryPage);
 			page = story_page;
+		} else if (i == PAGE_MAPS) {
+			maps_page = memnew(StudioMapsPage);
+			maps_page->set_edit_dialogue_callback(callable_mp(this, &StudioEditorPlugin::_edit_dialogue_from_map));
+			page = maps_page;
 		} else if (i == PAGE_ASSETS) {
 			page = _create_assets_page();
 		} else if (i == PAGE_CHARACTERS) {

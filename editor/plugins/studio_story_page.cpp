@@ -1163,8 +1163,12 @@ void StudioStoryPage::_edit_trigger_dialogue() {
 		_set_dirty(true);
 		_set_status(vformat(TTR("Linked the trigger to %s. Save the scene to keep the link."), dialogue_id));
 	}
+	edit_dialogue(dialogue_id, _get_string(scene, "id"));
+}
+
+void StudioStoryPage::edit_dialogue(const String &p_dialogue_id, const String &p_owner_id) {
 	_set_mode(MODE_DIALOGUE_SCRIPT);
-	dialogue_editor->open_or_prepare(dialogue_id, _get_string(scene, "id"));
+	dialogue_editor->open_or_prepare(p_dialogue_id, p_owner_id);
 }
 
 void StudioStoryPage::_set_mode(int p_mode) {

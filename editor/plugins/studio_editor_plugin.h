@@ -37,6 +37,7 @@ class Control;
 class Label;
 class LineEdit;
 class StudioCharactersPage;
+class StudioMapsPage;
 class StudioStoryPage;
 class TabBar;
 class VBoxContainer;
@@ -74,6 +75,9 @@ class StudioEditorPlugin : public EditorPlugin {
 	// Story page: Sidescroller Scene & Layer Builder.
 	StudioStoryPage *story_page = nullptr;
 
+	// Maps page: 48 px top-down RPG map editor.
+	StudioMapsPage *maps_page = nullptr;
+
 	bool studio_active = false;
 	bool distraction_free_before_studio = false;
 
@@ -87,6 +91,7 @@ class StudioEditorPlugin : public EditorPlugin {
 	void _initialize_installment();
 	void _installment_id_submitted(const String &p_text);
 	void _open_project_folder();
+	void _edit_dialogue_from_map(const String &p_dialogue_id, const String &p_map_id);
 
 public:
 	virtual String get_plugin_name() const override { return TTRC("Studio"); }
