@@ -66,8 +66,44 @@
   - **Right column:** a live preview (a `Timer` moves an `AtlasTexture` region at the animation's fps, shown with nearest filtering, and with an optional left-facing mirror), the Portrait Sheet with Browse, and a 4x2 grid of slot thumbnails, each with an expression name (saved as an `expressions` name-to-slot map).
   - **Safety:** an unreadable file disables New and Save, so it can never be overwritten. A save keeps top-level and per-character keys Studio doesn't know about. Invalid or duplicate IDs block saving, while IDs off the naming rule only add a status reminder. The page reloads from disk each time it's shown unless there are unsaved edits.
   - **`studio_editor_plugin.h` / `.cpp`:** includes `editor/plugins/studio_characters_page.h`, creates the page for `PAGE_CHARACTERS`, passes the active installment ID (the prefix for new character IDs), and updates the Stage 2B `characters.json` `_example` to the full record.
-- [ ] Build the editor.
-- [ ] Test on a scratch project: add, edit and save characters and check the JSON; reopen the tab; check the preview with a real 832x512 13x4 sheet; check portrait slots with a 576x288 sheet; check Browse; and check that a broken `characters.json` can't be overwritten.
-- [ ] Commit Stage 3A (include the two new files).
+- [x] Built the editor: `bin/godot.windows.editor.x86_64.exe` at 15:14:04, after the last source edit at 15:12:11. Both `studio_characters_page` and `studio_editor_plugin` were compiled at 15:13. The user ran the build outside this session.
+- [x] Tested by the user. This session didn't launch the editor or inspect saved files itself.
+- [x] Committed in `2d27341` "Stage 3A: Add Characters tab and live sprite-sheet editor". The commit includes the new `studio_characters_page.h` and `.cpp` (both explicitly staged), the plugin changes, and `STUDIO_SPEC.md`.
 - Known limits: unsaved edits are lost when the editor closes, with no prompt; there's no undo or redo on this page yet (the spec requires it everywhere); only imported PNGs preview; and each slot holds one expression name.
+
+**Stage 3A complete and tested.**
+
+### Stage 3A.5: Characters preview, full-sheet grid and manual frame pick
+- [x] Code applied (not built or committed yet) in `editor/plugins/studio_characters_page.h` / `.cpp`, plus one line in `studio_editor_plugin.cpp`:
+  - **Preview row:** an `HBoxContainer` with the animated single-frame preview (192 px, alongside its "Preview facing left" option and status) next to a full-sheet `TextureRect`.
+  - **Overlay:** a transparent `Control` anchored over the sheet, with its `draw` and `gui_input` signals connected to page methods. It draws a Columns x Rows grid (white lines at 30% opacity), fills every cell the selected animation uses in translucent blue, and draws a 2 px gold border on the cell playing now. The preview calls `queue_redraw()` on every timer tick and every change. The grid repeats `TextureRect`'s keep-aspect-centered math and uses the same integer frame size as the preview, so the two line up. The overlay uses `MOUSE_FILTER_PASS`, so the mouse wheel still scrolls the column.
+  - **Picked frames:** each animation has an optional `frames` list of cell indices (`row * columns + col`), `[]` by default. Loading fills it in and keeps only whole numbers of 0 or more. New animations, the new-character `idle`, and the Stage 2B starter `_example` include `"frames": []`. When the list isn't empty, those cells play in order, Row, Start Frame and Frame Count become read-only (`SpinBox::set_editable(false)`), and the animation list shows "N picked frames". Without frames, animations play from Row, Start Frame and Frame Count as before.
+  - **"Manual Frame Pick" checkbox** (a page setting, not saved): when ticked, left-click on a grid cell adds it, right-click removes the last frame, and the cursor becomes a pointing hand. **"Clear Frames"** empties the list and turns the three fields back on. The label reads `Frames: [0, 1, 2, 1]`, or that none are picked. A picked cell that falls outside the grid after the grid changes shows a message in the preview.
+  - **Headers checked in this 4.7.2 tree:** `core/input/input_event.h` (`InputEventMouseButton`, `MouseButton` from `input_enums.h`), `core/math/math_funcs.h` (`Math::floor`), and `scene/gui/control.h`. Also checked: `CanvasItem::draw_rect` and `draw_line`, `SpinBox::set_editable`, `Control::accept_event`, `Vector::has`, and `SceneStringName(draw)` / `SceneStringName(gui_input)`.
+- [ ] Build the editor.
+- [ ] Test: the grid matches the sheet at several window sizes and with an uneven grid; the blue cells and gold border follow playback; picking with left- and right-click; Clear Frames; the spin boxes lock and unlock; and `frames` saves to and loads from `characters.json`, including old files without `frames`.
+- [ ] Commit Stage 3A.5.
+- Not done: the optional spec line documenting `frames` under "Character data decisions" (waiting for the user's OK); undo and redo for picks.
+
+### Next milestone: Stage 3B, Story tab: sidescroller scene builder and MZ-style script dialogue editor
+- Goal, from `STUDIO_SPEC.md` "Story and scenes":
+  - image layers with parallax presets and per-layer overrides
+  - spawn points, exits (door, screen edge, locked with a message) and trigger zones
+  - depth lanes with per-scene scale and darkening
+  - "in front" objects and cut-out layers
+  - safe-area and floor guides
+  - markers with a side list and a live position readout
+  - fade-to-black transitions by default, with a choice per exit
+  - music carry-over between scenes
+- Goal, from "Dialogue":
+  - a script-style text editor with autocomplete and live preview
+  - tags for speed, wait, pause, expression and per-character voice (for example `[Happy]`)
+  - a speaker name box and a portrait chosen from the character's 4x2 MZ portrait sheet (Stage 3A `expressions`)
+  - named switches and plain-word conditions using `flags.json`
+  - choices that run commands and set switches
+  - per-scene and per-line notes that are never exported
+  - export and import of all dialogue as text for proofreading
+- To decide first: the scene and dialogue file formats under `res://scenes` and `res://dialogue` (readable text, per the spec's principles), the scene ID pattern (the spec's example is `rm_ch01_scene_dorm_room`), and the order to build this in. Stage 3B is large, so it may need splitting into smaller stages, for example a scene builder first and the dialogue editor second.
+- Still open from earlier: undo and redo on Studio pages, a save prompt when the editor closes with unsaved edits, and the Stage 2A restart check.
+- [ ] Not started.
 - Still open: the character ID style (`rm_char_nova`) and the `sprite_sheet` and `portrait_sheet` fields are placeholders until the spec's naming-rule and portrait-sheet questions are decided.

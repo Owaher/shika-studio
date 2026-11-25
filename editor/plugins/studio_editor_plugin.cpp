@@ -202,6 +202,7 @@ void StudioEditorPlugin::_initialize_installment() {
 	idle_example["start_frame"] = 0;
 	idle_example["frame_count"] = 4;
 	idle_example["fps"] = 8;
+	idle_example["frames"] = Array();
 	Array animation_examples;
 	animation_examples.push_back(idle_example);
 

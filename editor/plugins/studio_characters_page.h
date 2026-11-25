@@ -105,6 +105,11 @@ class StudioCharactersPage : public HBoxContainer {
 	CheckBox *preview_left_check = nullptr;
 	Label *preview_label = nullptr;
 	int preview_frame = 0;
+	TextureRect *sheet_rect = nullptr; // Full sprite sheet.
+	Control *sheet_overlay = nullptr; // Grid, highlights and frame picking, drawn over sheet_rect.
+	CheckBox *manual_pick_check = nullptr;
+	Button *clear_frames_button = nullptr;
+	Label *frames_label = nullptr;
 	LineEdit *portrait_sheet_edit = nullptr;
 	Label *portrait_info_label = nullptr;
 	Ref<Texture2D> portrait_texture;
@@ -152,6 +157,14 @@ class StudioCharactersPage : public HBoxContainer {
 	void _show_preview_frame();
 	void _update_portrait_previews();
 	void _update_preview_timer();
+
+	bool _get_sheet_layout(Rect2 &r_cell_area, Size2 &r_cell_size, int &r_columns, int &r_rows) const;
+	void _sheet_overlay_draw();
+	void _sheet_overlay_gui_input(const Ref<InputEvent> &p_event);
+	void _manual_pick_toggled(bool p_pressed);
+	void _clear_frames();
+	void _frames_changed();
+	void _update_frame_mode_ui();
 
 protected:
 	void _notification(int p_what);

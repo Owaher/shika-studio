@@ -30,9 +30,11 @@
 
 #include "studio_characters_page.h"
 
+#include "core/input/input_event.h"
 #include "core/io/file_access.h"
 #include "core/io/json.h"
 #include "core/io/resource_loader.h"
+#include "core/math/math_funcs.h"
 #include "core/object/callable_mp.h"
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
@@ -40,6 +42,7 @@
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/button.h"
 #include "scene/gui/check_box.h"
+#include "scene/gui/control.h"
 #include "scene/gui/grid_container.h"
 #include "scene/gui/item_list.h"
 #include "scene/gui/label.h"
@@ -119,6 +122,17 @@ static void _normalize_character(Dictionary &r_character) {
 		animation["start_frame"] = MAX(0, _get_int(animation, "start_frame", 0));
 		animation["frame_count"] = MAX(1, _get_int(animation, "frame_count", 1));
 		animation["fps"] = CLAMP(_get_int(animation, "fps", fps), 1, 60);
+		// Optional picked cells (row * columns + col). Empty means Row / Start Frame / Frame Count are used.
+		const Variant frames_value = animation.get("frames", Array());
+		const Array frames_in = frames_value.get_type() == Variant::ARRAY ? Array(frames_value) : Array();
+		Array frames;
+		for (int j = 0; j < frames_in.size(); j++) {
+			const Variant cell = frames_in[j];
+			if ((cell.get_type() == Variant::INT || cell.get_type() == Variant::FLOAT) && int(cell) >= 0) {
+				frames.push_back(int(cell));
+			}
+		}
+		animation["frames"] = frames;
 		animations.push_back(animation);
 	}
 	r_character["animations"] = animations;
@@ -147,7 +161,34 @@ static String _character_label(const Dictionary &p_character) {
 }
 
 static String _animation_label(const Dictionary &p_animation) {
-	return vformat(TTR("%s - row %d, %d frames"), String(p_animation.get("name", String())), int(p_animation.get("row", 0)), int(p_animation.get("frame_count", 1)));
+	const String name = p_animation.get("name", String());
+	const Array frames = p_animation.get("frames", Array());
+	if (!frames.is_empty()) {
+		return vformat(TTR("%s - %d picked frames"), name, frames.size());
+	}
+	return vformat(TTR("%s - row %d, %d frames"), name, int(p_animation.get("row", 0)), int(p_animation.get("frame_count", 1)));
+}
+
+// Cell indices (row * columns + col) the animation plays, in order: its `frames` list if set,
+// otherwise `frame_count` cells from `row` and `start_frame`.
+static Vector<int> _get_animation_cells(const Dictionary &p_animation, int p_columns) {
+	Vector<int> cells;
+	if (p_animation.is_empty()) {
+		return cells;
+	}
+	const Array frames = p_animation.get("frames", Array());
+	if (!frames.is_empty()) {
+		for (int i = 0; i < frames.size(); i++) {
+			cells.push_back(frames[i]);
+		}
+		return cells;
+	}
+	const int first = int(p_animation.get("row", 0)) * p_columns + int(p_animation.get("start_frame", 0));
+	const int count = p_animation.get("frame_count", 1);
+	for (int i = 0; i < count; i++) {
+		cells.push_back(first + i);
+	}
+	return cells;
 }
 
 static SpinBox *_make_spin(int p_min, int p_max) {
@@ -288,6 +329,7 @@ void StudioCharactersPage::_select_animation(int p_index) {
 	animation_fields->set_visible(p_index >= 0);
 	remove_animation_button->set_disabled(p_index < 0);
 	_fill_animation_fields();
+	_update_frame_mode_ui();
 	_restart_preview();
 }
 
@@ -296,6 +338,7 @@ void StudioCharactersPage::_fill_character_fields() {
 	if (character.is_empty()) {
 		sprite_texture.unref();
 		portrait_texture.unref();
+		sheet_rect->set_texture(Ref<Texture2D>());
 		preview_timer->stop();
 		return;
 	}
@@ -322,6 +365,7 @@ void StudioCharactersPage::_fill_character_fields() {
 
 	sprite_texture = _load_texture(character["sprite_sheet"]);
 	preview_atlas->set_atlas(sprite_texture);
+	sheet_rect->set_texture(sprite_texture);
 	portrait_texture = _load_texture(character["portrait_sheet"]);
 	_update_frame_size_label();
 	_update_portrait_previews();
@@ -383,6 +427,7 @@ void StudioCharactersPage::_new_character() {
 	idle["start_frame"] = 0;
 	idle["frame_count"] = 4;
 	idle["fps"] = DEFAULT_FPS;
+	idle["frames"] = Array();
 	Array animations;
 	animations.push_back(idle);
 
@@ -487,6 +532,7 @@ void StudioCharactersPage::_sprite_sheet_changed(const String &p_text) {
 	character["sprite_sheet"] = p_text.strip_edges();
 	sprite_texture = _load_texture(character["sprite_sheet"]);
 	preview_atlas->set_atlas(sprite_texture);
+	sheet_rect->set_texture(sprite_texture);
 	_update_frame_size_label();
 	_restart_preview();
 	_set_dirty(true);
@@ -544,6 +590,7 @@ void StudioCharactersPage::_add_animation() {
 	animation["start_frame"] = 0;
 	animation["frame_count"] = int(character["columns"]);
 	animation["fps"] = int(character["fps"]);
+	animation["frames"] = Array();
 	animations.push_back(animation);
 
 	_rebuild_animation_list();
@@ -654,7 +701,8 @@ void StudioCharactersPage::_restart_preview() {
 
 void StudioCharactersPage::_update_preview_timer() {
 	const Dictionary animation = _get_current_animation();
-	const bool run = is_visible_in_tree() && sprite_texture.is_valid() && !animation.is_empty() && int(animation["frame_count"]) > 1;
+	const int columns = _get_current_character().get("columns", 1);
+	const bool run = is_visible_in_tree() && sprite_texture.is_valid() && _get_animation_cells(animation, columns).size() > 1;
 	if (run) {
 		preview_timer->set_wait_time(1.0 / MAX(1, int(animation["fps"])));
 		preview_timer->start();
@@ -669,13 +717,15 @@ void StudioCharactersPage::_preview_tick() {
 		preview_timer->stop();
 		return;
 	}
-	preview_frame = (preview_frame + 1) % MAX(1, int(animation["frame_count"]));
+	const int columns = _get_current_character().get("columns", 1);
+	preview_frame = (preview_frame + 1) % MAX(1, _get_animation_cells(animation, columns).size());
 	_show_preview_frame();
 }
 
 void StudioCharactersPage::_show_preview_frame() {
 	const Dictionary character = _get_current_character();
 	const Dictionary animation = _get_current_animation();
+	sheet_overlay->queue_redraw(); // Grid, animation cells and the playing cell follow every frame change.
 
 	String problem;
 	if (sprite_texture.is_null()) {
@@ -693,9 +743,10 @@ void StudioCharactersPage::_show_preview_frame() {
 	}
 
 	const String name = animation.get("name", String());
-	const int index = int(animation.get("row", 0)) * columns + int(animation.get("start_frame", 0)) + preview_frame;
-	if (problem.is_empty() && index / columns >= rows) {
-		problem = vformat(TTR("Frame %d of \"%s\" is past the last row of the sheet."), preview_frame + 1, name);
+	const Vector<int> cells = _get_animation_cells(animation, columns);
+	const int index = cells.is_empty() ? 0 : cells[preview_frame % cells.size()];
+	if (problem.is_empty() && index >= columns * rows) {
+		problem = vformat(TTR("Frame %d of \"%s\" is outside the sheet's %d x %d grid."), preview_frame + 1, name, columns, rows);
 	}
 
 	if (!problem.is_empty()) {
@@ -711,7 +762,7 @@ void StudioCharactersPage::_show_preview_frame() {
 	const bool mirror_left = character.get("flip_left", true);
 	preview_rect->set_flip_h(facing_left && mirror_left);
 
-	String text = vformat(TTR("%s: frame %d of %d at %d fps"), name, preview_frame + 1, int(animation["frame_count"]), int(animation["fps"]));
+	String text = vformat(TTR("%s: frame %d of %d at %d fps"), name, preview_frame + 1, cells.size(), int(animation["fps"]));
 	if (facing_left && !mirror_left) {
 		text += "\n" + TTR("This character's left-facing frames are drawn separately, so select its left-facing animation instead.");
 	}
@@ -742,6 +793,166 @@ void StudioCharactersPage::_update_portrait_previews() {
 		} else {
 			portrait_rects[slot]->set_texture(Ref<Texture2D>());
 		}
+	}
+}
+
+bool StudioCharactersPage::_get_sheet_layout(Rect2 &r_cell_area, Size2 &r_cell_size, int &r_columns, int &r_rows) const {
+	const Dictionary character = _get_current_character();
+	if (character.is_empty() || sprite_texture.is_null()) {
+		return false;
+	}
+	const int tex_w = sprite_texture->get_width();
+	const int tex_h = sprite_texture->get_height();
+	r_columns = character["columns"];
+	r_rows = character["rows"];
+	const int frame_w = tex_w / r_columns; // Same integer frame size the animated preview cuts with.
+	const int frame_h = tex_h / r_rows;
+	if (tex_w <= 0 || tex_h <= 0 || frame_w <= 0 || frame_h <= 0) {
+		return false;
+	}
+
+	// Same math as TextureRect::STRETCH_KEEP_ASPECT_CENTERED, so the grid lines up with the drawn sheet.
+	const Size2 size = sheet_overlay->get_size();
+	int drawn_w = tex_w * size.height / tex_h;
+	int drawn_h = size.height;
+	if (drawn_w > size.width) {
+		drawn_w = size.width;
+		drawn_h = tex_h * drawn_w / tex_w;
+	}
+	if (drawn_w <= 0 || drawn_h <= 0) {
+		return false;
+	}
+	const Size2 scale(real_t(drawn_w) / tex_w, real_t(drawn_h) / tex_h);
+	r_cell_size = Size2(frame_w, frame_h) * scale;
+	r_cell_area = Rect2(Point2((size.width - drawn_w) / 2, (size.height - drawn_h) / 2), r_cell_size * Size2(r_columns, r_rows));
+	return true;
+}
+
+void StudioCharactersPage::_sheet_overlay_draw() {
+	Rect2 area;
+	Size2 cell;
+	int columns = 0;
+	int rows = 0;
+	if (!_get_sheet_layout(area, cell, columns, rows)) {
+		return;
+	}
+	const Color grid_color(1, 1, 1, 0.3);
+	const Color animation_color(0.3, 0.6, 1.0, 0.3);
+	const Color playing_color(1.0, 0.85, 0.2);
+	const auto cell_rect = [&](int p_index) {
+		return Rect2(area.position + Vector2(p_index % columns, p_index / columns) * cell, cell);
+	};
+
+	// Every cell the selected animation uses.
+	const Vector<int> cells = _get_animation_cells(_get_current_animation(), columns);
+	Vector<int> filled;
+	for (int index : cells) {
+		if (index >= 0 && index < columns * rows && !filled.has(index)) {
+			sheet_overlay->draw_rect(cell_rect(index), animation_color);
+			filled.push_back(index);
+		}
+	}
+
+	// Columns x Rows grid.
+	for (int c = 0; c <= columns; c++) {
+		const real_t x = area.position.x + c * cell.x;
+		sheet_overlay->draw_line(Vector2(x, area.position.y), Vector2(x, area.get_end().y), grid_color);
+	}
+	for (int r = 0; r <= rows; r++) {
+		const real_t y = area.position.y + r * cell.y;
+		sheet_overlay->draw_line(Vector2(area.position.x, y), Vector2(area.get_end().x, y), grid_color);
+	}
+
+	// The cell playing right now.
+	if (!cells.is_empty()) {
+		const int playing = cells[preview_frame % cells.size()];
+		if (playing >= 0 && playing < columns * rows) {
+			sheet_overlay->draw_rect(cell_rect(playing), playing_color, false, 2 * EDSCALE);
+		}
+	}
+}
+
+void StudioCharactersPage::_sheet_overlay_gui_input(const Ref<InputEvent> &p_event) {
+	const Ref<InputEventMouseButton> mb = p_event;
+	if (!manual_pick_check->is_pressed() || mb.is_null() || !mb->is_pressed()) {
+		return;
+	}
+	Dictionary animation = _get_current_animation();
+	Rect2 area;
+	Size2 cell;
+	int columns = 0;
+	int rows = 0;
+	if (animation.is_empty() || !_get_sheet_layout(area, cell, columns, rows)) {
+		return;
+	}
+	Array frames = animation["frames"];
+
+	if (mb->get_button_index() == MouseButton::LEFT) {
+		const Vector2 local = (mb->get_position() - area.position) / cell;
+		const int col = Math::floor(local.x);
+		const int row = Math::floor(local.y);
+		if (col < 0 || col >= columns || row < 0 || row >= rows) {
+			return; // Outside the grid.
+		}
+		frames.push_back(row * columns + col);
+	} else if (mb->get_button_index() == MouseButton::RIGHT) {
+		if (frames.is_empty()) {
+			return;
+		}
+		frames.pop_back();
+	} else {
+		return;
+	}
+	sheet_overlay->accept_event();
+	_frames_changed();
+}
+
+void StudioCharactersPage::_manual_pick_toggled(bool p_pressed) {
+	sheet_overlay->set_default_cursor_shape(p_pressed ? Control::CURSOR_POINTING_HAND : Control::CURSOR_ARROW);
+}
+
+void StudioCharactersPage::_clear_frames() {
+	Dictionary animation = _get_current_animation();
+	if (animation.is_empty()) {
+		return;
+	}
+	Array frames = animation["frames"];
+	if (frames.is_empty()) {
+		return;
+	}
+	frames.clear();
+	_frames_changed();
+}
+
+void StudioCharactersPage::_frames_changed() {
+	animation_list->set_item_text(current_animation, _animation_label(_get_current_animation()));
+	_update_frame_mode_ui();
+	_restart_preview();
+	_set_dirty(true);
+}
+
+void StudioCharactersPage::_update_frame_mode_ui() {
+	const Dictionary animation = _get_current_animation();
+	const Array frames = animation.get("frames", Array());
+	const bool picked = !frames.is_empty();
+
+	// Picked frames replace Row / Start Frame / Frame Count until "Clear Frames".
+	anim_row_spin->set_editable(!picked);
+	anim_start_spin->set_editable(!picked);
+	anim_count_spin->set_editable(!picked);
+	clear_frames_button->set_disabled(!picked);
+	manual_pick_check->set_disabled(animation.is_empty());
+
+	if (animation.is_empty()) {
+		frames_label->set_text(String());
+	} else if (!picked) {
+		frames_label->set_text(TTR("Frames: none picked, so Row, Start Frame and Frame Count are used."));
+	} else {
+		PackedStringArray parts;
+		for (int i = 0; i < frames.size(); i++) {
+			parts.push_back(itos(int(frames[i])));
+		}
+		frames_label->set_text(vformat(TTR("Frames: [%s]"), String(", ").join(parts)));
 	}
 }
 
@@ -928,22 +1139,65 @@ StudioCharactersPage::StudioCharactersPage() {
 	preview_heading->set_text(TTRC("Preview"));
 	right->add_child(preview_heading);
 
+	// Animated frame on the left, full sheet with its grid overlay on the right.
+	HBoxContainer *preview_row = memnew(HBoxContainer);
+	right->add_child(preview_row);
+
+	VBoxContainer *frame_column = memnew(VBoxContainer);
+	preview_row->add_child(frame_column);
+
 	preview_atlas.instantiate();
 	preview_rect = memnew(TextureRect);
-	preview_rect->set_custom_minimum_size(Size2(256, 256) * EDSCALE);
+	preview_rect->set_custom_minimum_size(Size2(192, 192) * EDSCALE);
 	preview_rect->set_expand_mode(TextureRect::EXPAND_IGNORE_SIZE);
 	preview_rect->set_stretch_mode(TextureRect::STRETCH_KEEP_ASPECT_CENTERED);
 	preview_rect->set_texture_filter(TEXTURE_FILTER_NEAREST); // Keep pixel art crisp when scaled up.
-	right->add_child(preview_rect);
+	frame_column->add_child(preview_rect);
 
 	preview_left_check = memnew(CheckBox);
 	preview_left_check->set_text(TTRC("Preview facing left"));
 	preview_left_check->connect(SceneStringName(toggled), callable_mp(this, &StudioCharactersPage::_show_preview_frame).unbind(1));
-	right->add_child(preview_left_check);
+	frame_column->add_child(preview_left_check);
 
 	preview_label = memnew(Label);
 	preview_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-	right->add_child(preview_label);
+	frame_column->add_child(preview_label);
+
+	VBoxContainer *sheet_column = memnew(VBoxContainer);
+	sheet_column->set_h_size_flags(SIZE_EXPAND_FILL);
+	preview_row->add_child(sheet_column);
+
+	sheet_rect = memnew(TextureRect);
+	sheet_rect->set_custom_minimum_size(Size2(256, 192) * EDSCALE);
+	sheet_rect->set_expand_mode(TextureRect::EXPAND_IGNORE_SIZE);
+	sheet_rect->set_stretch_mode(TextureRect::STRETCH_KEEP_ASPECT_CENTERED);
+	sheet_rect->set_texture_filter(TEXTURE_FILTER_NEAREST);
+	sheet_column->add_child(sheet_rect);
+
+	sheet_overlay = memnew(Control);
+	sheet_overlay->set_mouse_filter(Control::MOUSE_FILTER_PASS); // Wheel events still reach the scroll container.
+	sheet_overlay->connect(SceneStringName(draw), callable_mp(this, &StudioCharactersPage::_sheet_overlay_draw));
+	sheet_overlay->connect(SceneStringName(gui_input), callable_mp(this, &StudioCharactersPage::_sheet_overlay_gui_input));
+	sheet_rect->add_child(sheet_overlay);
+	sheet_overlay->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT);
+
+	HBoxContainer *pick_row = memnew(HBoxContainer);
+	sheet_column->add_child(pick_row);
+
+	manual_pick_check = memnew(CheckBox);
+	manual_pick_check->set_text(TTRC("Manual Frame Pick"));
+	manual_pick_check->set_tooltip_text(TTRC("Left-click a cell to add it to the animation. Right-click removes the last frame."));
+	manual_pick_check->connect(SceneStringName(toggled), callable_mp(this, &StudioCharactersPage::_manual_pick_toggled));
+	pick_row->add_child(manual_pick_check);
+
+	clear_frames_button = memnew(Button);
+	clear_frames_button->set_text(TTRC("Clear Frames"));
+	clear_frames_button->connect(SceneStringName(pressed), callable_mp(this, &StudioCharactersPage::_clear_frames));
+	pick_row->add_child(clear_frames_button);
+
+	frames_label = memnew(Label);
+	frames_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	sheet_column->add_child(frames_label);
 
 	preview_timer = memnew(Timer);
 	preview_timer->connect("timeout", callable_mp(this, &StudioCharactersPage::_preview_tick));
