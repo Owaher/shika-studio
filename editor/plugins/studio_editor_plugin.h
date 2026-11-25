@@ -37,6 +37,7 @@ class Control;
 class Label;
 class LineEdit;
 class StudioCharactersPage;
+class StudioStoryPage;
 class TabBar;
 class VBoxContainer;
 
@@ -69,6 +70,9 @@ class StudioEditorPlugin : public EditorPlugin {
 
 	// Characters page: Character & Sprite Setup editor.
 	StudioCharactersPage *characters_page = nullptr;
+
+	// Story page: Sidescroller Scene & Layer Builder.
+	StudioStoryPage *story_page = nullptr;
 
 	bool studio_active = false;
 	bool distraction_free_before_studio = false;

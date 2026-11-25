@@ -27,6 +27,18 @@ Story and scenes
 - Scene entries and exits: door, screen edge, locked (with message). Fade to black by default; per-exit transition choice including custom video transitions
 - Music carries over across scenes unless the next scene sets its own
 
+Scene format decisions (resolved 2026-11-25)
+- Scene IDs follow `<installment>_ch<NN>_scene_<slug>` (for example `rm_ch01_scene_dorm_room`).
+- Each scene is saved as tab-indented JSON at `res://scenes/<scene_id>.json` with `schema_version: 1`, `id`, `title`, `chapter`, `width` (default 1920), `floor_y` (default 860), `music`, `mood`, `layers`, `characters`, `spawns`, `exits`, and `triggers`.
+- Positions: `x` and `y` are the bottom-center (feet) point, in scene pixels. The view is 1920x1080; wider scenes pan horizontally.
+- `music`: an audio path (`.ogg`, `.mp3` or `.wav`). Empty keeps the previous scene's music playing.
+- `mood`: `{"preset": "<neutral | warm_evening | sterile_white | cold_blizzard>", "<effect>": {"enabled": bool, "amount": 0.0-1.0}}` for each effect: `vignette`, `fog`, `dust`, `rain`, `color_grade`, `glow`. Choosing a preset sets every effect; each one can then be adjusted.
+- `layers`: drawn in list order, so the first is furthest back. Each has `name`, `texture` (a PNG path), `offset_x` (-4096 to 15360, default 0) and `offset_y` (-2160 to 2160, default 0) for the image's top-left corner in scene pixels, `scale` (0.05-10.0, default 1.0), `parallax_x` and `parallax_y` (0.0-2.0, where 1.0 moves with the scene and 0.0 stays fixed to the screen), `opacity` (0.0-1.0), and `in_front` (drawn over the player). A layer is drawn at `(offset_x - camera_x * parallax_x, offset_y)` with size `texture size * scale`. Files without the three new fields load with the defaults.
+- `characters` (placed cast): `character_id` (from `res://data/characters.json`), `x`, `y`, `facing` (`right` or `left`).
+- `spawns`: `id`, `x`, `y`, `walk_in_steps`.
+- `exits`: `id`, `type` (`door`, `screen_edge` or `locked`), `x`, `y`, `width`, `height`, `target_scene`, `target_spawn`, `locked_message`, `transition` (`fade` or `video`), and `transition_video` (the video path when `transition` is `video`).
+- `triggers`: `id`, `type` (`tripwire`, `interact` or `on_enter`), `x`, `y`, `width`, `height`, `dialogue_id`, `once`.
+
 Dialogue
 - Script-style text editor with autocomplete and live preview
 - Dialogue tags: speed, wait, pause, expression, and per-character voice (example: `[Happy]` plays Nova's happy snippet when Nova speaks)
@@ -47,6 +59,7 @@ Character data decisions (resolved 2026-11-25)
 - Portraits: a separate MZ-style portrait sheet, 4 columns by 2 rows of 144x144 px cells (slots 0-7). Each slot maps to an expression name (neutral, happy, sad, confused, and so on).
 - Naming rule for characters: IDs use `<installment>_char_<name>` (for example `rm_char_nova`). Files are `res://characters/<name>_sprites.png`, `res://characters/<name>_portraits.png`, and optionally `res://characters/<name>_rpg.png`.
 - RPG link: the character record in `res://data/characters.json` has an optional `rpg_sprite_sheet` string field. It's empty by default for now.
+- Picked frames: each animation can have an optional `frames` list of integer cell indices (`row * columns + col`). It's empty by default. When it isn't empty, those cells play in order instead of Row, Start Frame and Frame Count.
 
 Exploration (RPG) mode
 - Tile maps, 48 px tiles, default 50x50 (no hard limit)
@@ -167,7 +180,7 @@ Studio
 
 - Inventory slot count and stack limit per installment.
 - Quest step and save data format details (decide when building the quest editor).
-- Naming rule for scenes and non-character assets (decided in the file browser and naming slice). Character naming is resolved under "Character data decisions".
+- Naming rule for non-character assets (decided in the file browser and naming slice). Character and scene naming are resolved under "Character data decisions" and "Scene format decisions".
 - How the studio shows "everything used in this chapter" (list view design).
 - Test preset format (fields for chapter, flags, items, location).
 - Final choice for the web export (cutting web was your decision; recheck if the decision changes).

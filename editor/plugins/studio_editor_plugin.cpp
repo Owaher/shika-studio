@@ -40,6 +40,7 @@
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/plugins/studio_characters_page.h"
+#include "editor/plugins/studio_story_page.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/box_container.h"
 #include "scene/gui/button.h"
@@ -172,6 +173,9 @@ void StudioEditorPlugin::_refresh_installment_view() {
 	initialize_button->set_visible(show_form);
 	if (characters_page) {
 		characters_page->set_installment_id(active_installment_id); // Prefix for new character IDs.
+	}
+	if (story_page) {
+		story_page->set_installment_id(active_installment_id); // Prefix for new scene IDs.
 	}
 }
 
@@ -353,7 +357,10 @@ StudioEditorPlugin::StudioEditorPlugin() {
 		nav_tabs->add_tab(page_names[i]);
 
 		Control *page = nullptr;
-		if (i == PAGE_ASSETS) {
+		if (i == PAGE_STORY) {
+			story_page = memnew(StudioStoryPage);
+			page = story_page;
+		} else if (i == PAGE_ASSETS) {
 			page = _create_assets_page();
 		} else if (i == PAGE_CHARACTERS) {
 			characters_page = memnew(StudioCharactersPage);

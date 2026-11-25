@@ -80,12 +80,15 @@
   - **Picked frames:** each animation has an optional `frames` list of cell indices (`row * columns + col`), `[]` by default. Loading fills it in and keeps only whole numbers of 0 or more. New animations, the new-character `idle`, and the Stage 2B starter `_example` include `"frames": []`. When the list isn't empty, those cells play in order, Row, Start Frame and Frame Count become read-only (`SpinBox::set_editable(false)`), and the animation list shows "N picked frames". Without frames, animations play from Row, Start Frame and Frame Count as before.
   - **"Manual Frame Pick" checkbox** (a page setting, not saved): when ticked, left-click on a grid cell adds it, right-click removes the last frame, and the cursor becomes a pointing hand. **"Clear Frames"** empties the list and turns the three fields back on. The label reads `Frames: [0, 1, 2, 1]`, or that none are picked. A picked cell that falls outside the grid after the grid changes shows a message in the preview.
   - **Headers checked in this 4.7.2 tree:** `core/input/input_event.h` (`InputEventMouseButton`, `MouseButton` from `input_enums.h`), `core/math/math_funcs.h` (`Math::floor`), and `scene/gui/control.h`. Also checked: `CanvasItem::draw_rect` and `draw_line`, `SpinBox::set_editable`, `Control::accept_event`, `Vector::has`, and `SceneStringName(draw)` / `SceneStringName(gui_input)`.
-- [ ] Build the editor.
-- [ ] Test: the grid matches the sheet at several window sizes and with an uneven grid; the blue cells and gold border follow playback; picking with left- and right-click; Clear Frames; the spin boxes lock and unlock; and `frames` saves to and loads from `characters.json`, including old files without `frames`.
-- [ ] Commit Stage 3A.5.
+- [x] Built the editor: `bin/godot.windows.editor.x86_64.exe` at 15:41:04, after the last source edit at 15:39:40. Both `.obj` files were compiled at 15:40:57. The user ran the build outside this session.
+- [x] Tested by the user. This session didn't launch the editor itself.
+- [x] Committed in `5493bd3` "Stage 3A: Add Characters tab, full-sheet visualizer, and manual frame picker". The commit includes the explicitly staged `studio_characters_page.h` and `.cpp`.
 - Not done: the optional spec line documenting `frames` under "Character data decisions" (waiting for the user's OK); undo and redo for picks.
 
-### Next milestone: Stage 3B, Story tab: sidescroller scene builder and MZ-style script dialogue editor
+**Stage 3A complete and tested, including the sheet visualizer and manual frame picker:** commits `2d27341` and `5493bd3`.
+
+### Next milestone: Stage 3B-1, Story tab: sidescroller scene and layer builder
+Stage 3B is split in two: 3B-1 builds scenes and layers, and 3B-2 adds the dialogue editor.
 - Goal, from `STUDIO_SPEC.md` "Story and scenes":
   - image layers with parallax presets and per-layer overrides
   - spawn points, exits (door, screen edge, locked with a message) and trigger zones
@@ -95,6 +98,35 @@
   - markers with a side list and a live position readout
   - fade-to-black transitions by default, with a choice per exit
   - music carry-over between scenes
+- [x] Decided and recorded in `STUDIO_SPEC.md` under "Scene format decisions (resolved 2026-11-25)":
+  - IDs follow `<installment>_ch<NN>_scene_<slug>`, and each scene is tab-indented JSON at `res://scenes/<scene_id>.json` with the 13 top-level fields.
+  - Sub-fields, all approved by the user: bottom-center positions; `mood` as a preset plus `{enabled, amount}` per effect; layer fields; cast `facing`; exit and trigger `width`/`height`; exit `transition_video`.
+  - Same day: the `frames` bullet was added under "Character data decisions", and the Open naming item now covers non-character assets only.
+- [x] Code applied (not built or committed yet):
+  - **New `editor/plugins/studio_story_page.h` / `.cpp`** with `StudioStoryPage`, which inherits `HBoxContainer`; its full header, `scene/gui/box_container.h`, is included in the `.h`. The `.cpp` includes `core/object/callable_mp.h`.
+  - **Left column:** the list of `res://scenes/*.json`, "+ New Scene" (`<installment>_ch01_scene_01` or the next free number, with a `start` spawn), "Save Scene" (marked "(unsaved)" while there are edits), and a status line. Switching scenes or starting a new one with unsaved edits asks "Discard them?". A scene that can't be read or has the wrong shape is never opened, so it can't be overwritten.
+  - **Center column:** a 16:9 `AspectRatioContainer` preview of one 1920x1080 screen. It draws back layers, placed-cast boxes, then front layers (each at `-camera_x * parallax_x`, with its opacity), a dashed Walkable Floor line, and color-coded exits, triggers and spawns with labels, plus a white outline on the selected item. A camera slider appears when `width` is over 1920. A `Cursor: (X, Y)` readout follows the mouse, and left-click places the selected item of the active tab.
+  - **Right column (scrolls):** Scene & Audio (ID, Title, Chapter 1-99, Width 1920-15360, Floor Y 0-1080, Music with Browse for `*.ogg, *.mp3, *.wav` in `res://music`). Parallax Layers (list, + Layer, Remove, Up, Down; Name, Texture with Browse for `*.png` in `res://backgrounds`, Parallax X/Y 0-2, Opacity 0-1, In Front of Player). Mood & Shaders (presets Neutral, Warm Evening, Sterile White and Cold Blizzard fill all six effects, each with a toggle and a 0-1 `HSlider`). Cast, Spawns, Exits and Triggers tabs, each with a list, + Add and Remove, and fields built from a per-kind field table.
+  - **Saving:** blocks an invalid scene ID, an ID that matches another existing file, and invalid or repeated spawn, exit or trigger IDs. An ID off the naming pattern only adds a reminder. A changed ID saves as a new file and keeps the old one. Keys Studio doesn't know about are kept.
+  - **`studio_editor_plugin.h` / `.cpp`:** includes `editor/plugins/studio_story_page.h`, creates the page for `PAGE_STORY`, and passes it the active installment ID.
+- [ ] Build the editor.
+- [ ] Test on a scratch project: New, Save and reopen a scene and check the JSON; the discard prompt; layers with real PNGs, parallax panning on a wide scene, opacity, In Front; the floor line follows Floor Y; click-to-place for each tab and the readout; the Cast picker with `characters.json`; mood presets and sliders; and that a broken scene file can't be overwritten.
+- [ ] Commit Stage 3B-1 (stage the two new files explicitly).
+- Not in this stage: a live preview of mood effects, the safe-area guide, depth lanes, markers, cut-out layers, click-to-select on the preview, placed characters drawn as sprites, problem checks for exit targets, and undo and redo.
+- Still open from earlier: undo and redo on Studio pages (the spec includes scene dragging), a save prompt when the editor closes with unsaved edits, and the Stage 2A restart check.
+
+### Stage 3B-1.5: layer position and scale
+- [x] Code applied (not built or committed yet) in `editor/plugins/studio_story_page.h` / `.cpp`, and documented in `STUDIO_SPEC.md` (the `layers` bullet under "Scene format decisions"):
+  - **New layer fields:** `offset_x` (-4096 to 15360, default 0), `offset_y` (-2160 to 2160, default 0), and `scale` (0.05-10.0, default 1.0). Stage 3B-1 scene files load with these defaults through `_normalize_layer` and are written with them on the next save. New layers get them right after `texture`.
+  - **Inspector:** X, Y and Scale SpinBoxes in Parallax Layers, using the existing `_layer_value_changed`.
+  - **Drawing:** a new `_get_layer_rect()` places each layer at `(offset_x - camera_x * parallax_x, offset_y)` with size `texture size * scale`. Drawing, the outline, the full-screen check and click placement all use it. The selected layer gets a subtle white outline (60% opacity, 1 px) when it's smaller than the scene or its offset isn't (0, 0).
+  - **"Click Canvas Moves" dropdown** under the preview: Active Entity Tab (the default, same as before) or Selected Layer. It's a page setting, not saved. In Selected Layer mode, a click sets the layer's bottom-center on that point (the top-left if no texture is loaded), and undoes parallax so the layer lands under the cursor when the camera is panned. A layer at (0, 0) that covers at least 1920x1080 is never moved by clicks; the status points to the X and Y fields.
+  - No new headers. `Array::get(int)` was checked (`core/variant/array.h:106`).
+- [ ] Build the editor.
+- [ ] Test: old 3B-1 scenes load with offset 0,0 and scale 1.0; X, Y and Scale fields move and resize a prop; the outline appears only for small or offset layers; Selected Layer clicks plant the prop's bottom-center under the cursor, including on a panned wide scene with parallax other than 1.0; a full-screen background refuses click moves; and Active Entity Tab mode still places entities.
+- [ ] Commit Stage 3B-1 and 3B-1.5 (stage `studio_story_page.h` and `.cpp` explicitly).
+
+### Later: Stage 3B-2, Story tab: MZ-style script dialogue editor
 - Goal, from "Dialogue":
   - a script-style text editor with autocomplete and live preview
   - tags for speed, wait, pause, expression and per-character voice (for example `[Happy]`)
@@ -103,7 +135,6 @@
   - choices that run commands and set switches
   - per-scene and per-line notes that are never exported
   - export and import of all dialogue as text for proofreading
-- To decide first: the scene and dialogue file formats under `res://scenes` and `res://dialogue` (readable text, per the spec's principles), the scene ID pattern (the spec's example is `rm_ch01_scene_dorm_room`), and the order to build this in. Stage 3B is large, so it may need splitting into smaller stages, for example a scene builder first and the dialogue editor second.
-- Still open from earlier: undo and redo on Studio pages, a save prompt when the editor closes with unsaved edits, and the Stage 2A restart check.
-- [ ] Not started.
-- Still open: the character ID style (`rm_char_nova`) and the `sprite_sheet` and `portrait_sheet` fields are placeholders until the spec's naming-rule and portrait-sheet questions are decided.
+- To decide first: the readable dialogue file format under `res://dialogue`.
+- [ ] Not started; this comes after 3B-1.
+- Resolved on 2026-11-25 (from Stage 2B): the character ID style and the `sprite_sheet` / `portrait_sheet` fields are settled in `STUDIO_SPEC.md` under "Character data decisions".
