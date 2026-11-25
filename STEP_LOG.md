@@ -87,7 +87,7 @@
 
 **Stage 3A complete and tested, including the sheet visualizer and manual frame picker:** commits `2d27341` and `5493bd3`.
 
-### Next milestone: Stage 3B-1, Story tab: sidescroller scene and layer builder
+### Stage 3B-1, Story tab: sidescroller scene and layer builder
 Stage 3B is split in two: 3B-1 builds scenes and layers, and 3B-2 adds the dialogue editor.
 - Goal, from `STUDIO_SPEC.md` "Story and scenes":
   - image layers with parallax presets and per-layer overrides
@@ -109,9 +109,7 @@ Stage 3B is split in two: 3B-1 builds scenes and layers, and 3B-2 adds the dialo
   - **Right column (scrolls):** Scene & Audio (ID, Title, Chapter 1-99, Width 1920-15360, Floor Y 0-1080, Music with Browse for `*.ogg, *.mp3, *.wav` in `res://music`). Parallax Layers (list, + Layer, Remove, Up, Down; Name, Texture with Browse for `*.png` in `res://backgrounds`, Parallax X/Y 0-2, Opacity 0-1, In Front of Player). Mood & Shaders (presets Neutral, Warm Evening, Sterile White and Cold Blizzard fill all six effects, each with a toggle and a 0-1 `HSlider`). Cast, Spawns, Exits and Triggers tabs, each with a list, + Add and Remove, and fields built from a per-kind field table.
   - **Saving:** blocks an invalid scene ID, an ID that matches another existing file, and invalid or repeated spawn, exit or trigger IDs. An ID off the naming pattern only adds a reminder. A changed ID saves as a new file and keeps the old one. Keys Studio doesn't know about are kept.
   - **`studio_editor_plugin.h` / `.cpp`:** includes `editor/plugins/studio_story_page.h`, creates the page for `PAGE_STORY`, and passes it the active installment ID.
-- [ ] Build the editor.
-- [ ] Test on a scratch project: New, Save and reopen a scene and check the JSON; the discard prompt; layers with real PNGs, parallax panning on a wide scene, opacity, In Front; the floor line follows Floor Y; click-to-place for each tab and the readout; the Cast picker with `characters.json`; mood presets and sliders; and that a broken scene file can't be overwritten.
-- [ ] Commit Stage 3B-1 (stage the two new files explicitly).
+- [x] Built, tested and committed together with Stage 3B-1.5 (see below).
 - Not in this stage: a live preview of mood effects, the safe-area guide, depth lanes, markers, cut-out layers, click-to-select on the preview, placed characters drawn as sprites, problem checks for exit targets, and undo and redo.
 - Still open from earlier: undo and redo on Studio pages (the spec includes scene dragging), a save prompt when the editor closes with unsaved edits, and the Stage 2A restart check.
 
@@ -122,11 +120,13 @@ Stage 3B is split in two: 3B-1 builds scenes and layers, and 3B-2 adds the dialo
   - **Drawing:** a new `_get_layer_rect()` places each layer at `(offset_x - camera_x * parallax_x, offset_y)` with size `texture size * scale`. Drawing, the outline, the full-screen check and click placement all use it. The selected layer gets a subtle white outline (60% opacity, 1 px) when it's smaller than the scene or its offset isn't (0, 0).
   - **"Click Canvas Moves" dropdown** under the preview: Active Entity Tab (the default, same as before) or Selected Layer. It's a page setting, not saved. In Selected Layer mode, a click sets the layer's bottom-center on that point (the top-left if no texture is loaded), and undoes parallax so the layer lands under the cursor when the camera is panned. A layer at (0, 0) that covers at least 1920x1080 is never moved by clicks; the status points to the X and Y fields.
   - No new headers. `Array::get(int)` was checked (`core/variant/array.h:106`).
-- [ ] Build the editor.
-- [ ] Test: old 3B-1 scenes load with offset 0,0 and scale 1.0; X, Y and Scale fields move and resize a prop; the outline appears only for small or offset layers; Selected Layer clicks plant the prop's bottom-center under the cursor, including on a panned wide scene with parallax other than 1.0; a full-screen background refuses click moves; and Active Entity Tab mode still places entities.
-- [ ] Commit Stage 3B-1 and 3B-1.5 (stage `studio_story_page.h` and `.cpp` explicitly).
+- [x] Built: `studio_story_page.obj` and `studio_editor_plugin.obj` were compiled at 16:20:49-51, after the last source edit at 16:19:01. `scons platform=windows target=editor accesskit=no d3d12=no -j12`, run in this session, then linked `bin/godot.windows.editor.x86_64.exe` at 16:22:36 with no errors. It also printed a warning that the ANGLE driver dependencies aren't installed; that doesn't affect the build.
+- [x] Tested by the user. This session didn't launch the editor or inspect scene files itself.
+- [x] Committed in `fb4c659` "Stage 3B-1: Add Story sidescroller scene builder with layer positioning and scaling". The commit includes the explicitly staged new `studio_story_page.h` and `.cpp`, the plugin hookup, `STUDIO_SPEC.md` and `STEP_LOG.md`.
 
-### Later: Stage 3B-2, Story tab: MZ-style script dialogue editor
+**Stage 3B-1 and 3B-1.5 complete and tested.**
+
+### Next milestone: Stage 3B-2, Story tab: MZ-style script dialogue editor and live preview
 - Goal, from "Dialogue":
   - a script-style text editor with autocomplete and live preview
   - tags for speed, wait, pause, expression and per-character voice (for example `[Happy]`)
@@ -135,6 +135,44 @@ Stage 3B is split in two: 3B-1 builds scenes and layers, and 3B-2 adds the dialo
   - choices that run commands and set switches
   - per-scene and per-line notes that are never exported
   - export and import of all dialogue as text for proofreading
-- To decide first: the readable dialogue file format under `res://dialogue`.
-- [ ] Not started; this comes after 3B-1.
+- [x] Decided and recorded in `STUDIO_SPEC.md` under "Dialogue format decisions (resolved 2026-11-25)":
+  - IDs follow `<installment>_ch<NN>_dlg_<slug>`, and each dialogue is tab-indented JSON at `res://dialogue/<dialogue_id>.json` with `schema_version`, `id`, `title`, `scene_id`, `lock_movement` (default true), `notes` and `script` (an array of lines).
+  - Script syntax: `Speaker [Expression]: text` with `[WAITn]`, `[TEXT_SPEED1..3]`, `[UNSKIPPABLE]`, `[SFX: ...]` and `[CAMERA: ...]`; the commands `@set`, `@if`, `@endif` and `@choice "Label" -> set <flag> = true|false`; and `#` notes, which are never exported.
+  - Triggers link to dialogue through their existing `dialogue_id`. The editor lives inside the Story tab behind a Scene Builder | Dialogue Script toggle.
+- [x] Code applied (not built or committed yet):
+  - **New `editor/plugins/studio_dialogue_editor.h` / `.cpp`** with `StudioDialogueEditor`, which inherits `HBoxContainer`. The `.h` includes `scene/gui/box_container.h` and `scene/resources/atlas_texture.h`, the latter for its `Ref<AtlasTexture>` member.
+  - **Left column:** the list of `res://dialogue/*.json`; "+ New Dialogue" (the next free `<installment>_ch01_dlg_NN`); "Save Dialogue" (marked "(unsaved)" while there are edits); "Export .txt" and "Import .txt" through an `EditorFileDialog` (`*.txt`, starting in the dialogue folder; the file holds exactly the script lines, so a round trip changes nothing); a status line; and "Notes in Script", which jumps to any `#` line. Switching, New, or Edit Dialogue with unsaved edits asks "Discard them?". A broken file, or one where `script` isn't a list of text lines, is never opened.
+  - **Center column:** ID, Title, Scene ID, Lock Movement and Dialogue Notes fields; a wrapping tag bar with `[Happy]`, `[Sad]`, `[Confused]`, `[WAIT60]`, `[TEXT_SPEED1]`, `[TEXT_SPEED2]`, `[UNSKIPPABLE]`, `@set`, `@if`, `@endif`, `@choice` and `#` (commands and notes go on their own line); Character and Flag pickers fed from `characters.json` and `flags.json`; and the `TextEdit` script. The page compares the script text with the last loaded or saved copy, because in this tree `TextEdit::set_text` can report a change a frame later.
+  - **Right column:** "Play / Restart" (flags start at their `flags.json` values) and "Next / Advance" (finishes the line unless it's `[UNSKIPPABLE]`, otherwise moves to the next). The MZ-style dialogue box uses a `PanelContainer` and `StyleBoxFlat`, with a 144x144 portrait slot from the speaker's 4x2 sheet that follows `[Expression]` tags, the speaker name, and typewriter text from a 60 fps `Timer` (`[TEXT_SPEED1..3]` shows one character every 3, 2 or 1 frames, and `[WAITn]` pauses n frames). Below it are clickable `@choice` buttons and a Preview Log of `@set` changes, choices, and warnings about unknown characters, expressions, flags and commands. SFX and camera tags are listed, not played.
+  - **`studio_story_page.h` / `.cpp`:**
+    - `StudioStoryPage` is now a `VBoxContainer`. It has a "Scene Builder | Dialogue Script" mode bar using a `ButtonGroup` (`scene/gui/base_button.h`), with the three Scene Builder columns moved unchanged into a `scene_builder` `HBoxContainer` and the dialogue editor beside it.
+    - The Triggers tab has an "Edit Dialogue" button. When the trigger's `dialogue_id` is empty, it fills in `<installment>_ch<NN>_dlg_<trigger id>` and marks the scene unsaved. It then switches modes and calls `open_or_prepare(dialogue_id, _get_string(scene, "id"))`.
+    - `set_installment_id()` forwards the ID to the dialogue editor before its early return.
+- [x] Build fix: MSVC error C2445 in `studio_dialogue_editor.cpp` `_show_portrait()` (line 945). The `?:` expression mixed `Ref<Resource>` (from `ResourceLoader::load`) with `Ref<Texture2D>()`, which have no common type. It now declares `Ref<Texture2D> texture;` and assigns `ResourceLoader::load(...)` inside an `if`, using `Ref`'s cross-type `operator=` (`core/object/ref_counted.h:147`). I checked every other `?:` in the file: all have matching types on both sides (`String`, `Dictionary`, `int`, `Error`, `const char *`). The other Studio `ResourceLoader::load` calls (`studio_characters_page.cpp:86`, `studio_story_page.cpp:227`) are plain `return` statements and already compile.
+- [ ] Build the editor.
+- [ ] Test on a scratch project: New, Save and reopen a dialogue and check the JSON; the discard prompt; Export and Import round trip; Notes in Script jumps; tag bar and pickers; the preview with typewriter speeds, WAIT, UNSKIPPABLE, mid-line expressions and portrait slots, @set/@if/@endif (including nesting), choices, and the warnings; Edit Dialogue from a trigger with an empty and an existing `dialogue_id`; and that a broken dialogue file can't be overwritten.
+- [ ] Commit Stage 3B-2 (stage `studio_dialogue_editor.h` and `.cpp` explicitly).
+- Not in this stage: autocomplete while typing, click-to-build conditions, exporting all dialogue at once, voice snippets, sound and camera playback, dialogue checks in the problem checker, and undo and redo beyond `TextEdit`'s own.
+- Still open from earlier: undo and redo on Studio pages, a save prompt when the editor closes with unsaved edits, and the Stage 2A restart check.
 - Resolved on 2026-11-25 (from Stage 2B): the character ID style and the `sprite_sheet` / `portrait_sheet` fields are settled in `STUDIO_SPEC.md` under "Character data decisions".
+
+### Stage 3B-2.5: dialogue preview polish
+- [x] Code applied (not built or committed yet) in `editor/plugins/studio_dialogue_editor.h` / `.cpp`, and documented in `STUDIO_SPEC.md` under "Dialogue format decisions":
+  - **`[TEXT_SPEED1]` to `[TEXT_SPEED5]`:** 8, 4, 2 (the default), 1 frame per character, and 2 characters per frame (`SPEED_FRAMES` / `SPEED_CHARS` with a new `chars_per_tick`). Speed tags stay events at character positions. The tick now checks tags after every revealed character, including inside a 2-character burst, and a speed change resets the frame counter, so `Sora: [TEXT_SPEED1]Hey.[WAIT30] [TEXT_SPEED5] Hey` changes pace exactly at the tags. Existing `[TEXT_SPEED2]` and `[TEXT_SPEED3]` tags now play slower than before (4 and 2 frames, where they used to be 2 and 1).
+  - **Section headers `@ Title`** (at-sign and space, so they never clash with `@set`, `@if`, `@endif` or `@choice`): author-only. A "Sections" list in the Preview column sits between the dialogue box and choices and the Preview Log. Clicking a section jumps the script cursor there and plays from the next line, with flags at their `flags.json` defaults, until the next `@ ` header or the end, then logs `End of section: <title>`. A false `@if` that runs past the next header also stops there. In a full Play / Restart, headers log `Section: <title>` and playback continues.
+  - **New tags:**
+    - `[AUTO]`: 30 frames after the line finishes, the preview moves on. Next skips the countdown, and it never picks a choice.
+    - `[THOUGHT]`: the whole line is slanted through a `FontVariation` (`Transform2D(1, 0.2, 0, 1, 0, 0)`) and dimmed to blue-grey.
+    - `[MUSIC: file]`, `[FADE_OUT]` and `[FADE_IN]`: recognized, so they're never treated as expressions, and logged when reached.
+  - **Tag bar** order: `[Happy] [Sad] [Confused] [WAIT60] [TEXT_SPEED1] [TEXT_SPEED3] [TEXT_SPEED5] [UNSKIPPABLE] [AUTO] [THOUGHT] [MUSIC]` (inserts `[MUSIC: track.ogg]`), then `@ Header` (inserts `@ Section Title`), `@set`, `@if`, `@endif`, `@choice`, `#`.
+  - **Headers:** `scene/resources/font.h` is now included in `studio_dialogue_editor.h` for the `Ref<FontVariation>` member. Also checked: `add_theme_font_override`, `remove_theme_font_override` and `remove_theme_color_override` (`control.h:801-810`).
+- [ ] Build the editor.
+- [ ] Test:
+  - each speed 1-5, plus the `Sora` example with mid-line changes, including a `[WAIT]` right after a level-5 burst
+  - `@ ` headers listed under Sections; clicking one jumps and plays only that section, then logs `End of section`
+  - Play / Restart still runs the full script
+  - `[AUTO]` advances after 30 frames, and Next skips the countdown
+  - `[THOUGHT]` lines look slanted and dimmed, and the next line is plain again
+  - `[MUSIC: ...]`, `[FADE_OUT]` and `[FADE_IN]` are logged without expression warnings
+  - the new tag-bar buttons insert their text
+- [ ] Commit Stage 3B-2 and 3B-2.5 (stage `studio_dialogue_editor.h` and `.cpp` explicitly).

@@ -40,8 +40,10 @@
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
+#include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/aspect_ratio_container.h"
+#include "scene/gui/base_button.h"
 #include "scene/gui/button.h"
 #include "scene/gui/check_box.h"
 #include "scene/gui/control.h"
@@ -803,6 +805,9 @@ void StudioStoryPage::_select_entity(int p_kind, int p_index) {
 	}
 	entity_field_boxes[p_kind]->set_visible(p_index >= 0);
 	remove_entity_buttons[p_kind]->set_disabled(p_index < 0);
+	if (p_kind == KIND_TRIGGER) {
+		edit_dialogue_button->set_disabled(p_index < 0);
+	}
 	_fill_entity_fields(p_kind);
 	canvas->queue_redraw();
 }
@@ -1141,6 +1146,35 @@ void StudioStoryPage::_entity_option_selected(int p_index, int p_kind, int p_fie
 // ---------------------------------------------------------------------------
 // Files.
 
+// Opens the trigger's dialogue in Dialogue Script, or prepares a new one. An empty dialogue_id
+// gets <installment>_ch<NN>_dlg_<trigger id>, which marks the scene unsaved.
+void StudioStoryPage::_edit_trigger_dialogue() {
+	Dictionary trigger = _get_entity(KIND_TRIGGER, current_entity[KIND_TRIGGER]);
+	if (!scene_open || trigger.is_empty()) {
+		return;
+	}
+	String dialogue_id = _get_string(trigger, "dialogue_id");
+	if (dialogue_id.is_empty()) {
+		const String chapter = String::num_int64(int(scene["chapter"])).pad_zeros(2);
+		dialogue_id = vformat("%s_ch%s_dlg_%s", installment_id.is_empty() ? String("story") : installment_id, chapter, _get_string(trigger, "id"));
+		trigger["dialogue_id"] = dialogue_id;
+		_fill_entity_fields(KIND_TRIGGER);
+		entity_lists[KIND_TRIGGER]->set_item_text(current_entity[KIND_TRIGGER], _entity_label(trigger, KIND_TRIGGER));
+		_set_dirty(true);
+		_set_status(vformat(TTR("Linked the trigger to %s. Save the scene to keep the link."), dialogue_id));
+	}
+	_set_mode(MODE_DIALOGUE_SCRIPT);
+	dialogue_editor->open_or_prepare(dialogue_id, _get_string(scene, "id"));
+}
+
+void StudioStoryPage::_set_mode(int p_mode) {
+	const bool dialogue_mode = p_mode == MODE_DIALOGUE_SCRIPT;
+	scene_mode_button->set_pressed_no_signal(!dialogue_mode);
+	dialogue_mode_button->set_pressed_no_signal(dialogue_mode);
+	scene_builder->set_visible(!dialogue_mode);
+	dialogue_editor->set_visible(dialogue_mode); // Its own visibility handler reloads its lists.
+}
+
 void StudioStoryPage::_browse(int p_target) {
 	browse_target = BrowseTarget(p_target);
 	file_dialog->clear_filters();
@@ -1372,6 +1406,7 @@ void StudioStoryPage::_notification(int p_what) {
 }
 
 void StudioStoryPage::set_installment_id(const String &p_installment_id) {
+	dialogue_editor->set_installment_id(p_installment_id); // Prefix for new dialogue IDs, for example rm_ch01_dlg_01.
 	if (installment_id == p_installment_id) {
 		return;
 	}
@@ -1382,10 +1417,33 @@ void StudioStoryPage::set_installment_id(const String &p_installment_id) {
 }
 
 StudioStoryPage::StudioStoryPage() {
+	// Mode bar: Scene Builder | Dialogue Script.
+	HBoxContainer *mode_bar = memnew(HBoxContainer);
+	add_child(mode_bar);
+	Ref<ButtonGroup> mode_group;
+	mode_group.instantiate();
+	scene_mode_button = memnew(Button);
+	scene_mode_button->set_text(TTRC("Scene Builder"));
+	scene_mode_button->set_toggle_mode(true);
+	scene_mode_button->set_button_group(mode_group);
+	scene_mode_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_set_mode).bind(int(MODE_SCENE_BUILDER)));
+	mode_bar->add_child(scene_mode_button);
+	dialogue_mode_button = memnew(Button);
+	dialogue_mode_button->set_text(TTRC("Dialogue Script"));
+	dialogue_mode_button->set_toggle_mode(true);
+	dialogue_mode_button->set_button_group(mode_group);
+	dialogue_mode_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_set_mode).bind(int(MODE_DIALOGUE_SCRIPT)));
+	mode_bar->add_child(dialogue_mode_button);
+
+	// Scene Builder: the three existing columns.
+	scene_builder = memnew(HBoxContainer);
+	scene_builder->set_v_size_flags(SIZE_EXPAND_FILL);
+	add_child(scene_builder);
+
 	// Left column: scene browser.
 	VBoxContainer *left = memnew(VBoxContainer);
 	left->set_custom_minimum_size(Size2(220, 0) * EDSCALE);
-	add_child(left);
+	scene_builder->add_child(left);
 
 	Label *scenes_heading = memnew(Label);
 	scenes_heading->set_text(TTRC("Scenes"));
@@ -1413,7 +1471,7 @@ StudioStoryPage::StudioStoryPage() {
 	VBoxContainer *center = memnew(VBoxContainer);
 	center->set_h_size_flags(SIZE_EXPAND_FILL);
 	center->set_stretch_ratio(2);
-	add_child(center);
+	scene_builder->add_child(center);
 
 	AspectRatioContainer *viewport_frame = memnew(AspectRatioContainer);
 	viewport_frame->set_ratio(16.0 / 9.0);
@@ -1463,7 +1521,7 @@ StudioStoryPage::StudioStoryPage() {
 	ScrollContainer *right_scroll = memnew(ScrollContainer);
 	right_scroll->set_h_size_flags(SIZE_EXPAND_FILL);
 	right_scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
-	add_child(right_scroll);
+	scene_builder->add_child(right_scroll);
 
 	VBoxContainer *right = memnew(VBoxContainer);
 	right->set_h_size_flags(SIZE_EXPAND_FILL);
@@ -1646,6 +1704,14 @@ StudioStoryPage::StudioStoryPage() {
 		remove_entity_buttons[kind]->set_text(TTRC("Remove"));
 		remove_entity_buttons[kind]->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_remove_entity).bind(kind));
 		buttons->add_child(remove_entity_buttons[kind]);
+		if (kind == KIND_TRIGGER) {
+			edit_dialogue_button = memnew(Button);
+			edit_dialogue_button->set_text(TTRC("Edit Dialogue"));
+			edit_dialogue_button->set_tooltip_text(TTRC("Open this trigger's dialogue in Dialogue Script, or start a new one."));
+			edit_dialogue_button->set_disabled(true);
+			edit_dialogue_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_edit_trigger_dialogue));
+			buttons->add_child(edit_dialogue_button);
+		}
 
 		VBoxContainer *field_box = memnew(VBoxContainer);
 		tab->add_child(field_box);
@@ -1702,6 +1768,12 @@ StudioStoryPage::StudioStoryPage() {
 	discard_dialog->set_ok_button_text(TTRC("Discard"));
 	discard_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioStoryPage::_discard_confirmed));
 	add_child(discard_dialog);
+
+	// Dialogue Script: hidden until its mode is chosen.
+	dialogue_editor = memnew(StudioDialogueEditor);
+	dialogue_editor->set_v_size_flags(SIZE_EXPAND_FILL);
+	add_child(dialogue_editor);
+	_set_mode(MODE_SCENE_BUILDER);
 
 	_set_dirty(false);
 	_fill_all();

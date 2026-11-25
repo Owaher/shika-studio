@@ -30,7 +30,7 @@
 
 #pragma once
 
-#include "scene/gui/box_container.h"
+#include "scene/gui/box_container.h" // HBoxContainer and VBoxContainer.
 #include "scene/resources/texture.h"
 
 class AspectRatioContainer;
@@ -45,13 +45,14 @@ class Label;
 class LineEdit;
 class OptionButton;
 class SpinBox;
+class StudioDialogueEditor;
 class TabContainer;
 
-// Studio > Story: sidescroller scene and layer builder. Edits res://scenes/<scene_id>.json
-// (scene settings, parallax layers, mood, placed characters, spawns, exits and triggers)
-// with a 16:9 preview that places the selected item where you click.
-class StudioStoryPage : public HBoxContainer {
-	GDCLASS(StudioStoryPage, HBoxContainer);
+// Studio > Story. "Scene Builder" edits res://scenes/<scene_id>.json (scene settings, parallax
+// layers, mood, placed characters, spawns, exits and triggers) with a 16:9 preview that places
+// the selected item where you click. "Dialogue Script" shows the StudioDialogueEditor.
+class StudioStoryPage : public VBoxContainer {
+	GDCLASS(StudioStoryPage, VBoxContainer);
 
 public:
 	enum EntityKind {
@@ -65,6 +66,11 @@ public:
 	static constexpr int MOOD_EFFECT_COUNT = 6;
 
 private:
+	enum Mode {
+		MODE_SCENE_BUILDER,
+		MODE_DIALOGUE_SCRIPT,
+	};
+
 	enum BrowseTarget {
 		BROWSE_MUSIC,
 		BROWSE_LAYER_TEXTURE,
@@ -96,6 +102,12 @@ private:
 	real_t camera_x = 0;
 	int click_target = CLICK_ENTITY;
 	int pending_action = PENDING_NONE; // What to do after "Discard unsaved changes?" is confirmed.
+
+	// Mode bar and the two modes.
+	Button *scene_mode_button = nullptr;
+	Button *dialogue_mode_button = nullptr;
+	HBoxContainer *scene_builder = nullptr;
+	StudioDialogueEditor *dialogue_editor = nullptr;
 
 	// Left column: scene browser.
 	ItemList *scene_list = nullptr;
@@ -143,6 +155,7 @@ private:
 	Button *remove_entity_buttons[KIND_MAX] = {};
 	Control *entity_field_boxes[KIND_MAX] = {};
 	Vector<Control *> entity_widgets[KIND_MAX]; // One widget per field, in field-spec order.
+	Button *edit_dialogue_button = nullptr; // On the Triggers tab.
 
 	EditorFileDialog *file_dialog = nullptr;
 	BrowseTarget browse_target = BROWSE_MUSIC;
@@ -215,6 +228,10 @@ private:
 	void _entity_value_changed(double p_value, int p_kind, int p_field);
 	void _entity_toggled(bool p_pressed, int p_kind, int p_field);
 	void _entity_option_selected(int p_index, int p_kind, int p_field);
+	void _edit_trigger_dialogue();
+
+	// Modes.
+	void _set_mode(int p_mode);
 
 	// Files.
 	void _browse(int p_target);

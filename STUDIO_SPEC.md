@@ -48,6 +48,22 @@ Dialogue
 - Notes and canon references per scene and line (never exported to the game); a notes list that jumps to the location
 - Export all dialogue to a text file for proofreading, and import edits back
 
+Dialogue format decisions (resolved 2026-11-25)
+- Dialogue IDs follow `<installment>_ch<NN>_dlg_<slug>` (for example `rm_ch01_dlg_dorm_wake`).
+- Each dialogue is saved as tab-indented JSON at `res://dialogue/<dialogue_id>.json` with `schema_version: 1`, `id`, `title`, `scene_id`, `lock_movement` (default true), `notes`, and `script` (an array of script lines).
+- Script syntax, one line per entry:
+  - Dialogue line: `Speaker [Expression]: text`. The text can contain:
+    - `[WAITn]`: a pause of n frames at 60 fps (for example `[WAIT60]` is one second).
+    - `[TEXT_SPEED1]` to `[TEXT_SPEED5]`: typing speed from that point in the line. 1 is 8 frames per character, 2 is 4, 3 is 2 (the default), 4 is 1, and 5 shows 2 characters per frame.
+    - `[UNSKIPPABLE]`: the line can't be skipped while it types.
+    - `[AUTO]`: 30 frames after the line finishes, it moves on by itself.
+    - `[THOUGHT]`: the whole line is inner monologue (shown in italics, dimmed).
+    - `[SFX: file.ogg]`, `[MUSIC: file.ogg]`, `[FADE_OUT]`, `[FADE_IN]` and `[CAMERA: shake]`.
+    - Any other `[Name]` is an expression change for the speaker.
+  - Commands: `@set <flag> = true|false`, `@if <flag> == true|false`, `@endif`, and `@choice "Label" -> set <flag> = true|false`.
+  - Section headers: `@ <Header Title>` (at-sign and space). They divide a script into sections for authors and are never exported to the runtime.
+  - Author and canon notes: `# note text`. Notes are never exported to the runtime.
+
 Characters and sprites
 - Sprite sheet import: frame size, rows, columns, animation names, and a preview of each animation
 - Naming-rule import: files named `res://characters/<name>_sprites.png` and `res://characters/<name>_portraits.png`, with configurable Columns and Rows (frame size calculated from the sheet) and a preview to confirm
