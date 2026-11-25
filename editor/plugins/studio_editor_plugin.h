@@ -34,16 +34,37 @@
 
 class Button;
 class Control;
+class Label;
+class LineEdit;
 class TabBar;
 class VBoxContainer;
 
 class StudioEditorPlugin : public EditorPlugin {
 	GDCLASS(StudioEditorPlugin, EditorPlugin);
 
+	enum Page {
+		PAGE_STORY,
+		PAGE_MAPS,
+		PAGE_DATABASE,
+		PAGE_CHARACTERS,
+		PAGE_ASSETS,
+		PAGE_CUTSCENES,
+		PAGE_PLAY,
+		PAGE_MAX,
+	};
+
 	VBoxContainer *main_vbox = nullptr;
 	TabBar *nav_tabs = nullptr;
 	Button *advanced_button = nullptr;
 	Vector<Control *> pages;
+
+	// Installment status bar.
+	Label *installment_label = nullptr;
+	LineEdit *installment_id_edit = nullptr;
+	Button *initialize_button = nullptr;
+
+	// Assets page: one status line per installment folder.
+	Vector<Label *> folder_status_labels;
 
 	bool studio_active = false;
 	bool distraction_free_before_studio = false;
@@ -52,6 +73,12 @@ class StudioEditorPlugin : public EditorPlugin {
 	void _advanced_toggled(bool p_pressed);
 	void _distraction_free_mode_changed(bool p_enabled);
 	void _apply_studio_docks();
+
+	Control *_create_assets_page();
+	void _refresh_installment_view();
+	void _initialize_installment();
+	void _installment_id_submitted(const String &p_text);
+	void _open_project_folder();
 
 public:
 	virtual String get_plugin_name() const override { return TTRC("Studio"); }
