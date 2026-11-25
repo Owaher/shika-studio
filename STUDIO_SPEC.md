@@ -38,9 +38,15 @@ Dialogue
 
 Characters and sprites
 - Sprite sheet import: frame size, rows, columns, animation names, and a preview of each animation
-- Naming-rule import (for example `nova_walk_48x48_4f.png`), with a preview to confirm
+- Naming-rule import: files named `res://characters/<name>_sprites.png` and `res://characters/<name>_portraits.png`, with configurable Columns and Rows (frame size calculated from the sheet) and a preview to confirm
 - Portrait sheet selection for dialogue
 - Left-facing sprites mirrored or drawn separately (per character)
+
+Character data decisions (resolved 2026-11-25)
+- Frame grid: each sprite sheet sets its Columns and Rows. Frame width and height are calculated from the sheet size (for example, an 832x512 sheet with 13 columns and 4 rows gives 64x128 px frames).
+- Portraits: a separate MZ-style portrait sheet, 4 columns by 2 rows of 144x144 px cells (slots 0-7). Each slot maps to an expression name (neutral, happy, sad, confused, and so on).
+- Naming rule for characters: IDs use `<installment>_char_<name>` (for example `rm_char_nova`). Files are `res://characters/<name>_sprites.png`, `res://characters/<name>_portraits.png`, and optionally `res://characters/<name>_rpg.png`.
+- RPG link: the character record in `res://data/characters.json` has an optional `rpg_sprite_sheet` string field. It's empty by default for now.
 
 Exploration (RPG) mode
 - Tile maps, 48 px tiles, default 50x50 (no hard limit)
@@ -159,16 +165,13 @@ Studio
 
 ## Open
 
-- Sprite sheet frame size: 832x512 image, 13 rows by 4 columns is not an even split. Confirm the real grid (for example 13 columns by 4 rows gives 64x128 frames).
 - Inventory slot count and stack limit per installment.
 - Quest step and save data format details (decide when building the quest editor).
-- Naming rule for scenes and assets (decided in the file browser and naming slice).
-- Whether dialogue portraits use the same sheet as character sprites or a separate one.
+- Naming rule for scenes and non-character assets (decided in the file browser and naming slice). Character naming is resolved under "Character data decisions".
 - How the studio shows "everything used in this chapter" (list view design).
 - Test preset format (fields for chapter, flags, items, location).
 - Final choice for the web export (cutting web was your decision; recheck if the decision changes).
 - RPG map: whether props have their own collision or only tiles do.
-- Whether RPG sprites link to the character record (MUST per 6.8 but "not necessary" per 9.8; confirm).
 - Cutscene export toolchain: DaVinci Resolve to .ogv (FFmpeg settings to verify before the first cutscene).
 
 ## Status

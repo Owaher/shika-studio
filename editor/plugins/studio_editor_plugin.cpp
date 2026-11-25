@@ -39,6 +39,7 @@
 #include "editor/editor_main_screen.h"
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
+#include "editor/plugins/studio_characters_page.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/box_container.h"
 #include "scene/gui/button.h"
@@ -145,6 +146,7 @@ void StudioEditorPlugin::_refresh_installment_view() {
 
 	// Status bar: show the active installment, or the initialize form if there is none.
 	bool show_form = false;
+	String active_installment_id;
 	if (!FileAccess::exists(STUDIO_PROJECT_PATH)) {
 		installment_label->set_text(TTR("No installment in this project."));
 		show_form = true;
@@ -158,6 +160,7 @@ void StudioEditorPlugin::_refresh_installment_view() {
 		const Dictionary project = data.get_type() == Variant::DICTIONARY ? Dictionary(data) : Dictionary();
 		const Variant id = project.get("installment_id", Variant());
 		if (id.get_type() == Variant::STRING && _is_valid_installment_id(id)) {
+			active_installment_id = id;
 			const String title = project.get("title", String());
 			const int chapter = project.get("current_chapter", 1);
 			installment_label->set_text(vformat(TTR("Installment: %s | %s | Chapter %d"), String(id), title, chapter));
@@ -167,6 +170,9 @@ void StudioEditorPlugin::_refresh_installment_view() {
 	}
 	installment_id_edit->set_visible(show_form);
 	initialize_button->set_visible(show_form);
+	if (characters_page) {
+		characters_page->set_installment_id(active_installment_id); // Prefix for new character IDs.
+	}
 }
 
 void StudioEditorPlugin::_initialize_installment() {
@@ -189,11 +195,34 @@ void StudioEditorPlugin::_initialize_installment() {
 		}
 	}
 
+	// Matches the record written by Studio > Characters (see STUDIO_SPEC.md, "Character data decisions").
+	Dictionary idle_example;
+	idle_example["name"] = "idle";
+	idle_example["row"] = 0;
+	idle_example["start_frame"] = 0;
+	idle_example["frame_count"] = 4;
+	idle_example["fps"] = 8;
+	Array animation_examples;
+	animation_examples.push_back(idle_example);
+
+	Dictionary expression_examples;
+	expression_examples["neutral"] = 0;
+	expression_examples["happy"] = 1;
+	expression_examples["sad"] = 2;
+	expression_examples["confused"] = 3;
+
 	Dictionary character_example;
 	character_example["id"] = installment_id + "_char_nova";
 	character_example["display_name"] = "Nova";
 	character_example["sprite_sheet"] = "res://characters/nova_sprites.png";
+	character_example["columns"] = 13;
+	character_example["rows"] = 4;
+	character_example["fps"] = 8;
+	character_example["flip_left"] = true;
+	character_example["animations"] = animation_examples;
 	character_example["portrait_sheet"] = "res://characters/nova_portraits.png";
+	character_example["expressions"] = expression_examples;
+	character_example["rpg_sprite_sheet"] = "";
 	character_example["notes"] = "";
 
 	Dictionary characters;
@@ -325,6 +354,9 @@ StudioEditorPlugin::StudioEditorPlugin() {
 		Control *page = nullptr;
 		if (i == PAGE_ASSETS) {
 			page = _create_assets_page();
+		} else if (i == PAGE_CHARACTERS) {
+			characters_page = memnew(StudioCharactersPage);
+			page = characters_page;
 		} else {
 			Label *placeholder = memnew(Label);
 			placeholder->set_text(String(page_names[i]) + "\n(placeholder)");

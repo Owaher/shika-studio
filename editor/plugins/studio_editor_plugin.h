@@ -36,6 +36,7 @@ class Button;
 class Control;
 class Label;
 class LineEdit;
+class StudioCharactersPage;
 class TabBar;
 class VBoxContainer;
 
@@ -65,6 +66,9 @@ class StudioEditorPlugin : public EditorPlugin {
 
 	// Assets page: one status line per installment folder.
 	Vector<Label *> folder_status_labels;
+
+	// Characters page: Character & Sprite Setup editor.
+	StudioCharactersPage *characters_page = nullptr;
 
 	bool studio_active = false;
 	bool distraction_free_before_studio = false;
