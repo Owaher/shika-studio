@@ -47,6 +47,7 @@
 #include "editor/plugins/studio_events_page.h"
 #include "editor/plugins/studio_maps_page.h"
 #include "editor/plugins/studio_play_page.h"
+#include "editor/plugins/studio_problem_checker.h"
 #include "editor/plugins/studio_story_page.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/box_container.h"
@@ -407,6 +408,42 @@ static Error _write_json_if_missing(const String &p_path, const Dictionary &p_da
 	return OK;
 }
 
+// Problems: scans every installment file and lists what's broken; the count goes on the button.
+void StudioEditorPlugin::_show_problems() {
+	const int count = problem_checker->rescan();
+	const int errors = problem_checker->get_error_count();
+	problems_button->set_text(count == 0 ? TTR("Problems") : vformat(TTR("Problems (%d)"), count));
+	problems_button->add_theme_color_override(SceneStringName(font_color), errors > 0 ? Color(1.0, 0.45, 0.45) : (count > 0 ? Color(1.0, 0.85, 0.35) : Color(0.6, 0.9, 0.6)));
+	problem_checker->popup_centered_clamped(Size2(880, 520) * EDSCALE, 0.8);
+}
+
+// Double-clicking a problem: switch to its tab and show the file and item.
+void StudioEditorPlugin::_reveal_problem(const Dictionary &p_problem) {
+	const String tab = p_problem.get("tab", String());
+	const String path = p_problem.get("path", String());
+	const String file_id = path.get_file().get_basename();
+	if (tab == "story") {
+		nav_tabs->set_current_tab(PAGE_STORY);
+		story_page->reveal(path, p_problem.get("kind_key", String()), p_problem.get("entity_id", String()));
+	} else if (tab == "maps") {
+		nav_tabs->set_current_tab(PAGE_MAPS);
+		maps_page->reveal(path, p_problem.get("kind_key", String()), p_problem.get("entity_id", String()));
+	} else if (tab == "events") {
+		nav_tabs->set_current_tab(PAGE_EVENTS);
+		events_page->reveal(file_id, p_problem.get("command", -1));
+	} else if (tab == "dialogue") {
+		nav_tabs->set_current_tab(PAGE_DIALOGUE);
+		dialogue_page->reveal(file_id, p_problem.get("line", -1)); // A file name is a valid key.
+	} else if (tab == "characters") {
+		nav_tabs->set_current_tab(PAGE_CHARACTERS);
+		characters_page->reveal(p_problem.get("character_id", String()));
+	} else if (tab == "database") {
+		nav_tabs->set_current_tab(PAGE_DATABASE);
+	} else if (tab == "cutscenes") {
+		nav_tabs->set_current_tab(PAGE_CUTSCENES);
+	}
+}
+
 // " *" on every top tab that has unsaved edits. Each saving page calls this when its state changes.
 bool StudioEditorPlugin::_is_page_unsaved(int p_page) const {
 	switch (p_page) {
@@ -424,6 +461,8 @@ bool StudioEditorPlugin::_is_page_unsaved(int p_page) const {
 			return characters_page && characters_page->has_unsaved_changes();
 		case PAGE_CUTSCENES:
 			return cutscenes_page && cutscenes_page->has_unsaved_changes();
+		case PAGE_PLAY:
+			return play_page && play_page->has_unsaved_changes(); // Test presets.
 		default:
 			return false;
 	}
@@ -445,7 +484,7 @@ void StudioEditorPlugin::_refresh_tab_titles() {
 // Save All (Ctrl+S): saves every tab with unsaved edits, in tab order. A tab that refuses (a duplicate
 // Door ID, an empty Title, ...) has already shown why; Save All stops there and switches to that tab.
 void StudioEditorPlugin::_save_all() {
-	const int order[] = { PAGE_STORY, PAGE_MAPS, PAGE_EVENTS, PAGE_DIALOGUE, PAGE_DATABASE, PAGE_CHARACTERS, PAGE_CUTSCENES };
+	const int order[] = { PAGE_STORY, PAGE_MAPS, PAGE_EVENTS, PAGE_DIALOGUE, PAGE_DATABASE, PAGE_CHARACTERS, PAGE_CUTSCENES, PAGE_PLAY };
 	PackedStringArray saved;
 	for (const int page : order) {
 		if (!_is_page_unsaved(page)) {
@@ -465,6 +504,8 @@ void StudioEditorPlugin::_save_all() {
 			ok = database_page->save_if_dirty(summary);
 		} else if (page == PAGE_CUTSCENES) {
 			ok = cutscenes_page->save_if_dirty(summary);
+		} else if (page == PAGE_PLAY) {
+			ok = play_page->save_if_dirty(summary);
 		} else {
 			ok = characters_page->save_if_dirty(summary);
 		}
@@ -597,6 +638,9 @@ void StudioEditorPlugin::_refresh_installment_view() {
 	if (dialogue_page) {
 		dialogue_page->set_installment_id(active_installment_id);
 	}
+	if (play_page) {
+		play_page->set_installment_id(active_installment_id); // Save slots go under user://saves/<installment>.
+	}
 	if (database_page) {
 		database_page->set_installment_id(active_installment_id); // Prefix for new registry IDs.
 	}
@@ -629,6 +673,7 @@ void StudioEditorPlugin::_initialize_installment() {
 	idle_example["start_frame"] = 0;
 	idle_example["frame_count"] = 4;
 	idle_example["fps"] = 8;
+	idle_example["loop"] = true;
 	idle_example["frames"] = Array();
 	Array animation_examples;
 	animation_examples.push_back(idle_example);
@@ -643,17 +688,20 @@ void StudioEditorPlugin::_initialize_installment() {
 	character_example["id"] = installment_id + "_char_nova";
 	character_example["display_name"] = "Nova";
 	character_example["sprite_sheet"] = "res://characters/nova_sprites.png";
-	character_example["columns"] = 13;
 	character_example["rows"] = 4;
+	character_example["columns"] = 13;
 	character_example["fps"] = 8;
-	character_example["flip_left"] = true;
 	character_example["animations"] = animation_examples;
+	character_example["rpg_sprite_sheet"] = "";
+	character_example["rpg_rows"] = 4;
+	character_example["rpg_columns"] = 3;
+	character_example["rpg_fps"] = 6;
+	character_example["rpg_animations"] = Array();
 	character_example["portrait_sheet"] = "res://characters/nova_portraits.png";
+	character_example["portrait_rows"] = 2;
+	character_example["portrait_columns"] = 4;
 	character_example["expressions"] = expression_examples;
 	character_example["voices"] = Dictionary();
-	character_example["rpg_sprite_sheet"] = "";
-	character_example["rpg_columns"] = 3;
-	character_example["rpg_rows"] = 4;
 	character_example["notes"] = "";
 
 	Dictionary characters;
@@ -765,6 +813,15 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	save_status_label->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_ELLIPSIS);
 	save_status_label->set_custom_minimum_size(Size2(160, 0) * EDSCALE);
 	nav_bar->add_child(save_status_label);
+	problems_button = memnew(Button);
+	problems_button->set_text(TTRC("Problems"));
+	problems_button->set_tooltip_text(TTRC("Check every scene, map, event, dialogue and data file for broken links and missing files."));
+	problems_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEditorPlugin::_show_problems));
+	nav_bar->add_child(problems_button);
+	problem_checker = memnew(StudioProblemChecker);
+	problem_checker->set_reveal_callback(callable_mp(this, &StudioEditorPlugin::_reveal_problem));
+	main_vbox->add_child(problem_checker);
+
 	save_all_button = memnew(Button);
 	save_all_button->set_text(TTRC("Save All"));
 	save_all_button->set_tooltip_text(TTRC("Save every Studio tab with unsaved edits (Ctrl+S). Tabs marked * have unsaved edits."));
@@ -872,6 +929,7 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	characters_page->set_dirty_callback(refresh_titles);
 	database_page->set_dirty_callback(refresh_titles);
 	cutscenes_page->set_dirty_callback(refresh_titles);
+	play_page->set_dirty_callback(refresh_titles);
 	_refresh_tab_titles();
 	// Show only page 0 (Story) at launch, matching the TabBar's initial current tab.
 	_nav_tab_changed(nav_tabs->get_current_tab());

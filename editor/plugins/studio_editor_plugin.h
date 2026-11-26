@@ -48,6 +48,7 @@ class StudioDialogueEditor;
 class StudioEventsPage;
 class StudioMapsPage;
 class StudioPlayPage;
+class StudioProblemChecker;
 class StudioStoryPage;
 class StyleBoxFlat;
 class TabBar;
@@ -136,6 +137,8 @@ class StudioEditorPlugin : public EditorPlugin {
 	VBoxContainer *main_vbox = nullptr;
 	TabBar *nav_tabs = nullptr;
 	Button *save_all_button = nullptr;
+	Button *problems_button = nullptr;
+	StudioProblemChecker *problem_checker = nullptr;
 	Label *save_status_label = nullptr; // The last Save All result; the full summary is its tooltip.
 	Button *advanced_button = nullptr;
 	Vector<Control *> pages;
@@ -179,6 +182,8 @@ class StudioEditorPlugin : public EditorPlugin {
 	void _nav_tab_changed(int p_tab);
 	void _refresh_tab_titles();
 	bool _is_page_unsaved(int p_page) const;
+	void _show_problems();
+	void _reveal_problem(const Dictionary &p_problem);
 	void _save_all();
 	void _main_gui_input(const Ref<InputEvent> &p_event);
 	void _advanced_toggled(bool p_pressed);

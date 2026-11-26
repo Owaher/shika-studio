@@ -108,8 +108,8 @@ Event format decisions (resolved 2026-11-26)
      - `choice` (Show Choice Branch...): `options` (2-6 labels), `cancel` (-1 for none, or the option index that Esc picks).
      - `bubble` (Show Quick Bubble...): `who`, `text`, `frames` (default 120). A short line over a character's head, no dialogue box.
   2. Progression & Flags
-     - `set_flag` (Set Flag...): `flag`, `value` (true or false).
-     - `set_counter` (Set Counter...): `counter`, `op` (`set`, `add` or `sub`), `value` (integer). Counters start at the values in the optional `counters` dictionary of `res://data/flags.json`, otherwise 0.
+     - `set_flag` (Control Switches...): `flag`, `value` (true or false).
+     - `set_counter` (Control Variables...): `counter`, `op` (`set`, `add` or `sub`), `value` (integer). Counters start at the values in the optional `counters` dictionary of `res://data/flags.json`, otherwise 0.
      - `quest` (Update Quest...): `quest_id`, `action` (`start`, `advance`, `complete` or `fail`), `step`.
      - `item` (Give / Take Item...): `item_id`, `action` (`give` or `take`), `count` (default 1).
   3. Flow Control
@@ -152,14 +152,23 @@ Characters and sprites
 - Sprite sheet import: frame size, rows, columns, animation names, and a preview of each animation
 - Naming-rule import: files named `res://characters/<name>_sprites.png` and `res://characters/<name>_portraits.png`, with configurable Columns and Rows (frame size calculated from the sheet) and a preview to confirm
 - Portrait sheet selection for dialogue
-- Left-facing sprites mirrored or drawn separately (per character)
 
 Character data decisions (resolved 2026-11-25)
-- Frame grid: each sprite sheet sets its Columns and Rows. Frame width and height are calculated from the sheet size (for example, an 832x512 sheet with 13 columns and 4 rows gives 64x128 px frames).
+- Frame grid (labels revised 2026-11-26): in the Characters tab, **Rows** is the horizontal, left-to-right frame count and **Columns** is the vertical, up-and-down count, with Rows listed first on the Story Sprite, RPG Sprite and Portrait Sheet forms. An animation's strip field is labeled **Column**. Only the labels changed: Rows is stored in `columns` (`rpg_columns`, `portrait_columns`), Columns in `rows` (`rpg_rows`, `portrait_rows`), and the strip in `row`. Frame width is still the sheet width divided by `columns` and frame height the sheet height divided by `rows`, so existing files keep identical frame sizes (for example, an 832x512 sheet with Rows 13 and Columns 4 gives 64x128 px frames). The rest of this spec uses the key names.
+- Facing: sidescroller sprites have no left-facing setting. The Characters tab has no Left-Facing option and no "Preview facing left" toggle; older records' `left_mode` / `flip_left` keys are dropped on their next save, and the Play tab always mirrors the frame when a character faces left (Stage 4B). The mirrored frame stays centered on the character's bottom-center point, covering the same `[x - w / 2, x + w / 2]` as facing right, so turning around doesn't shift the sprite.
 - Portraits: a separate MZ-style portrait sheet, 4 columns by 2 rows of 144x144 px cells (slots 0-7). Each slot maps to an expression name (neutral, happy, sad, confused, and so on).
 - Naming rule for characters: IDs use `<installment>_char_<name>` (for example `rm_char_nova`). Files are `res://characters/<name>_sprites.png`, `res://characters/<name>_portraits.png`, and optionally `res://characters/<name>_rpg.png`.
+- RPG animations (Stage 4B): the record has an optional `rpg_fps` (default 6) and an `rpg_animations` list with the same shape as `animations` (`name`, `fps`, `loop`, `frames`, or `row` / `start_frame` / `frame_count`), with cells counted on the RPG sheet. The Play tab's maps play `walk_down`, `walk_left`, `walk_right` and `walk_up` while moving and `idle_down`, `idle_left`, `idle_right`, `idle_up` (or `idle`) while standing, when they exist; otherwise they fall back to the standard rows (down, left, right, up) with the 0-1-2-1 walk cycle. **Auto-Fill 4-Dir Walk** creates the four `walk_*` animations (and `idle_*` on the middle frame) from the sheet's first four `rows` (the first four Columns in the tab's labels), replacing animations with those names.
 - RPG link: the character record in `res://data/characters.json` has an optional `rpg_sprite_sheet` string field (`res://characters/<name>_rpg.png`) for the top-down 4-direction chibi sprite. It's empty by default. The sheet's grid is set by `rpg_columns` (default 3, the frames per direction) and `rpg_rows` (default 4, one row per direction in MZ order: down, left, right, up). Frame size is calculated from the sheet.
 - Voices: each character record can have an optional `voices` dictionary that maps lowercase voice tag names (for example `"surprise"`, `"laugh"`, `"sigh"`) to audio file paths (`.ogg`, `.wav` or `.mp3`, kept in `res://characters/`). It's empty (`{}`) by default, and older files without it load as empty.
+- Characters tab layout (Stage 4B), in framed `HSplitContainer` columns:
+  - Left: the character roster, `+ New Character`, and a red Delete (asks first).
+  - Center: one row with Character ID and Display Name side by side, above three tabs:
+    - **Story Sprite**: sheet path + Browse..., Rows, Columns, Default FPS, the calculated frame size, and the Animations list with + Animation, Remove (asks first), Name, FPS, Loop, Manual Frame Pick and Clear Frames.
+    - **RPG Sprite**: the same for the RPG sheet and its `rpg_animations`, plus Auto-Fill 4-Dir Walk.
+    - **Portraits & Voices**: portrait sheet path + Browse..., Rows, Columns, a thumbnail grid where clicking a cell sets its expression name, and Voice Snippets (+ Voice, Remove, tag, audio path + Browse..., ▶ Play).
+  - Right, split by a draggable `VSplitContainer`, following whichever sprite tab is open: the live animated preview (Play / Pause, Step Frame, 1x / 2x / 3x) above the clickable sheet grid (yellow outline on the current frame, blue on picked frames; clicking a cell adds it to the selected animation while Manual Frame Pick is on).
+- Portrait grid: `portrait_rows` (default 2) and `portrait_columns` (default 4), MZ style; older records without them load as 2 x 4.
 - Picked frames: each animation can have an optional `frames` list of integer cell indices (`row * columns + col`). It's empty by default. When it isn't empty, those cells play in order instead of Row, Start Frame and Frame Count.
 
 Exploration (RPG) mode
@@ -241,13 +250,20 @@ Database decisions (resolved 2026-11-26, Stage 4A)
 - Other tabs read the registries when they're shown, so new entries appear in their pickers without restarting.
 
 Event Manager database pickers (resolved 2026-11-26, Stage 4A)
-- The parameter popups of Set Flag (`flag`), Set Counter (`counter`), Update Quest (`quest_id`, and `step` from the chosen quest's steps), Give / Take Item (`item_id`), If Condition (`key`, listing flags, counters, items or quests to match the chosen `kind`) and Set Mood Preset (`preset`, built-in and custom presets) have a **Pick...** dropdown filled from the Database registries beside a text box. Typing an ID that isn't in the Database yet is still allowed.
+- The parameter popups of Control Switches (`flag`), Control Variables (`counter`), Update Quest (`quest_id`, and `step` from the chosen quest's steps), Give / Take Item (`item_id`), If Condition (`key`, listing flags, counters, items or quests to match the chosen `kind`) and Set Mood Preset (`preset`, built-in and custom presets) have a **Pick...** dropdown filled from the Database registries beside a text box. Typing an ID that isn't in the Database yet is still allowed.
 - The Story tab's Mood preset dropdown lists the built-in and custom presets; choosing one copies its effect values into the scene's `mood`. A scene whose preset was deleted keeps its effect values and shows the preset name as missing.
 
 Playtest and testing
 - Play button that starts from the current scene
-- "Start from here with these flags" (test presets, each with chapter, flags, items, and location)
+- "Start from here with these switches" (test presets, each with chapter, switches, variables, items, and location)
 - Jump to any story state for testing
+
+Playtest decisions (resolved 2026-11-26, Stage 4B)
+- Names follow RPG Maker MZ in every Studio label: flags are **Switches** and counters are **Variables** (Database registries, the Control Switches... / Control Variables... commands and their `◆ Control Switches:` / `◆ Control Variables:` rows, If Condition, the Play tab's overrides and log). The files keep their keys (`flags`, `counters`, `set_flag`, `set_counter`, `kind: "flag"` / `"counter"`), so existing files load unchanged.
+- Scene props draw in the Play tab as in the Story preview: the image stands on `(x, y)` (bottom-center) at `scale`; props with `in_front` false draw behind the player and cast, with `in_front` true in front of them.
+- Playtest log: one short line per event, in a `RichTextLabel`, colored by kind: dialogue gold / white; switches, variables, items and quests coral; doors and triggers sky blue; camera, mood, shaders and audio mint; problems red.
+- **Save / Load** (Play tab button, and the `save_screen` event command): six slots at `user://saves/<installment>/slot_1.json` to `slot_6.json`, outside the project. A slot stores `schema_version`, `saved_at`, the area (`kind`, `id`), player position and facing, switches, variables, items, quests, mood amounts and screen tint, and the music path. Saving over a used slot asks first. Loading enters the area at the saved position without running its `on_enter` triggers. Saving is refused while a dialogue, choice, cutscene, area change or event is running, except from the popup an Open Save Screen command opened (the event then continues when the popup closes; loading a slot from it starts fresh without the event). These are testing saves; the shipped game's save system is separate.
+- **Test presets** (`res://data/test_presets.json`): `{ "schema_version": 1, "presets": [ { "name", "chapter", "kind", "area_id", "door" (empty for the Player start), "switches": {id: bool}, "variables": {id: int}, "items": {id: count} } ] }`. The Play tab's Test Presets panel lists them with New, Delete (asks first) and **Launch**, and an editor for the selected preset (Name, Chapter, Start Area, Door, and Switches / Variables / Items as `id = value` lines, ON / OFF for switches); **Save as Preset** copies the current launch choices and switch overrides. Edits are saved with Save All, and the Play tab shows ` *` while they're unsaved.
 
 Play tab decisions (resolved 2026-11-25)
 - The Play tab is an in-editor playtest. It reads the installment's files directly and never writes to them:
@@ -289,12 +305,20 @@ Studio
 - Undo and redo everywhere, including scene dragging
 - Problem checker: missing portrait, flag used but never set, unreachable scene, broken exit, broken reward
 - Errors shown as a problem list that highlights the broken item
+
+Problem Checker decisions (resolved 2026-11-26, Stage 4B)
+- A **Problems** button in the top Studio bar scans `res://scenes`, `res://maps`, `res://events`, `res://dialogue`, `res://data`, `res://cutscenes` and `res://characters` and opens a list of errors (red) and warnings (yellow), with the count on the button.
+- Errors: a `target_door` no scene or map has; a Door ID used in more than one area; a trigger whose `event_id` has no event file; a `dialogue` command naming a Title no dialogue has; a dialogue without a Title; a texture, audio or video path that doesn't exist; an event whose blocks don't close (`else` / `when` / `end` out of place, or a block with no `end`); a JSON file that can't be read.
+- Warnings: an unknown `[Expression]` or `:VoiceTag:` for a speaker who is a known character; a trigger with neither `event_id` nor `dialogue_id`; a switch used in an event or dialogue that isn't in the Database; an older exit with only `target_scene` / `target_id`.
+- Double-clicking a problem switches to its tab and opens the file (and selects the entity, command row or dialogue line where there is one). **Rescan** runs it again.
 - Export for Windows, macOS, Linux, and web (one-click export is not required)
 
 Studio UI conventions (resolved 2026-11-26)
 - Numeric fields pair an `HSlider` with a `SpinBox` that share one range, so both drag and typing work.
 - Line borders: every major panel (sidebars, toolbars, list containers, canvas frames and inspector or property sections) on the Story, Maps, Events, Dialogue, Characters and Play tabs sits in a `PanelContainer` with a crisp 1 px outline (a `StyleBoxFlat` with a subtle contrast border and inner padding), so each section has a distinct shape. One shared helper builds the style, so every tab looks the same.
-- Outer columns on the Story, Maps, Events, Dialogue and Characters tabs are separated by draggable `HSplitContainer`s, so side panels can be narrowed to enlarge the center canvas or workspace.
+- Outer columns on the Story, Maps, Events, Dialogue, Characters, Database, Cutscenes and Play tabs are separated by draggable `HSplitContainer`s, so side panels can be narrowed to enlarge the center canvas or workspace.
+- Vertically stacked panels inside a column are separated by draggable `VSplitContainer`s on the Story, Maps, Events, Dialogue, Characters, Cutscenes and Play tabs (for example the Story preview over the click hint, the Maps scene list over the tileset palette, the event info over Event Contents, the Dialogue notes over the script, the Characters preview over its sheet, the Cutscenes preview over its transport, and the Play launch bar over the log), so panels resize vertically too.
+- Story canvas right-click: a menu over the placed item under the cursor (Cast, Props, Doors or Triggers) with **Copy**, **Paste** (at the clicked point) and a red **Delete** that asks first. Paste gives a copied door or trigger a fresh unique ID. Each is one undo step.
 - Saving: one **Save All** button in the top Studio bar, also **Ctrl+S** while focus is anywhere in the Studio. The tabs have no Save buttons of their own. Every top tab with unsaved edits shows a ` *` after its name (Story, Maps, Events, Dialogue, Characters). Save All saves each tab with unsaved edits in tab order and shows a combined summary next to the button (hover for every line). If a tab refuses to save (for example a duplicate Door ID or an empty dialogue Title), Save All shows that tab's reason, switches to it, and stops; tabs before it stay saved.
 - Delete buttons inside entity and command popups are red. Deleting an entity, a layer, an event or an event command always asks first with a `ConfirmationDialog`.
 - Undo and redo keep 30 steps, with Ctrl+Z and Ctrl+Y (also Ctrl+Shift+Z), on the Maps and Story tabs.
@@ -356,7 +380,6 @@ Studio UI conventions (resolved 2026-11-26)
 - Quest step and save data format details (decide when building the quest editor).
 - Naming rule for non-character assets (decided in the file browser and naming slice). Character and scene naming are resolved under "Character data decisions" and "Scene format decisions".
 - How the studio shows "everything used in this chapter" (list view design).
-- Test preset format (fields for chapter, flags, items, location).
 - Final choice for the web export (cutting web was your decision; recheck if the decision changes).
 - RPG map: whether props have their own collision or only tiles do.
 - Where minigame IDs come from for event commands (typed as text until minigames exist). Quest, item, counter, flag and mood-preset IDs come from the Database tab (Stage 4A).

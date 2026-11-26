@@ -249,6 +249,8 @@ public:
 	// Opens the dialogue p_key names (a Title, or an older dialogue ID), or prepares a new unsaved
 	// dialogue with p_key as its Title.
 	void open_or_prepare(const String &p_key);
+	// Problem Checker: opens the dialogue p_key names and puts the caret on script line p_line (0-based).
+	void reveal(const String &p_key, int p_line);
 
 	// Studio > Save All (Ctrl+S): saves this tab's open file(s) if they have unsaved edits. Returns false
 	// when saving was refused (the reason is already shown); r_summary gets the status line of what was saved.

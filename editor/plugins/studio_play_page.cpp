@@ -35,6 +35,9 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/json.h"
+#include "core/os/time.h"
+#include "editor/editor_node.h"
+#include "editor/file_system/editor_file_system.h"
 #include "core/io/resource_loader.h"
 #include "core/math/math_funcs.h"
 #include "core/object/callable_mp.h"
@@ -48,9 +51,16 @@
 #include "scene/gui/button.h"
 #include "scene/gui/check_box.h"
 #include "scene/gui/control.h"
+#include "scene/gui/dialogs.h"
+#include "scene/gui/grid_container.h"
+#include "scene/gui/item_list.h"
+#include "scene/gui/line_edit.h"
+#include "scene/gui/spin_box.h"
+#include "scene/gui/text_edit.h"
 #include "scene/gui/label.h"
 #include "scene/gui/option_button.h"
 #include "scene/gui/panel_container.h"
+#include "scene/gui/rich_text_label.h"
 #include "scene/gui/scroll_container.h"
 #include "scene/gui/separator.h"
 #include "scene/gui/split_container.h"
@@ -130,9 +140,9 @@ static constexpr real_t CAMERA_EASE = 8.0; // Higher is snappier.
 static constexpr real_t ZOOM_RATE = 1.5; // Zoom-factor change per second.
 static constexpr int PREVIEW_FPS = 60; // [WAITn] counts frames at this rate.
 static constexpr int AUTO_DELAY_FRAMES = 30;
-static constexpr int MAX_LOG_LINES = 12;
-static constexpr int PORTRAIT_COLUMNS = 4;
-static constexpr int PORTRAIT_ROWS = 2;
+static constexpr int MAX_LOG_LINES = 200; // The log scrolls, so it can keep a whole playtest.
+static constexpr int DEFAULT_PORTRAIT_COLUMNS = 4; // MZ face sheets; each record can set its own grid.
+static constexpr int DEFAULT_PORTRAIT_ROWS = 2;
 static constexpr int PORTRAIT_CELL = 144;
 static constexpr int SPEED_FRAMES[] = { 8, 4, 2, 1, 1 }; // [TEXT_SPEED1] to [TEXT_SPEED5].
 static constexpr int SPEED_CHARS[] = { 1, 1, 1, 1, 2 };
@@ -508,7 +518,7 @@ void StudioPlayPage::_rebuild_flags() {
 		CheckBox *check = memnew(CheckBox);
 		check->set_text(flags[i]);
 		check->set_pressed(bool(flag_defaults[flags[i]]));
-		check->set_tooltip_text(vformat(TTR("Default in flags.json: %s"), bool(flag_defaults[flags[i]]) ? "true" : "false"));
+		check->set_tooltip_text(vformat(TTR("Default (Database): %s"), bool(flag_defaults[flags[i]]) ? "ON" : "OFF"));
 		flag_box->add_child(check);
 		flag_checks.push_back(check);
 	}
@@ -525,13 +535,21 @@ void StudioPlayPage::_reset_flags() {
 	}
 }
 
-void StudioPlayPage::_log(const String &p_text) {
-	log_lines.push_back(p_text);
+// One short, color-coded line per playtest event (see STUDIO_SPEC.md, "Playtest decisions").
+void StudioPlayPage::_log(const String &p_text, LogKind p_kind) {
+	static const Color colors[] = {
+		Color(0.78, 0.8, 0.84), // Info.
+		Color(1.0, 0.84, 0.45), // Dialogue: gold.
+		Color(1.0, 0.56, 0.48), // Switches, variables, items, quests: coral.
+		Color(0.5, 0.78, 1.0), // Doors, triggers, areas, events: sky blue.
+		Color(0.5, 0.95, 0.75), // Camera, mood, shaders, audio: mint.
+		Color(1.0, 0.38, 0.38), // Problems: red.
+	};
+	log_lines.push_back(vformat("[color=#%s]%s[/color]", colors[p_kind].to_html(false), p_text.replace("[", "[lb]")));
 	if (log_lines.size() > MAX_LOG_LINES) {
 		log_lines.remove_at(0);
 	}
-	log_label->set_text(String("\n").join(log_lines));
-	callable_mp((ScrollContainer *)log_scroll, &ScrollContainer::set_v_scroll).call_deferred(1 << 20); // Newest line in view.
+	log_label->set_text(String("\n").join(log_lines)); // Scroll-follow keeps the newest line in view.
 }
 
 // ---------------------------------------------------------------------------
@@ -542,35 +560,45 @@ void StudioPlayPage::_play_pressed() {
 	if (index < 0 || index >= start_targets.size()) {
 		return;
 	}
-	_stop();
-	_load_project_data(false); // Pick up sprite, portrait and voice edits; keep the launch choices.
 	const Dictionary target = start_targets[index];
-	player_id = player_option->get_selected() >= 0 ? String(player_option->get_item_metadata(player_option->get_selected())) : String();
+	const String player = player_option->get_selected() >= 0 ? String(player_option->get_item_metadata(player_option->get_selected())) : String();
 	const String begin_door = spawn_option->get_selected() >= 0 ? String(spawn_option->get_item_metadata(spawn_option->get_selected())) : String();
 
-	// Flags start at flags.json, then the overrides ticked in the panel.
-	run_flags = flag_defaults.duplicate();
-	const Array flags = flag_defaults.keys();
+	// Switches start at their Database defaults, then the overrides ticked in the panel.
+	Dictionary switches;
 	PackedStringArray changed;
+	const Array flags = flag_defaults.keys();
 	for (int i = 0; i < flags.size() && i < flag_checks.size(); i++) {
 		const bool value = flag_checks[i]->is_pressed();
 		if (value != bool(flag_defaults[flags[i]])) {
-			changed.push_back(vformat("%s = %s", String(flags[i]), value ? "true" : "false"));
+			changed.push_back(vformat("%s = %s", String(flags[i]), value ? "ON" : "OFF"));
 		}
-		run_flags[flags[i]] = value;
+		switches[flags[i]] = value;
 	}
+	_launch(target["kind"], target["id"], begin_door, player, switches, Dictionary(), Dictionary(), changed.is_empty() ? TTR("Started with the default switches.") : vformat(TTR("Switch overrides: %s"), String(", ").join(changed)));
+}
+
+// Starts a playtest: switches and variables start at their Database defaults with p_switches and
+// p_variables on top, and the player begins at p_door (or the Player start).
+bool StudioPlayPage::_launch(const String &p_kind, const String &p_id, const String &p_door, const String &p_player, const Dictionary &p_switches, const Dictionary &p_variables, const Dictionary &p_items, const String &p_note) {
+	_stop();
+	_load_project_data(false); // Pick up sprite, portrait and voice edits; keep the launch choices.
+	player_id = p_player;
+	run_flags = flag_defaults.duplicate();
+	run_flags.merge(p_switches, true);
 	run_counters = counter_defaults.duplicate();
-	run_items = Dictionary();
+	run_counters.merge(p_variables, true);
+	run_items = p_items.duplicate();
 	run_quests = Dictionary();
 	fired_triggers.clear();
 	zones_inside.clear();
 	log_lines.clear();
-	_log(changed.is_empty() ? TTR("Playing with the flags.json defaults.") : vformat(TTR("Flag overrides: %s"), String(", ").join(changed)));
+	_log(p_note, LOG_STATE);
 
 	playing = true;
-	if (!_enter_area(target["kind"], target["id"], begin_door)) {
+	if (!_enter_area(p_kind, p_id, p_door)) {
 		_stop();
-		return;
+		return false;
 	}
 	fade_alpha = 1;
 	fade_state = FADE_IN;
@@ -578,6 +606,7 @@ void StudioPlayPage::_play_pressed() {
 	play_button->set_text(TTR("Restart"));
 	set_process(true);
 	canvas->grab_focus();
+	return true;
 }
 
 void StudioPlayPage::_stop_pressed() {
@@ -658,7 +687,7 @@ bool StudioPlayPage::_enter_area(const String &p_kind, const String &p_id, const
 	const String path = String(is_map ? MAPS_DIR : SCENES_DIR).path_join(p_id + ".json");
 	Dictionary data;
 	if (!_read_json_dict(path, data)) {
-		_log(vformat(TTR("Can't open %s."), path));
+		_log(vformat(TTR("Can't open %s."), path), LOG_ERROR);
 		return false;
 	}
 	area = data;
@@ -699,12 +728,13 @@ bool StudioPlayPage::_enter_area(const String &p_kind, const String &p_id, const
 	layer_textures.clear();
 	prop_textures.clear();
 	tileset.unref();
+	// Props in scenes and maps. (Scene props used to be skipped here, so they never drew in the Play tab.)
+	const Array props = _get_array(area, "props");
+	for (int i = 0; i < props.size(); i++) {
+		prop_textures.push_back(props[i].get_type() == Variant::DICTIONARY ? _load_texture(_get_string(props[i], "texture")) : Ref<Texture2D>());
+	}
 	if (is_map) {
 		tileset = _load_texture(_get_string(area, "tileset"));
-		const Array props = _get_array(area, "props");
-		for (int i = 0; i < props.size(); i++) {
-			prop_textures.push_back(props[i].get_type() == Variant::DICTIONARY ? _load_texture(_get_string(props[i], "texture")) : Ref<Texture2D>());
-		}
 	} else {
 		const Array layers = _get_array(area, "layers");
 		for (int i = 0; i < layers.size(); i++) {
@@ -723,7 +753,7 @@ bool StudioPlayPage::_enter_area(const String &p_kind, const String &p_id, const
 		}
 	}
 	if (!p_door.is_empty() && door.is_empty()) {
-		_log(vformat(TTR("%s has no door \"%s\"; using its Player start."), p_id, p_door));
+		_log(vformat(TTR("No door %s in %s; using the Player start."), p_door, p_id), LOG_ERROR);
 	}
 	const Dictionary start = _get_area_start();
 	const Dictionary arrival = door.is_empty() ? start : door;
@@ -745,11 +775,11 @@ bool StudioPlayPage::_enter_area(const String &p_kind, const String &p_id, const
 		_play_music(_res_path(music, MUSIC_DIR));
 	}
 	status_label->set_text(vformat(TTR("Playing %s %s. Move: %s. Interact / advance: E, Enter or Space. Esc stops."), is_map ? TTR("map") : TTR("scene"), p_id, is_map ? TTR("WASD or arrows") : TTR("A / D or Left / Right")));
-	_log(vformat(TTR("Entered %s at %s."), p_id, door.is_empty() ? TTR("the Player start") : vformat(TTR("door %s"), p_door)));
+	_log(vformat(TTR("Entered %s (%s)"), p_id, door.is_empty() ? TTR("Player start") : p_door), LOG_WORLD);
 
 	// The first on_enter trigger that can run starts its event now. Entered from inside an event (a
 	// change_area command), they wait until that event finishes.
-	const Array triggers = _get_array(area, "triggers");
+	const Array triggers = suppress_on_enter ? Array() : _get_array(area, "triggers");
 	for (int i = 0; i < triggers.size(); i++) {
 		if (triggers[i].get_type() != Variant::DICTIONARY || _get_string(triggers[i], "type") != "on_enter") {
 			continue;
@@ -791,7 +821,7 @@ void StudioPlayPage::_play_music(const String &p_path) {
 	}
 	const Ref<AudioStream> stream = _load_audio(p_path);
 	if (stream.is_null()) {
-		_log(vformat(TTR("Can't load the music %s."), p_path));
+		_log(vformat(TTR("Missing music: %s"), p_path), LOG_ERROR);
 		return;
 	}
 	current_music = p_path;
@@ -799,13 +829,13 @@ void StudioPlayPage::_play_music(const String &p_path) {
 	music_player->set_volume_db(0);
 	music_player->set_stream(stream);
 	music_player->play();
-	_log(vformat(TTR("Music: %s"), p_path.get_file()));
+	_log(vformat(TTR("Music: %s"), p_path.get_file()), LOG_FX);
 }
 
 void StudioPlayPage::_play_sfx(const String &p_path) {
 	const Ref<AudioStream> stream = _load_audio(p_path);
 	if (stream.is_null()) {
-		_log(vformat(TTR("Can't load the sound %s."), p_path));
+		_log(vformat(TTR("Missing sound: %s"), p_path), LOG_ERROR);
 		return;
 	}
 	sfx_player->set_stream(stream);
@@ -849,7 +879,7 @@ void StudioPlayPage::_update(double p_delta) {
 		fade_alpha = MIN(1.0, fade_alpha + p_delta / FADE_TIME);
 		if (fade_alpha >= 1.0) {
 			if (!_enter_area(pending_kind, pending_id, pending_door)) {
-				_log(TTR("The exit's target couldn't be opened, so you stay here."));
+				_log(TTR("Area change failed; staying here."), LOG_ERROR);
 			}
 			fade_state = FADE_IN;
 		}
@@ -1064,20 +1094,20 @@ void StudioPlayPage::_fire_trigger(const Dictionary &p_trigger, bool p_force) {
 	const String event_id = _get_string(p_trigger, "event_id");
 	const String dialogue_id = _get_string(p_trigger, "dialogue_id");
 	if (event_id.is_empty() && dialogue_id.is_empty()) {
-		_log(vformat(TTR("Trigger %s has no event."), _get_string(p_trigger, "id")));
+		_log(vformat(TTR("Trigger %s has no event."), _get_string(p_trigger, "id")), LOG_ERROR);
 		return;
 	}
 	if (once) {
 		fired_triggers.insert(key);
 	}
 	if (!event_id.is_empty()) {
-		_log(vformat(TTR("Trigger %s -> event %s"), _get_string(p_trigger, "id"), event_id));
+		_log(vformat(TTR("Trigger %s: %s"), _get_string(p_trigger, "id"), event_id), LOG_WORLD);
 		if (_start_event(event_id, false)) {
 			_run_event();
 		}
 		return;
 	}
-	_log(vformat(TTR("Trigger %s -> dialogue %s (older trigger without an event)"), _get_string(p_trigger, "id"), dialogue_id));
+	_log(vformat(TTR("Trigger %s: dialogue %s (older trigger)"), _get_string(p_trigger, "id"), dialogue_id), LOG_WORLD);
 	_start_dialogue(dialogue_id);
 }
 
@@ -1100,7 +1130,7 @@ void StudioPlayPage::_take_exit(const Dictionary &p_exit) {
 			id = Dictionary(areas[index])["id"];
 			door = target_door;
 		} else {
-			_log(vformat(TTR("Door %s leads to %s, which no scene or map has."), _get_string(p_exit, "id"), target_door));
+			_log(vformat(TTR("Door %s: no area has %s."), _get_string(p_exit, "id"), target_door), LOG_ERROR);
 		}
 	}
 	// Unlinked: an older exit's target area, at its Player start.
@@ -1122,7 +1152,7 @@ void StudioPlayPage::_take_exit(const Dictionary &p_exit) {
 		if (_play_transition_video(video, kind, id, door)) {
 			return;
 		}
-		_log(vformat(TTR("Door %s's transition video \"%s\" can't be played, so it fades instead."), _get_string(p_exit, "id"), video));
+		_log(vformat(TTR("Door %s: can't play %s; fading instead."), _get_string(p_exit, "id"), video), LOG_ERROR);
 	}
 	_request_area_change(kind, id, door);
 }
@@ -1143,7 +1173,7 @@ bool StudioPlayPage::_play_video(const String &p_path, bool p_command_skippable)
 	cutscene_player->set_stream(video);
 	cutscene_player->show();
 	cutscene_player->play();
-	_log(vformat(TTR("Cutscene %s%s"), _get_string(settings, "title"), cutscene_skippable ? TTR(" (E / Enter / Space skips)") : String()));
+	_log(vformat(TTR("Cutscene: %s%s"), _get_string(settings, "title"), cutscene_skippable ? TTR(" (skippable)") : String()), LOG_FX);
 	return true;
 }
 
@@ -1212,7 +1242,22 @@ void StudioPlayPage::_draw_scene(real_t p_scale) {
 		}
 	};
 
+	// Props stand on (x, y), bottom-center, at their scale, like the Story preview. in_front props draw
+	// over the player and cast, after the in-front layers.
+	const Array props = _get_array(area, "props");
+	const auto draw_props = [&](bool p_in_front) {
+		for (int i = 0; i < props.size() && i < prop_textures.size(); i++) {
+			if (prop_textures[i].is_null() || props[i].get_type() != Variant::DICTIONARY || _get_bool(props[i], "in_front", false) != p_in_front) {
+				continue;
+			}
+			const Size2 prop_size = prop_textures[i]->get_size() * _get_float(props[i], "scale", 1.0);
+			const Vector2 bottom_center(_get_int(props[i], "x", 0), _get_int(props[i], "y", 0));
+			canvas->draw_texture_rect(prop_textures[i], Rect2((bottom_center - Vector2(prop_size.x * 0.5, prop_size.y) - camera) * p_scale, prop_size * p_scale));
+		}
+	};
+
 	draw_layers(false);
+	draw_props(false);
 	// Player Size (player_scale; older files' character_scale) scales only the player. Placed cast use
 	// only their own scale.
 	const real_t player_scale = CLAMP(real_t(area.has("player_scale") ? _get_float(area, "player_scale", 1.0) : _get_float(area, "character_scale", 1.0)), real_t(0.25), real_t(4.0));
@@ -1225,6 +1270,7 @@ void StudioPlayPage::_draw_scene(real_t p_scale) {
 		_draw_character(player_id, player_position, facing, moving, p_scale, player_scale, player_anim_until > anim_time ? player_animation : String());
 	}
 	draw_layers(true);
+	draw_props(true);
 	_draw_overheads(p_scale);
 	_draw_mood(p_scale);
 
@@ -1350,10 +1396,31 @@ void StudioPlayPage::_draw_character(const String &p_character_id, const Vector2
 				row = MIN(r, rows - 1);
 			}
 		}
-		static constexpr int WALK_CYCLE[] = { 0, 1, 2, 1 };
-		const int column = p_moving ? MIN(WALK_CYCLE[int(anim_time * 6.0) % 4], columns - 1) : (columns >= 3 ? 1 : 0);
+		// The character's own RPG animations first: walk_<facing> while moving, idle_<facing> (or idle) while
+		// standing. Without them, the standard rows play a 0-1-2-1 walk and stand on the middle frame.
+		const Array rpg_animations = _get_array(visual->record, "rpg_animations");
+		const String wanted[] = { (p_moving ? String("walk_") : String("idle_")) + p_facing, p_moving ? String() : String("idle") };
+		Dictionary animation;
+		for (const String &name : wanted) {
+			for (int i = 0; i < rpg_animations.size() && animation.is_empty() && !name.is_empty(); i++) {
+				if (rpg_animations[i].get_type() == Variant::DICTIONARY && _get_string(rpg_animations[i], "name") == name) {
+					animation = rpg_animations[i];
+				}
+			}
+		}
+		int cell = -1;
+		if (!animation.is_empty()) {
+			const Vector<int> cells = _get_animation_cells(animation, columns);
+			const int fps = MAX(1, _get_int(animation, "fps", _get_int(visual->record, "rpg_fps", 6)));
+			cell = cells.is_empty() ? -1 : cells[int(anim_time * fps) % cells.size()];
+		}
+		if (cell < 0 || cell >= columns * rows) {
+			static constexpr int WALK_CYCLE[] = { 0, 1, 2, 1 };
+			const int column = p_moving ? MIN(WALK_CYCLE[int(anim_time * 6.0) % 4], columns - 1) : (columns >= 3 ? 1 : 0);
+			cell = row * columns + column;
+		}
 		const Size2 size = frame * p_scale;
-		canvas->draw_texture_rect_region(visual->rpg, Rect2(feet - Vector2(size.x * 0.5, size.y), size), Rect2(Vector2(column, row) * frame, frame));
+		canvas->draw_texture_rect_region(visual->rpg, Rect2(feet - Vector2(size.x * 0.5, size.y), size), Rect2(Vector2(cell % columns, cell / columns) * frame, frame));
 		return;
 	}
 
@@ -1364,21 +1431,17 @@ void StudioPlayPage::_draw_character(const String &p_character_id, const Vector2
 	const int columns = MAX(1, _get_int(visual->record, "columns", 13));
 	const int rows = MAX(1, _get_int(visual->record, "rows", 4));
 	const Size2 frame(visual->sprite->get_width() / columns, visual->sprite->get_height() / rows);
-	const bool facing_left = p_facing == "left";
-	const bool mirror = facing_left && _get_bool(visual->record, "flip_left", true);
+	// Sprites face right; facing left always mirrors the frame (there's no left-facing setting any more).
+	const bool mirror = p_facing == "left";
 
-	// "walk" / "idle" (or an event's `animation`); characters with separately drawn left frames can name
-	// them "walk_left" / "idle_left".
+	// "walk" / "idle", or an event's `animation`.
 	const Array animations = _get_array(visual->record, "animations");
 	const String wanted = !p_animation.is_empty() ? p_animation : (p_moving ? "walk" : "idle");
 	Dictionary animation;
-	for (int pass = 0; pass < 2 && animation.is_empty(); pass++) {
-		const String name = (pass == 0 && facing_left && !mirror) ? wanted + "_left" : wanted;
-		for (int i = 0; i < animations.size(); i++) {
-			if (animations[i].get_type() == Variant::DICTIONARY && _get_string(animations[i], "name") == name) {
-				animation = animations[i];
-				break;
-			}
+	for (int i = 0; i < animations.size(); i++) {
+		if (animations[i].get_type() == Variant::DICTIONARY && _get_string(animations[i], "name") == wanted) {
+			animation = animations[i];
+			break;
 		}
 	}
 	if (animation.is_empty() && !animations.is_empty() && animations[0].get_type() == Variant::DICTIONARY) {
@@ -1390,7 +1453,8 @@ void StudioPlayPage::_draw_character(const String &p_character_id, const Vector2
 	const Size2 size = frame * p_scale * p_character_scale;
 	Rect2 dest(feet - Vector2(size.x * 0.5, size.y), size);
 	if (mirror) {
-		dest.position.x += dest.size.x; // A negative width draws the frame mirrored.
+		// A negative width draws the frame mirrored. The renderer keeps the position and flips the
+		// width back, so the mirrored frame covers the same [x - w / 2, x + w / 2] as facing right.
 		dest.size.x = -dest.size.x;
 	}
 	canvas->draw_texture_rect_region(visual->sprite, dest, Rect2(Vector2(index % columns, index / columns) * frame, frame));
@@ -1453,7 +1517,7 @@ void StudioPlayPage::_canvas_gui_input(const Ref<InputEvent> &p_event) {
 	if (cutscene_player->is_visible() && (code == Key::E || code == Key::ENTER || code == Key::KP_ENTER || code == Key::SPACE)) {
 		if (cutscene_skippable) {
 			cutscene_player->stop(); // _update_event_waits() hides it and resumes the event.
-			_log(TTR("Cutscene skipped."));
+			_log(TTR("Cutscene skipped."), LOG_FX);
 		}
 	} else if (code == Key::ESCAPE && event_choice_active && event_choice_cancel >= 0) {
 		_choice_pressed(event_choice_cancel); // Esc picks the choice's cancel option instead of stopping.
@@ -1481,7 +1545,7 @@ void StudioPlayPage::_start_dialogue(const String &p_dialogue_id) {
 	Dictionary data;
 	const String path = StudioDialogueEditor::find_dialogue_path(p_dialogue_id);
 	if (path.is_empty() || !_read_json_dict(path, data)) {
-		_log(path.is_empty() ? vformat(TTR("No dialogue has the title or ID \"%s\"."), p_dialogue_id) : vformat(TTR("Can't open the dialogue %s."), path));
+		_log(path.is_empty() ? vformat(TTR("No dialogue \"%s\"."), p_dialogue_id) : vformat(TTR("Can't open %s."), path), LOG_ERROR);
 		_show_message(vformat(TTR("(Missing dialogue: %s)"), p_dialogue_id));
 		return;
 	}
@@ -1491,6 +1555,7 @@ void StudioPlayPage::_start_dialogue(const String &p_dialogue_id) {
 		run_lines.push_back(script[i].get_type() == Variant::STRING ? String(script[i]) : String());
 	}
 	run_dialogue_id = p_dialogue_id;
+	_log(vformat(TTR("Dialogue: %s"), p_dialogue_id), LOG_DIALOGUE);
 	run_pc = 0;
 	lock_movement = _get_bool(data, "lock_movement", true);
 	dialogue_active = true;
@@ -1552,9 +1617,9 @@ void StudioPlayPage::_run_until_pause() {
 			bool value = false;
 			if (_parse_flag_assignment(line.substr(5), "=", flag, value)) {
 				run_flags[flag] = value;
-				_log(vformat(TTR("@set %s = %s"), flag, value ? "true" : "false"));
+				_log(vformat(TTR("Switch %s = %s"), flag, value ? "ON" : "OFF"), LOG_STATE);
 			} else {
-				_log(vformat(TTR("%s line %d: can't read \"%s\"."), run_dialogue_id, line_number, line));
+				_log(vformat(TTR("%s line %d: can't read \"%s\"."), run_dialogue_id, line_number, line), LOG_ERROR);
 			}
 			continue;
 		}
@@ -1562,7 +1627,7 @@ void StudioPlayPage::_run_until_pause() {
 			String flag;
 			bool value = false;
 			if (!_parse_flag_assignment(line.substr(4), "==", flag, value)) {
-				_log(vformat(TTR("%s line %d: can't read \"%s\"."), run_dialogue_id, line_number, line));
+				_log(vformat(TTR("%s line %d: can't read \"%s\"."), run_dialogue_id, line_number, line), LOG_ERROR);
 				continue;
 			}
 			if (bool(run_flags.get(flag, false)) != value) {
@@ -1579,7 +1644,7 @@ void StudioPlayPage::_run_until_pause() {
 			return;
 		}
 		if (line.begins_with("@")) {
-			_log(vformat(TTR("%s line %d: unknown command \"%s\"."), run_dialogue_id, line_number, line));
+			_log(vformat(TTR("%s line %d: unknown %s"), run_dialogue_id, line_number, line), LOG_ERROR);
 			continue;
 		}
 		run_line_number = line_number;
@@ -1645,7 +1710,7 @@ void StudioPlayPage::_choice_pressed(int p_index) {
 	const String flag = choice["flag"];
 	if (!flag.is_empty()) {
 		run_flags[flag] = choice["value"];
-		_log(vformat(TTR("Choice \"%s\": %s = %s"), String(choice["label"]), flag, bool(choice["value"]) ? "true" : "false"));
+		_log(vformat(TTR("Choice \"%s\": switch %s = %s"), String(choice["label"]), flag, bool(choice["value"]) ? "ON" : "OFF"), LOG_STATE);
 	}
 	_clear_choices();
 	awaiting_choice = false;
@@ -1834,7 +1899,7 @@ void StudioPlayPage::_apply_camera_command(const String &p_command) {
 	} else if (lower.begins_with("zoom ")) {
 		const String factor = command.substr(5).strip_edges();
 		if (!factor.is_valid_float()) {
-			_log(vformat(TTR("%s line %d: [CAMERA: zoom %s] needs a number, such as 1.3."), run_dialogue_id, run_line_number, factor));
+			_log(vformat(TTR("%s line %d: [CAMERA: zoom %s] needs a number."), run_dialogue_id, run_line_number, factor), LOG_ERROR);
 			return;
 		}
 		script_zoom_target = CLAMP(real_t(factor.to_float()), real_t(0.25), real_t(4.0));
@@ -1850,13 +1915,13 @@ void StudioPlayPage::_apply_camera_command(const String &p_command) {
 			camera_focus = id;
 			return;
 		}
-		_log(vformat(TTR("%s line %d: %s isn't placed in %s, so the camera keeps its focus."), run_dialogue_id, run_line_number, who, area_id));
+		_log(vformat(TTR("%s line %d: %s isn't in %s."), run_dialogue_id, run_line_number, who, area_id), LOG_ERROR);
 	} else if (lower == "reset") {
 		zoom_speed = ZOOM_RATE;
 		script_zoom_target = 1; // Back to the area's base zoom...
 		camera_focus = "player"; // ...centered on the player with the area's base offsets.
 	} else {
-		_log(vformat(TTR("%s line %d: unknown camera command \"%s\"."), run_dialogue_id, run_line_number, command));
+		_log(vformat(TTR("%s line %d: unknown camera command %s"), run_dialogue_id, run_line_number, command), LOG_ERROR);
 	}
 }
 
@@ -1949,9 +2014,12 @@ void StudioPlayPage::_show_portrait(const String &p_expression) {
 		}
 		slot = 0;
 	}
-	const Size2 cell(visual->portrait->get_width() / PORTRAIT_COLUMNS, visual->portrait->get_height() / PORTRAIT_ROWS);
+	// The record's own grid (Characters tab, Portraits & Voices); MZ's 2 x 4 when it has none.
+	const int portrait_columns = CLAMP(_get_int(visual->record, "portrait_columns", DEFAULT_PORTRAIT_COLUMNS), 1, 8);
+	const int portrait_rows = CLAMP(_get_int(visual->record, "portrait_rows", DEFAULT_PORTRAIT_ROWS), 1, 8);
+	const Size2 cell(visual->portrait->get_width() / portrait_columns, visual->portrait->get_height() / portrait_rows);
 	portrait_atlas->set_atlas(visual->portrait);
-	portrait_atlas->set_region(Rect2(Vector2(slot % PORTRAIT_COLUMNS, slot / PORTRAIT_COLUMNS) * cell, cell));
+	portrait_atlas->set_region(Rect2(Vector2(slot % portrait_columns, slot / portrait_columns) * cell, cell));
 	portrait_rect->set_texture(portrait_atlas);
 	portrait_rect->show();
 }
@@ -1971,7 +2039,7 @@ void StudioPlayPage::_play_voice(const String &p_tag) {
 	}
 	const Ref<AudioStream> stream = _load_audio(path);
 	if (stream.is_null()) {
-		_log(vformat(TTR("%s line %d: no playable \"%s\" voice."), run_dialogue_id, run_line_number, p_tag));
+		_log(vformat(TTR("%s line %d: no voice :%s:"), run_dialogue_id, run_line_number, p_tag), LOG_ERROR);
 		return;
 	}
 	voice_player->stop(); // One voice channel: a new snippet replaces the last.
@@ -2003,19 +2071,19 @@ bool StudioPlayPage::_start_event(const String &p_event_id, bool p_common) {
 	if (p_common) {
 		for (const EventFrame &frame : event_stack) {
 			if (frame.event_id == p_event_id) {
-				_log(vformat(TTR("Event %s can't run itself (even through another event); skipped."), p_event_id));
+				_log(vformat(TTR("Event %s can't run itself; skipped."), p_event_id), LOG_ERROR);
 				return false;
 			}
 		}
 		if (event_stack.size() >= MAX_EVENT_DEPTH) {
-			_log(vformat(TTR("Too many common events inside each other; %s skipped."), p_event_id));
+			_log(vformat(TTR("Common events nested too deep; %s skipped."), p_event_id), LOG_ERROR);
 			return false;
 		}
 	}
 	Dictionary data;
 	const String path = String(EVENTS_DIR).path_join(p_event_id + ".json");
 	if (!_read_json_dict(path, data)) {
-		_log(vformat(TTR("Can't open the event %s."), path));
+		_log(vformat(TTR("Missing event: %s"), path), LOG_ERROR);
 		return false;
 	}
 	EventFrame frame;
@@ -2023,7 +2091,7 @@ bool StudioPlayPage::_start_event(const String &p_event_id, bool p_common) {
 	frame.commands = _get_array(data, "commands");
 	event_stack.push_back(frame);
 	if (p_common) {
-		_log(vformat(TTR("Common event %s"), p_event_id));
+		_log(vformat(TTR("Common event: %s"), p_event_id), LOG_WORLD);
 	}
 	return true;
 }
@@ -2134,7 +2202,7 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 	} else if (cmd == "dialogue") {
 		const String title = _get_string(p_command, "title");
 		if (title.is_empty()) {
-			_log(TTR("A Text command has no dialogue Title; skipped."));
+			_log(TTR("Text command without a Title; skipped."), LOG_ERROR);
 			return;
 		}
 		_start_dialogue(title);
@@ -2153,7 +2221,7 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 	} else if (cmd == "bubble") {
 		const String who = _who_key(_get_string(p_command, "who"));
 		if (who.is_empty()) {
-			_log(vformat(TTR("Quick Bubble: %s isn't in %s."), _get_string(p_command, "who"), area_id));
+			_log(vformat(TTR("Bubble: %s isn't in %s."), _get_string(p_command, "who"), area_id), LOG_ERROR);
 			return;
 		}
 		Overhead bubble;
@@ -2165,26 +2233,26 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 	} else if (cmd == "set_flag") {
 		const String flag = _get_string(p_command, "flag");
 		run_flags[flag] = _get_bool(p_command, "value", true);
-		_log(vformat(TTR("Set Flag %s = %s"), flag, bool(run_flags[flag]) ? "true" : "false"));
+		_log(vformat(TTR("Switch %s = %s"), flag, bool(run_flags[flag]) ? "ON" : "OFF"), LOG_STATE);
 	} else if (cmd == "set_counter") {
 		const String counter = _get_string(p_command, "counter");
 		const String op = _get_string(p_command, "op");
 		const int value = _get_int(p_command, "value", 0);
 		const int current = run_counters.get(counter, 0);
 		run_counters[counter] = op == "add" ? current + value : (op == "sub" ? current - value : value);
-		_log(vformat(TTR("Counter %s = %d"), counter, int(run_counters[counter])));
+		_log(vformat(TTR("Variable %s = %d"), counter, int(run_counters[counter])), LOG_STATE);
 	} else if (cmd == "quest") {
 		const String quest = _get_string(p_command, "quest_id");
 		const String action = _get_string(p_command, "action");
 		const String state = action == "start" ? String("started") : (action == "advance" ? String("advanced:") + _get_string(p_command, "step") : (action == "complete" ? String("complete") : String("failed")));
 		run_quests[quest] = state;
-		_log(vformat(TTR("Quest %s: %s"), quest, state));
+		_log(vformat(TTR("Quest %s: %s"), quest, state), LOG_STATE);
 	} else if (cmd == "item") {
 		const String item = _get_string(p_command, "item_id");
 		const int count = MAX(1, _get_int(p_command, "count", 1));
 		const int current = run_items.get(item, 0);
 		run_items[item] = _get_string(p_command, "action") == "take" ? MAX(0, current - count) : current + count;
-		_log(vformat(TTR("Item %s: %d"), item, int(run_items[item])));
+		_log(vformat(TTR("Item %s: %d"), item, int(run_items[item])), LOG_STATE);
 
 		// Camera, Mood & Shaders.
 	} else if (cmd == "camera_zoom" || cmd == "camera_reset") {
@@ -2197,7 +2265,7 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 	} else if (cmd == "camera_focus") {
 		const String who = _who_key(_get_string(p_command, "who"));
 		if (who.is_empty()) {
-			_log(vformat(TTR("Camera Focus: %s isn't placed in %s, so the camera keeps its focus."), _get_string(p_command, "who"), area_id));
+			_log(vformat(TTR("Camera focus: %s isn't in %s."), _get_string(p_command, "who"), area_id), LOG_ERROR);
 			return;
 		}
 		camera_focus = who;
@@ -2210,7 +2278,7 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 		const String preset_id = _get_string(p_command, "preset");
 		const Dictionary preset = StudioDatabasePage::find_mood_preset(preset_id);
 		if (preset.is_empty()) {
-			_log(vformat(TTR("Set Mood Preset: there's no preset \"%s\" in the Database."), preset_id));
+			_log(vformat(TTR("No mood preset %s."), preset_id), LOG_ERROR);
 			return;
 		}
 		for (int i = 0; i < 6; i++) {
@@ -2218,6 +2286,7 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 			_set_mood_target(i, _get_bool(effect, "enabled", false) ? real_t(_get_float(effect, "amount", 0)) : real_t(0), _get_int(p_command, "frames", 0));
 		}
 		mood_tint_target = _preset_tint(preset_id);
+		_log(vformat(TTR("Mood: %s"), preset_id), LOG_FX);
 		mood_tint_rate = frames_time > 0 ? 1.0 / frames_time : real_t(1000);
 	} else if (cmd == "shader") {
 		const String effect = _get_string(p_command, "effect");
@@ -2255,7 +2324,7 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 	} else if (cmd == "move" || cmd == "set_position") {
 		const String who = _who_key(_get_string(p_command, "who"));
 		if (who.is_empty()) {
-			_log(vformat(TTR("%s: %s isn't in %s."), cmd, _get_string(p_command, "who"), area_id));
+			_log(vformat(TTR("%s: %s isn't in %s."), cmd, _get_string(p_command, "who"), area_id), LOG_ERROR);
 			return;
 		}
 		Vector2 point = _area_point(_get_int(p_command, "x", 0), _get_int(p_command, "y", 0));
@@ -2301,11 +2370,11 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 		const String who = _who_key(_get_string(p_command, "who"));
 		const String name = _get_string(p_command, "animation");
 		if (who.is_empty()) {
-			_log(vformat(TTR("Animation: %s isn't in %s."), _get_string(p_command, "who"), area_id));
+			_log(vformat(TTR("Animation: %s isn't in %s."), _get_string(p_command, "who"), area_id), LOG_ERROR);
 			return;
 		}
 		if (mode == MODE_MAP) {
-			_log(TTR("Animation commands play on sidescroller sprites; maps show the walk cycle only."));
+			_log(TTR("Animation commands are for sidescroller sprites; skipped on a map."), LOG_ERROR);
 			return;
 		}
 		// One pass of the animation: its cell count at its fps.
@@ -2335,7 +2404,7 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 	} else if (cmd == "emote") {
 		const String who = _who_key(_get_string(p_command, "who"));
 		if (who.is_empty()) {
-			_log(vformat(TTR("Emote Balloon: %s isn't in %s."), _get_string(p_command, "who"), area_id));
+			_log(vformat(TTR("Emote: %s isn't in %s."), _get_string(p_command, "who"), area_id), LOG_ERROR);
 			return;
 		}
 		Overhead balloon;
@@ -2359,7 +2428,7 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 	} else if (cmd == "change_area") {
 		const String door = _get_string(p_command, "door_id");
 		if (door.is_empty() || !_transfer_to_door(door)) {
-			_log(vformat(TTR("Change Area: no scene or map has the door \"%s\"."), door));
+			_log(vformat(TTR("Change Area: no area has door %s."), door), LOG_ERROR);
 			return;
 		}
 		event_wait = WAIT_TRANSFER;
@@ -2380,14 +2449,17 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 	} else if (cmd == "cutscene") {
 		const String path = _get_string(p_command, "path");
 		if (!_play_video(path, _get_bool(p_command, "skippable", true))) {
-			_log(vformat(TTR("Can't load the cutscene %s; skipped."), path));
+			_log(vformat(TTR("Missing cutscene: %s"), path), LOG_ERROR);
 			return;
 		}
 		event_wait = WAIT_CUTSCENE;
-	} else if (cmd == "minigame" || cmd == "save_screen" || cmd == "title_screen") {
-		_log(vformat(TTR("%s: logged only until minigames, saves and menus exist."), cmd));
+	} else if (cmd == "save_screen") {
+		_open_save_dialog(true);
+		event_wait = WAIT_SAVE_SCREEN;
+	} else if (cmd == "minigame" || cmd == "title_screen") {
+		_log(vformat(TTR("%s (not playable yet)"), cmd));
 	} else {
-		_log(vformat(TTR("Unknown command \"%s\" in %s; skipped."), cmd, event_stack[top].event_id));
+		_log(vformat(TTR("Unknown command %s in %s; skipped."), cmd, event_stack[top].event_id), LOG_ERROR);
 	}
 }
 
@@ -2428,6 +2500,12 @@ void StudioPlayPage::_update_event_waits(double p_delta) {
 			if (!cutscene_player->is_playing()) {
 				cutscene_player->hide();
 				cutscene_player->set_stream(Ref<VideoStream>());
+				event_wait = WAIT_NONE;
+			}
+			break;
+		case WAIT_SAVE_SCREEN:
+			if (!save_dialog->is_visible()) {
+				save_from_event = false;
 				event_wait = WAIT_NONE;
 			}
 			break;
@@ -2550,7 +2628,7 @@ void StudioPlayPage::_event_choice_picked(int p_index) {
 	event_choice_active = false;
 	_end_dialogue();
 	canvas->grab_focus();
-	_log(vformat(TTR("Choice: %s"), String(Dictionary(pending_choices[p_index])["label"])));
+	_log(vformat(TTR("Choice: %s"), String(Dictionary(pending_choices[p_index])["label"])), LOG_DIALOGUE);
 	if (event_stack.is_empty() || event_wait != WAIT_CHOICE) {
 		return;
 	}
@@ -2609,6 +2687,475 @@ void StudioPlayPage::_draw_screen_effects() {
 }
 
 // ---------------------------------------------------------------------------
+// Save / Load: six testing slots at user://saves/<installment>/slot_<n>.json, outside the project.
+
+static constexpr int SAVE_SCHEMA_VERSION = 1;
+static constexpr const char *TEST_PRESETS_PATH = "res://data/test_presets.json";
+
+String StudioPlayPage::_slot_path(int p_slot) const {
+	return vformat("user://saves/%s/slot_%d.json", installment_id.is_empty() ? String("studio") : installment_id, p_slot + 1);
+}
+
+Dictionary StudioPlayPage::_read_slot(int p_slot) const {
+	Dictionary data;
+	_read_json_dict(_slot_path(p_slot), data);
+	return data;
+}
+
+// Saving needs a running playtest with nothing mid-way: no dialogue, choice, cutscene, fade or event
+// (except the Open Save Screen command that opened the popup).
+bool StudioPlayPage::_can_save(String &r_reason) const {
+	if (!playing || mode == MODE_NONE) {
+		r_reason = TTR("Start a playtest to save. Loading works any time.");
+	} else if (dialogue_active || awaiting_choice) {
+		r_reason = TTR("Can't save during a dialogue or choice.");
+	} else if (cutscene_player->is_visible()) {
+		r_reason = TTR("Can't save during a cutscene.");
+	} else if (fade_state != FADE_NONE) {
+		r_reason = TTR("Can't save while the area is changing.");
+	} else if (!event_stack.is_empty() && !save_from_event) {
+		r_reason = TTR("Can't save while an event is running.");
+	} else {
+		r_reason = String();
+		return true;
+	}
+	return false;
+}
+
+void StudioPlayPage::_open_save_dialog(bool p_from_event) {
+	save_from_event = p_from_event;
+	_refresh_slots();
+	save_dialog->popup_centered();
+}
+
+void StudioPlayPage::_refresh_slots() {
+	String reason;
+	const bool can_save = _can_save(reason);
+	save_reason_label->set_text(can_save ? (save_from_event ? TTR("Opened by Open Save Screen. Saving keeps the playtest here; loading resumes without the event.") : TTR("Saves are for testing only and live outside the project.")) : reason);
+	for (int i = 0; i < SAVE_SLOTS; i++) {
+		const Dictionary slot = _read_slot(i);
+		if (slot.is_empty()) {
+			slot_labels[i]->set_text(vformat(TTR("Slot %d: (empty)"), i + 1));
+		} else {
+			const Dictionary where = _get_dict(slot, "area");
+			slot_labels[i]->set_text(vformat(TTR("Slot %d: %s - %s"), i + 1, _get_string(where, "id"), _get_string(slot, "saved_at")));
+		}
+		slot_save_buttons[i]->set_disabled(!can_save);
+		slot_load_buttons[i]->set_disabled(slot.is_empty());
+	}
+}
+
+void StudioPlayPage::_save_slot_pressed(int p_slot) {
+	String reason;
+	if (!_can_save(reason)) {
+		save_reason_label->set_text(reason);
+		return;
+	}
+	if (!_read_slot(p_slot).is_empty()) {
+		pending_save_slot = p_slot;
+		overwrite_dialog->set_text(vformat(TTR("Slot %d already has a save. Overwrite it?"), p_slot + 1));
+		overwrite_dialog->popup_centered();
+		return;
+	}
+	_write_slot(p_slot);
+}
+
+void StudioPlayPage::_overwrite_confirmed() {
+	if (pending_save_slot >= 0) {
+		_write_slot(pending_save_slot);
+	}
+	pending_save_slot = -1;
+}
+
+// The area, the player, switches, variables, items, quests, mood, screen tint and music.
+void StudioPlayPage::_write_slot(int p_slot) {
+	Dictionary where;
+	where["kind"] = mode == MODE_MAP ? "map" : "scene";
+	where["id"] = area_id;
+	Dictionary player;
+	player["character_id"] = player_id;
+	player["x"] = player_position.x;
+	player["y"] = player_position.y;
+	player["facing"] = facing;
+	Array mood;
+	for (int i = 0; i < 6; i++) {
+		mood.push_back(mood_amounts[i]);
+	}
+	Dictionary data;
+	data["schema_version"] = SAVE_SCHEMA_VERSION;
+	data["saved_at"] = Time::get_singleton()->get_datetime_string_from_system(false, true);
+	data["area"] = where;
+	data["player"] = player;
+	data["switches"] = run_flags;
+	data["variables"] = run_counters;
+	data["items"] = run_items;
+	data["quests"] = run_quests;
+	data["mood"] = mood;
+	data["mood_tint"] = mood_tint.to_html(false);
+	data["screen_tint"] = screen_tint.to_html(true);
+	data["music"] = current_music;
+
+	const String path = _slot_path(p_slot);
+	DirAccess::make_dir_recursive_absolute(path.get_base_dir());
+	Error err = OK;
+	Ref<FileAccess> file = FileAccess::open(path, FileAccess::WRITE, &err);
+	if (file.is_null() || !file->store_string(JSON::stringify(data, "\t", false) + "\n")) {
+		_log(vformat(TTR("Couldn't write %s (error %d)."), path, file.is_null() ? err : ERR_FILE_CANT_WRITE), LOG_ERROR);
+		return;
+	}
+	file->close();
+	_log(vformat(TTR("Saved to slot %d."), p_slot + 1), LOG_STATE);
+	_refresh_slots();
+}
+
+// Starts a playtest at the saved spot, without the area's on_enter triggers.
+void StudioPlayPage::_load_slot_pressed(int p_slot) {
+	const Dictionary data = _read_slot(p_slot);
+	if (data.is_empty()) {
+		return;
+	}
+	const Dictionary where = _get_dict(data, "area");
+	const Dictionary player = _get_dict(data, "player");
+	save_dialog->hide();
+	event_wait = WAIT_NONE; // A loading save_screen command doesn't resume its event.
+	save_from_event = false;
+	suppress_on_enter = true;
+	const bool ok = _launch(_get_string(where, "kind"), _get_string(where, "id"), String(), _get_string(player, "character_id"), _get_dict(data, "switches"), _get_dict(data, "variables"), _get_dict(data, "items"), vformat(TTR("Loaded slot %d."), p_slot + 1));
+	suppress_on_enter = false;
+	if (!ok) {
+		return;
+	}
+	run_quests = _get_dict(data, "quests");
+	player_position = Vector2(_get_float(player, "x", player_position.x), _get_float(player, "y", player_position.y));
+	const String saved_facing = _get_string(player, "facing");
+	if (!saved_facing.is_empty()) {
+		facing = saved_facing;
+	}
+	arrived_door = String();
+	snap_camera = true;
+	const Array mood = _get_array(data, "mood");
+	for (int i = 0; i < 6 && i < mood.size(); i++) {
+		mood_amounts[i] = mood[i];
+		mood_targets[i] = mood_amounts[i];
+	}
+	if (!_get_string(data, "mood_tint").is_empty()) {
+		mood_tint = Color::html(_get_string(data, "mood_tint"));
+		mood_tint_target = mood_tint;
+	}
+	if (!_get_string(data, "screen_tint").is_empty()) {
+		screen_tint = Color::html(_get_string(data, "screen_tint"));
+		screen_tint_target = screen_tint;
+	}
+	const String music = _get_string(data, "music");
+	if (!music.is_empty()) {
+		_play_music(music);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Test presets (res://data/test_presets.json). Switch, variable and item lists are edited as
+// "id = value" lines.
+
+// "id = value" lines from a {id: value} map; switches show ON / OFF.
+static String _preset_lines(const Dictionary &p_map, bool p_switches) {
+	PackedStringArray lines;
+	const Array keys = p_map.keys();
+	for (int i = 0; i < keys.size(); i++) {
+		const Variant value = p_map[keys[i]];
+		lines.push_back(vformat("%s = %s", String(keys[i]), p_switches ? (bool(value) ? String("ON") : String("OFF")) : String::num_int64(int(value))));
+	}
+	return String("\n").join(lines);
+}
+
+// Parses "id = value" lines. Switches take ON / OFF / true / false; the others take integers.
+static Dictionary _parse_preset_lines(const String &p_text, bool p_switches) {
+	Dictionary map;
+	for (const String &line : p_text.split("\n", false)) {
+		const int at = line.find("=");
+		if (at <= 0) {
+			continue;
+		}
+		const String id = line.substr(0, at).strip_edges();
+		const String value = line.substr(at + 1).strip_edges().to_lower();
+		if (!id.is_valid_ascii_identifier()) {
+			continue;
+		}
+		if (p_switches) {
+			map[id] = value == "on" || value == "true" || value == "1";
+		} else if (value.is_valid_int()) {
+			map[id] = value.to_int();
+		}
+	}
+	return map;
+}
+
+void StudioPlayPage::set_installment_id(const String &p_installment_id) {
+	installment_id = p_installment_id; // Save slots go under user://saves/<installment>.
+}
+
+void StudioPlayPage::set_dirty_callback(const Callable &p_callback) {
+	dirty_callback = p_callback;
+}
+
+bool StudioPlayPage::save_if_dirty(String &r_summary) {
+	if (!presets_dirty) {
+		return true;
+	}
+	if (!_save_presets()) {
+		return false;
+	}
+	r_summary = vformat(TTR("Saved %s."), TEST_PRESETS_PATH);
+	return true;
+}
+
+void StudioPlayPage::_set_presets_dirty(bool p_dirty) {
+	presets_dirty = p_dirty;
+	if (dirty_callback.is_valid()) {
+		dirty_callback.call();
+	}
+}
+
+void StudioPlayPage::_load_presets() {
+	presets_file = Dictionary();
+	_read_json_dict(TEST_PRESETS_PATH, presets_file);
+	test_presets = Array();
+	const Array rows = _get_array(presets_file, "presets");
+	for (int i = 0; i < rows.size(); i++) {
+		if (rows[i].get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		Dictionary preset = Dictionary(rows[i]).duplicate(true);
+		preset["name"] = _get_string(preset, "name");
+		preset["chapter"] = CLAMP(_get_int(preset, "chapter", 1), 1, 99);
+		preset["kind"] = _get_string(preset, "kind") == "map" ? "map" : "scene";
+		preset["area_id"] = _get_string(preset, "area_id");
+		preset["door"] = _get_string(preset, "door");
+		preset["switches"] = _get_dict(preset, "switches");
+		preset["variables"] = _get_dict(preset, "variables");
+		preset["items"] = _get_dict(preset, "items");
+		test_presets.push_back(preset);
+	}
+	_set_presets_dirty(false);
+	_rebuild_preset_list();
+	_select_preset(MIN(current_preset, test_presets.size() - 1));
+}
+
+bool StudioPlayPage::_save_presets() {
+	PackedStringArray problems;
+	for (int i = 0; i < test_presets.size(); i++) {
+		const Dictionary preset = test_presets[i];
+		if (_get_string(preset, "name").is_empty()) {
+			problems.push_back(vformat(TTR("Preset %d has no name."), i + 1));
+		}
+		if (_get_string(preset, "area_id").is_empty()) {
+			problems.push_back(vformat(TTR("Preset \"%s\" has no start area."), _get_string(preset, "name")));
+		}
+	}
+	if (!problems.is_empty()) {
+		EditorNode::get_singleton()->show_warning(String("\n").join(problems), TTR("Test Presets Not Saved"));
+		return false;
+	}
+	Dictionary data = presets_file.duplicate(true);
+	data["schema_version"] = int(data.get("schema_version", 1));
+	data["presets"] = test_presets.duplicate(true);
+	if (!DirAccess::dir_exists_absolute("res://data")) {
+		DirAccess::make_dir_recursive_absolute("res://data");
+	}
+	Error err = OK;
+	Ref<FileAccess> file = FileAccess::open(TEST_PRESETS_PATH, FileAccess::WRITE, &err);
+	if (file.is_null() || !file->store_string(JSON::stringify(data, "\t", false) + "\n")) {
+		EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't write %s (error %d)."), TEST_PRESETS_PATH, file.is_null() ? err : ERR_FILE_CANT_WRITE));
+		return false;
+	}
+	file->close();
+	if (EditorFileSystem::get_singleton()) {
+		EditorFileSystem::get_singleton()->update_file(TEST_PRESETS_PATH);
+	}
+	presets_file = data;
+	_set_presets_dirty(false);
+	return true;
+}
+
+Dictionary StudioPlayPage::_get_preset() const {
+	return (current_preset >= 0 && current_preset < test_presets.size()) ? Dictionary(test_presets[current_preset]) : Dictionary();
+}
+
+void StudioPlayPage::_rebuild_preset_list() {
+	preset_list->clear();
+	for (int i = 0; i < test_presets.size(); i++) {
+		const Dictionary preset = test_presets[i];
+		preset_list->add_item(vformat(TTR("Ch %d: %s"), int(preset["chapter"]), _get_string(preset, "name")));
+	}
+}
+
+void StudioPlayPage::_select_preset(int p_index) {
+	current_preset = (p_index >= 0 && p_index < test_presets.size()) ? p_index : -1;
+	if (current_preset >= 0) {
+		preset_list->select(current_preset);
+	} else {
+		preset_list->deselect_all();
+	}
+	preset_fields->set_visible(current_preset >= 0);
+	delete_preset_button->set_disabled(current_preset < 0);
+	launch_preset_button->set_disabled(current_preset < 0);
+	const Dictionary preset = _get_preset();
+	if (preset.is_empty()) {
+		return;
+	}
+	updating_preset = true;
+	preset_name_edit->set_text(preset["name"]);
+	preset_chapter_spin->set_value_no_signal(preset["chapter"]);
+	preset_door_edit->set_text(preset["door"]);
+	preset_switches_edit->set_text(_preset_lines(preset["switches"], true));
+	preset_variables_edit->set_text(_preset_lines(preset["variables"], false));
+	preset_items_edit->set_text(_preset_lines(preset["items"], false));
+	updating_preset = false;
+	_fill_preset_area_option(preset);
+}
+
+void StudioPlayPage::_preset_selected(int p_index) {
+	_select_preset(p_index);
+}
+
+// Every scene and map from the launch bar's Start Target list; a preset's area that's gone is kept.
+void StudioPlayPage::_fill_preset_area_option(const Dictionary &p_preset) {
+	preset_area_option->clear();
+	int selected = -1;
+	for (int i = 0; i < start_targets.size(); i++) {
+		const Dictionary target = start_targets[i];
+		preset_area_option->add_item(vformat(String(target["kind"]) == "map" ? TTR("Map: %s") : TTR("Scene: %s"), String(target["id"])));
+		preset_area_option->set_item_metadata(-1, target);
+		if (String(target["kind"]) == _get_string(p_preset, "kind") && String(target["id"]) == _get_string(p_preset, "area_id")) {
+			selected = preset_area_option->get_item_count() - 1;
+		}
+	}
+	if (selected < 0 && !_get_string(p_preset, "area_id").is_empty()) {
+		Dictionary missing;
+		missing["kind"] = p_preset["kind"];
+		missing["id"] = p_preset["area_id"];
+		preset_area_option->add_item(vformat(TTR("%s (missing)"), _get_string(p_preset, "area_id")));
+		preset_area_option->set_item_metadata(-1, missing);
+		selected = preset_area_option->get_item_count() - 1;
+	}
+	preset_area_option->select(MAX(selected, 0));
+}
+
+void StudioPlayPage::_new_preset() {
+	Dictionary preset;
+	preset["name"] = vformat(TTR("Preset %d"), test_presets.size() + 1);
+	preset["chapter"] = 1;
+	const int target = target_option->get_selected();
+	const Dictionary start = (target >= 0 && target < start_targets.size()) ? Dictionary(start_targets[target]) : Dictionary();
+	preset["kind"] = start.get("kind", "scene");
+	preset["area_id"] = start.get("id", String());
+	preset["door"] = "";
+	preset["switches"] = Dictionary();
+	preset["variables"] = Dictionary();
+	preset["items"] = Dictionary();
+	test_presets.push_back(preset);
+	_rebuild_preset_list();
+	_select_preset(test_presets.size() - 1);
+	_set_presets_dirty(true);
+	preset_name_edit->grab_focus();
+	preset_name_edit->select_all();
+}
+
+// A new preset from the launch bar: its Start Target, Begin At, and the switches ticked differently
+// from their defaults.
+void StudioPlayPage::_save_as_preset() {
+	_new_preset();
+	Dictionary preset = _get_preset();
+	preset["door"] = spawn_option->get_selected() >= 0 ? String(spawn_option->get_item_metadata(spawn_option->get_selected())) : String();
+	Dictionary switches;
+	const Array flags = flag_defaults.keys();
+	for (int i = 0; i < flags.size() && i < flag_checks.size(); i++) {
+		if (flag_checks[i]->is_pressed() != bool(flag_defaults[flags[i]])) {
+			switches[flags[i]] = flag_checks[i]->is_pressed();
+		}
+	}
+	preset["switches"] = switches;
+	_select_preset(current_preset);
+}
+
+void StudioPlayPage::_delete_preset_pressed() {
+	const Dictionary preset = _get_preset();
+	if (preset.is_empty()) {
+		return;
+	}
+	delete_preset_dialog->set_text(vformat(TTR("Delete the test preset \"%s\"?"), _get_string(preset, "name")));
+	delete_preset_dialog->popup_centered();
+}
+
+void StudioPlayPage::_delete_preset_confirmed() {
+	if (current_preset < 0 || current_preset >= test_presets.size()) {
+		return;
+	}
+	const int index = current_preset;
+	test_presets.remove_at(index);
+	_rebuild_preset_list();
+	_select_preset(MIN(index, test_presets.size() - 1));
+	_set_presets_dirty(true);
+}
+
+void StudioPlayPage::_launch_preset() {
+	const Dictionary preset = _get_preset();
+	if (preset.is_empty()) {
+		return;
+	}
+	const String player = player_option->get_selected() >= 0 ? String(player_option->get_item_metadata(player_option->get_selected())) : String();
+	_launch(preset["kind"], preset["area_id"], preset["door"], player, preset["switches"], preset["variables"], preset["items"], vformat(TTR("Test preset: %s (chapter %d)"), _get_string(preset, "name"), int(preset["chapter"])));
+}
+
+void StudioPlayPage::_preset_name_changed(const String &p_text) {
+	Dictionary preset = _get_preset();
+	if (updating_preset || preset.is_empty()) {
+		return;
+	}
+	preset["name"] = p_text.strip_edges();
+	preset_list->set_item_text(current_preset, vformat(TTR("Ch %d: %s"), int(preset["chapter"]), _get_string(preset, "name")));
+	_set_presets_dirty(true);
+}
+
+void StudioPlayPage::_preset_chapter_changed(double p_value) {
+	Dictionary preset = _get_preset();
+	if (updating_preset || preset.is_empty()) {
+		return;
+	}
+	preset["chapter"] = int(p_value);
+	preset_list->set_item_text(current_preset, vformat(TTR("Ch %d: %s"), int(preset["chapter"]), _get_string(preset, "name")));
+	_set_presets_dirty(true);
+}
+
+void StudioPlayPage::_preset_area_selected(int p_index) {
+	Dictionary preset = _get_preset();
+	if (updating_preset || preset.is_empty() || p_index < 0) {
+		return;
+	}
+	const Dictionary target = preset_area_option->get_item_metadata(p_index);
+	preset["kind"] = target.get("kind", "scene");
+	preset["area_id"] = target.get("id", String());
+	_set_presets_dirty(true);
+}
+
+void StudioPlayPage::_preset_door_changed(const String &p_text) {
+	Dictionary preset = _get_preset();
+	if (updating_preset || preset.is_empty()) {
+		return;
+	}
+	preset["door"] = p_text.strip_edges();
+	_set_presets_dirty(true);
+}
+
+void StudioPlayPage::_preset_lines_changed(TextEdit *p_edit, const String &p_key) {
+	Dictionary preset = _get_preset();
+	if (updating_preset || preset.is_empty()) {
+		return;
+	}
+	preset[p_key] = _parse_preset_lines(p_edit->get_text(), p_key == "switches");
+	_set_presets_dirty(true);
+}
+
+// ---------------------------------------------------------------------------
 
 void StudioPlayPage::_notification(int p_what) {
 	switch (p_what) {
@@ -2616,6 +3163,9 @@ void StudioPlayPage::_notification(int p_what) {
 			if (is_visible_in_tree()) {
 				if (!playing) {
 					_load_project_data(true); // Refresh the start targets, players and flags.
+					if (!presets_dirty) {
+						_load_presets(); // Unsaved preset edits are kept.
+					}
 				}
 			} else if (playing) {
 				_stop(); // Leaving the Play tab stops the playtest and its sound.
@@ -2637,10 +3187,13 @@ StudioPlayPage::StudioPlayPage() {
 	// Left column: launch and test bar. It scrolls, so its height can never exceed the page: an
 	// autowrapped label's minimum height grows with its text, and a taller left column used to stretch
 	// the whole page, which made the 16:9 game view grow (the camera seemed to zoom in line by line).
+	VSplitContainer *left_split = memnew(VSplitContainer); // Launch bar over the log; drag to resize.
+	left_split->set_custom_minimum_size(Size2(220, 0) * EDSCALE);
+	columns->add_child(left_split);
 	ScrollContainer *left_scroll = memnew(ScrollContainer);
 	left_scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
-	left_scroll->set_custom_minimum_size(Size2(220, 0) * EDSCALE);
-	columns->add_child(StudioUI::frame(left_scroll));
+	left_scroll->set_v_size_flags(SIZE_EXPAND_FILL);
+	left_split->add_child(StudioUI::frame(left_scroll));
 	VBoxContainer *left = memnew(VBoxContainer);
 	left->set_h_size_flags(SIZE_EXPAND_FILL);
 	left_scroll->add_child(left);
@@ -2688,12 +3241,12 @@ StudioPlayPage::StudioPlayPage() {
 	HBoxContainer *flags_header = memnew(HBoxContainer);
 	left->add_child(flags_header);
 	Label *flags_label = memnew(Label);
-	flags_label->set_text(TTRC("Flag Overrides"));
+	flags_label->set_text(TTRC("Switch Overrides"));
 	flags_label->set_h_size_flags(SIZE_EXPAND_FILL);
 	flags_header->add_child(flags_label);
 	Button *reset_flags = memnew(Button);
 	reset_flags->set_text(TTRC("Reset"));
-	reset_flags->set_tooltip_text(TTRC("Set every flag back to its flags.json default."));
+	reset_flags->set_tooltip_text(TTRC("Set every switch back to its Database default."));
 	reset_flags->connect(SceneStringName(pressed), callable_mp(this, &StudioPlayPage::_reset_flags));
 	flags_header->add_child(reset_flags);
 	ScrollContainer *flag_scroll = memnew(ScrollContainer);
@@ -2704,20 +3257,102 @@ StudioPlayPage::StudioPlayPage() {
 	flag_box->set_h_size_flags(SIZE_EXPAND_FILL);
 	flag_scroll->add_child(flag_box);
 
+	Button *save_load_button = memnew(Button);
+	save_load_button->set_text(TTRC("Save / Load..."));
+	save_load_button->set_tooltip_text(TTRC("Six testing save slots (user://saves). Loading starts a playtest at the saved spot."));
+	save_load_button->connect(SceneStringName(pressed), callable_mp(this, &StudioPlayPage::_open_save_dialog).bind(false));
+	left->add_child(save_load_button);
+
+	// Test presets: chapter jumps with a start area, switches, variables and items.
+	VBoxContainer *presets_box = memnew(VBoxContainer);
+	left->add_child(StudioUI::frame(presets_box));
+	Label *presets_heading = memnew(Label);
+	presets_heading->set_text(TTRC("Test Presets"));
+	presets_box->add_child(presets_heading);
+	preset_list = memnew(ItemList);
+	preset_list->set_custom_minimum_size(Size2(0, 90) * EDSCALE);
+	preset_list->connect(SceneStringName(item_selected), callable_mp(this, &StudioPlayPage::_preset_selected));
+	preset_list->connect("item_activated", callable_mp(this, &StudioPlayPage::_launch_preset).unbind(1));
+	presets_box->add_child(preset_list);
+	HBoxContainer *preset_buttons = memnew(HBoxContainer);
+	presets_box->add_child(preset_buttons);
+	Button *new_preset = memnew(Button);
+	new_preset->set_text(TTRC("New"));
+	new_preset->connect(SceneStringName(pressed), callable_mp(this, &StudioPlayPage::_new_preset));
+	preset_buttons->add_child(new_preset);
+	Button *save_as_preset = memnew(Button);
+	save_as_preset->set_text(TTRC("Save as Preset"));
+	save_as_preset->set_tooltip_text(TTRC("A new preset from the Start Target, Begin At and switch overrides above."));
+	save_as_preset->connect(SceneStringName(pressed), callable_mp(this, &StudioPlayPage::_save_as_preset));
+	preset_buttons->add_child(save_as_preset);
+	delete_preset_button = memnew(Button);
+	delete_preset_button->set_text(TTRC("Delete"));
+	StudioUI::style_delete_button(delete_preset_button);
+	delete_preset_button->connect(SceneStringName(pressed), callable_mp(this, &StudioPlayPage::_delete_preset_pressed));
+	preset_buttons->add_child(delete_preset_button);
+	launch_preset_button = memnew(Button);
+	launch_preset_button->set_text(TTRC("Launch"));
+	launch_preset_button->connect(SceneStringName(pressed), callable_mp(this, &StudioPlayPage::_launch_preset));
+	presets_box->add_child(launch_preset_button);
+
+	GridContainer *preset_grid = memnew(GridContainer);
+	preset_grid->set_columns(2);
+	presets_box->add_child(preset_grid);
+	preset_fields = preset_grid;
+	const auto add_preset_row = [&](const String &p_label, Control *p_field) {
+		Label *label = memnew(Label);
+		label->set_text(p_label);
+		preset_grid->add_child(label);
+		p_field->set_h_size_flags(SIZE_EXPAND_FILL);
+		preset_grid->add_child(p_field);
+	};
+	preset_name_edit = memnew(LineEdit);
+	preset_name_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioPlayPage::_preset_name_changed));
+	add_preset_row(TTRC("Name"), preset_name_edit);
+	preset_chapter_spin = memnew(SpinBox);
+	preset_chapter_spin->set_min(1);
+	preset_chapter_spin->set_max(99);
+	preset_chapter_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioPlayPage::_preset_chapter_changed));
+	add_preset_row(TTRC("Chapter"), preset_chapter_spin);
+	preset_area_option = memnew(OptionButton);
+	preset_area_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioPlayPage::_preset_area_selected));
+	add_preset_row(TTRC("Start Area"), preset_area_option);
+	preset_door_edit = memnew(LineEdit);
+	preset_door_edit->set_placeholder(TTRC("(Player start)"));
+	preset_door_edit->set_tooltip_text(TTRC("A Door ID in the start area to arrive at, or empty for its Player start."));
+	preset_door_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioPlayPage::_preset_door_changed));
+	add_preset_row(TTRC("Door"), preset_door_edit);
+	const auto make_lines = [&](const String &p_placeholder, const String &p_key) {
+		TextEdit *edit = memnew(TextEdit);
+		edit->set_custom_minimum_size(Size2(0, 60) * EDSCALE);
+		edit->set_placeholder(p_placeholder);
+		edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioPlayPage::_preset_lines_changed).bind(edit, p_key));
+		return edit;
+	};
+	preset_switches_edit = make_lines(TTR("rm_ch01_met_nova = ON\n(one switch per line)"), "switches");
+	add_preset_row(TTRC("Switches"), preset_switches_edit);
+	preset_variables_edit = make_lines(TTR("rm_ch01_trust = 3"), "variables");
+	add_preset_row(TTRC("Variables"), preset_variables_edit);
+	preset_items_edit = make_lines(TTR("rm_item_dorm_key = 1"), "items");
+	add_preset_row(TTRC("Items"), preset_items_edit);
+
 	left->add_child(memnew(HSeparator));
 	status_label = memnew(Label);
 	status_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	left->add_child(status_label);
-	add_label(TTRC("Playtest Log"));
-	log_scroll = memnew(ScrollContainer);
-	log_scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
-	log_scroll->set_custom_minimum_size(Size2(0, 180) * EDSCALE);
-	left->add_child(StudioUI::frame(log_scroll));
-	log_label = memnew(Label);
-	log_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-	log_label->set_h_size_flags(SIZE_EXPAND_FILL);
-	log_label->set_vertical_alignment(VERTICAL_ALIGNMENT_TOP);
-	log_scroll->add_child(log_label);
+	VBoxContainer *log_box = memnew(VBoxContainer);
+	log_box->set_v_size_flags(SIZE_EXPAND_FILL);
+	left_split->add_child(StudioUI::frame(log_box));
+	Label *log_heading = memnew(Label);
+	log_heading->set_text(TTRC("Playtest Log"));
+	log_box->add_child(log_heading);
+	log_label = memnew(RichTextLabel);
+	log_label->set_use_bbcode(true);
+	log_label->set_scroll_follow(true);
+	log_label->set_selection_enabled(true);
+	log_label->set_v_size_flags(SIZE_EXPAND_FILL);
+	log_label->set_custom_minimum_size(Size2(0, 120) * EDSCALE);
+	log_box->add_child(log_label);
 
 	// Main runtime viewport: 16:9, with the dialogue box over its lower part.
 	AspectRatioContainer *frame = memnew(AspectRatioContainer);
@@ -2801,6 +3436,48 @@ StudioPlayPage::StudioPlayPage() {
 	voice_player = memnew(AudioStreamPlayer);
 	add_child(voice_player);
 
+	// Save / Load popup: one row per slot.
+	save_dialog = memnew(AcceptDialog);
+	save_dialog->set_title(TTRC("Save / Load"));
+	save_dialog->set_ok_button_text(TTRC("Close"));
+	save_dialog->set_exclusive(false);
+	add_child(save_dialog);
+	VBoxContainer *save_body = memnew(VBoxContainer);
+	save_dialog->add_child(save_body);
+	save_reason_label = memnew(Label);
+	save_reason_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	save_reason_label->set_custom_minimum_size(Size2(420, 0) * EDSCALE);
+	save_body->add_child(save_reason_label);
+	GridContainer *slot_grid = memnew(GridContainer);
+	slot_grid->set_columns(3);
+	save_body->add_child(StudioUI::frame(slot_grid));
+	for (int i = 0; i < SAVE_SLOTS; i++) {
+		slot_labels[i] = memnew(Label);
+		slot_labels[i]->set_h_size_flags(SIZE_EXPAND_FILL);
+		slot_grid->add_child(slot_labels[i]);
+		slot_save_buttons[i] = memnew(Button);
+		slot_save_buttons[i]->set_text(TTRC("Save"));
+		slot_save_buttons[i]->connect(SceneStringName(pressed), callable_mp(this, &StudioPlayPage::_save_slot_pressed).bind(i));
+		slot_grid->add_child(slot_save_buttons[i]);
+		slot_load_buttons[i] = memnew(Button);
+		slot_load_buttons[i]->set_text(TTRC("Load"));
+		slot_load_buttons[i]->connect(SceneStringName(pressed), callable_mp(this, &StudioPlayPage::_load_slot_pressed).bind(i));
+		slot_grid->add_child(slot_load_buttons[i]);
+	}
+	overwrite_dialog = memnew(ConfirmationDialog);
+	overwrite_dialog->set_title(TTRC("Overwrite Save"));
+	overwrite_dialog->set_ok_button_text(TTRC("Overwrite"));
+	overwrite_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioPlayPage::_overwrite_confirmed));
+	save_dialog->add_child(overwrite_dialog); // A child of the popup, so it opens over it.
+
+	delete_preset_dialog = memnew(ConfirmationDialog);
+	delete_preset_dialog->set_title(TTRC("Delete Preset"));
+	delete_preset_dialog->set_ok_button_text(TTRC("Delete"));
+	StudioUI::style_delete_button(delete_preset_dialog->get_ok_button());
+	delete_preset_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioPlayPage::_delete_preset_confirmed));
+	add_child(delete_preset_dialog);
+
 	set_process(false);
 	_stop();
+	_select_preset(-1);
 }

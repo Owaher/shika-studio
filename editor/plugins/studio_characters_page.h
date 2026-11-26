@@ -36,32 +36,75 @@
 class AudioStreamPlayer;
 class Button;
 class CheckBox;
+class ConfirmationDialog;
 class EditorFileDialog;
+class GridContainer;
 class ItemList;
 class Label;
 class LineEdit;
 class OptionButton;
 class SpinBox;
+class TabContainer;
 class TextureRect;
 class Timer;
 
-// Studio > Characters: edits res://data/characters.json (character list, sprite sheet grid,
-// animations, left-facing mode, portrait sheet and expression slots) with a live preview.
+// Studio > Characters: edits res://data/characters.json (see STUDIO_SPEC.md, "Character data
+// decisions"). A roster on the left; Character ID and Display Name over three tabs (Story Sprite,
+// RPG Sprite, Portraits & Voices) in the center; the live preview over the clickable sheet on the
+// right, following whichever sprite tab is open.
 class StudioCharactersPage : public HBoxContainer {
 	GDCLASS(StudioCharactersPage, HBoxContainer);
 
-	enum BrowseTarget {
-		BROWSE_SPRITE_SHEET,
-		BROWSE_PORTRAIT_SHEET,
-		BROWSE_VOICE_FILE,
-		BROWSE_RPG_SHEET,
+	// The two sprite sheets share one editor; each has its own keys in the character record.
+	enum Sheet {
+		SHEET_STORY,
+		SHEET_RPG,
+		SHEET_MAX,
 	};
 
-	static constexpr int RPG_DIRECTIONS = 4; // MZ order: down, left, right, up.
+	enum CenterTab {
+		TAB_STORY,
+		TAB_RPG,
+		TAB_PORTRAITS,
+	};
 
-	static constexpr int PORTRAIT_COLUMNS = 4;
-	static constexpr int PORTRAIT_ROWS = 2;
-	static constexpr int PORTRAIT_SLOTS = PORTRAIT_COLUMNS * PORTRAIT_ROWS;
+	enum BrowseTarget {
+		BROWSE_STORY_SHEET,
+		BROWSE_RPG_SHEET,
+		BROWSE_PORTRAIT_SHEET,
+		BROWSE_VOICE_FILE,
+	};
+
+	enum DeleteTarget {
+		DELETE_CHARACTER,
+		DELETE_ANIMATION,
+		DELETE_VOICE,
+	};
+
+	static constexpr int MAX_PORTRAIT_CELLS = 64;
+
+	// One sprite tab's widgets and state.
+	struct SheetEditor {
+		LineEdit *sheet_edit = nullptr;
+		SpinBox *rows_spin = nullptr;
+		SpinBox *columns_spin = nullptr;
+		SpinBox *fps_spin = nullptr;
+		Label *frame_size_label = nullptr;
+		ItemList *animation_list = nullptr;
+		Button *remove_animation_button = nullptr;
+		Control *animation_fields = nullptr;
+		LineEdit *anim_name_edit = nullptr;
+		SpinBox *anim_fps_spin = nullptr;
+		CheckBox *anim_loop_check = nullptr;
+		SpinBox *anim_row_spin = nullptr;
+		SpinBox *anim_start_spin = nullptr;
+		SpinBox *anim_count_spin = nullptr;
+		CheckBox *manual_pick_check = nullptr;
+		Button *clear_frames_button = nullptr;
+		Label *frames_label = nullptr;
+		Ref<Texture2D> texture;
+		int current_animation = -1;
+	};
 
 	// Data. file_data is the whole characters.json, so schema_version, _comment, _example and
 	// unknown keys survive a save. Arrays and Dictionaries are shared, so editing an entry of
@@ -70,143 +113,148 @@ class StudioCharactersPage : public HBoxContainer {
 	Array characters;
 	String installment_id;
 	int current_character = -1;
-	int current_animation = -1;
 	bool data_loaded = false;
 	bool dirty = false;
 	Callable dirty_callback; // Tells the Studio plugin to refresh this tab's " *" marker.
 	bool updating_fields = false; // Set while filling widgets from data, so change signals don't write back.
+	int active_sheet = SHEET_STORY; // The sheet the right column shows (the last sprite tab opened).
+	int preview_frame = 0;
+	bool preview_playing = true;
+	int preview_zoom = 2;
+	int current_portrait_cell = -1;
+	int current_voice = -1;
+	DeleteTarget delete_target = DELETE_CHARACTER;
+	int delete_sheet = SHEET_STORY; // The sheet of the animation the delete confirmation removes.
+	BrowseTarget browse_target = BROWSE_STORY_SHEET;
 
 	// Left column.
 	ItemList *character_list = nullptr;
 	Button *new_character_button = nullptr;
+	Button *delete_character_button = nullptr;
 	Label *status_label = nullptr;
 
-	// Middle and right columns; hidden until a character is selected.
-	HBoxContainer *details = nullptr;
-
-	// Middle column.
+	// Center column; hidden until a character is selected.
+	Control *center = nullptr;
 	LineEdit *id_edit = nullptr;
 	LineEdit *name_edit = nullptr;
-	LineEdit *sprite_sheet_edit = nullptr;
-	SpinBox *columns_spin = nullptr;
-	SpinBox *rows_spin = nullptr;
-	SpinBox *fps_spin = nullptr;
-	OptionButton *left_facing_option = nullptr;
-	Label *frame_size_label = nullptr;
-	// RPG chibi sprite sheet (top-down, 4 directions).
-	LineEdit *rpg_sheet_edit = nullptr;
-	SpinBox *rpg_columns_spin = nullptr;
-	SpinBox *rpg_rows_spin = nullptr;
-	Label *rpg_info_label = nullptr;
-	Ref<Texture2D> rpg_texture;
-	TextureRect *rpg_preview_rects[RPG_DIRECTIONS] = {};
-	Ref<AtlasTexture> rpg_preview_atlases[RPG_DIRECTIONS];
-	ItemList *animation_list = nullptr;
-	Button *remove_animation_button = nullptr;
-	VBoxContainer *animation_fields = nullptr;
-	LineEdit *anim_name_edit = nullptr;
-	SpinBox *anim_row_spin = nullptr;
-	SpinBox *anim_start_spin = nullptr;
-	SpinBox *anim_count_spin = nullptr;
-	SpinBox *anim_fps_spin = nullptr;
+	TabContainer *tabs = nullptr;
+	SheetEditor sheets[SHEET_MAX];
+	Label *rpg_hint_label = nullptr;
 
-	// Right column.
-	TextureRect *preview_rect = nullptr;
-	Ref<AtlasTexture> preview_atlas;
-	Ref<Texture2D> sprite_texture;
-	Timer *preview_timer = nullptr;
-	CheckBox *preview_left_check = nullptr;
-	Label *preview_label = nullptr;
-	int preview_frame = 0;
-	TextureRect *sheet_rect = nullptr; // Full sprite sheet.
-	Control *sheet_overlay = nullptr; // Grid, highlights and frame picking, drawn over sheet_rect.
-	CheckBox *manual_pick_check = nullptr;
-	Button *clear_frames_button = nullptr;
-	Label *frames_label = nullptr;
+	// Portraits & Voices tab.
 	LineEdit *portrait_sheet_edit = nullptr;
+	SpinBox *portrait_rows_spin = nullptr;
+	SpinBox *portrait_columns_spin = nullptr;
 	Label *portrait_info_label = nullptr;
+	GridContainer *portrait_grid = nullptr; // One thumbnail button per cell.
+	Label *portrait_cell_label = nullptr;
+	LineEdit *expression_edit = nullptr;
 	Ref<Texture2D> portrait_texture;
-	LineEdit *expression_edits[PORTRAIT_SLOTS] = {};
-	TextureRect *portrait_rects[PORTRAIT_SLOTS] = {};
-	Ref<AtlasTexture> portrait_atlases[PORTRAIT_SLOTS];
-
-	// Voice snippets: the character's "voices" map (tag -> audio path).
 	ItemList *voice_list = nullptr;
 	Button *remove_voice_button = nullptr;
 	Button *play_voice_button = nullptr;
-	VBoxContainer *voice_fields = nullptr;
+	Control *voice_fields = nullptr;
 	LineEdit *voice_tag_edit = nullptr;
 	LineEdit *voice_file_edit = nullptr;
 	AudioStreamPlayer *voice_preview_player = nullptr;
-	int current_voice = -1;
+
+	// Right column: preview over the sheet.
+	Control *right = nullptr;
+	Label *preview_heading = nullptr;
+	TextureRect *preview_rect = nullptr;
+	Ref<AtlasTexture> preview_atlas;
+	Button *play_pause_button = nullptr;
+	OptionButton *zoom_option = nullptr;
+	Label *preview_label = nullptr;
+	Timer *preview_timer = nullptr;
+	TextureRect *sheet_rect = nullptr; // The whole sheet.
+	Control *sheet_overlay = nullptr; // Grid, highlights and frame picking, drawn over sheet_rect.
 
 	EditorFileDialog *file_dialog = nullptr;
-	BrowseTarget browse_target = BROWSE_SPRITE_SHEET;
+	ConfirmationDialog *delete_dialog = nullptr;
 
+	// Helpers.
+	static const char *_sheet_key(int p_sheet, const char *p_field);
 	Dictionary _get_current_character() const;
-	Dictionary _get_current_animation() const;
+	Array _get_animations(int p_sheet) const;
+	Dictionary _get_animation(int p_sheet) const;
+	int _get_grid(int p_sheet, bool p_columns) const;
 	void _set_dirty(bool p_dirty);
 	void _set_status(const String &p_text);
 
+	// Roster.
 	void _load_from_disk();
 	void _rebuild_character_list();
-	void _rebuild_animation_list();
 	void _select_character(int p_index);
-	void _select_animation(int p_index);
-	void _fill_character_fields();
-	void _fill_animation_fields();
-	void _update_frame_size_label();
-	void _update_rpg_preview();
-
 	void _character_selected(int p_index);
 	void _new_character();
+	void _delete_character_pressed();
 	bool _save_characters(); // False when saving was refused; the reason is already shown.
 	void _id_changed(const String &p_text);
 	void _name_changed(const String &p_text);
-	void _sprite_sheet_changed(const String &p_text);
-	void _grid_value_changed(double p_value);
-	void _left_facing_selected(int p_index);
-	void _animation_selected(int p_index);
-	void _add_animation();
-	void _remove_animation();
-	void _anim_name_changed(const String &p_text);
-	void _anim_value_changed(double p_value);
+	void _tab_changed(int p_tab);
+
+	// Sprite tabs (p_sheet is SHEET_STORY or SHEET_RPG).
+	void _fill_sheet(int p_sheet);
+	void _update_frame_size_label(int p_sheet);
+	void _sheet_path_changed(const String &p_text, int p_sheet);
+	void _grid_changed(double p_value, int p_sheet);
+	void _rebuild_animation_list(int p_sheet);
+	void _select_animation(int p_sheet, int p_index);
+	void _animation_selected(int p_index, int p_sheet);
+	void _add_animation(int p_sheet);
+	void _remove_animation_pressed(int p_sheet);
+	void _anim_name_changed(const String &p_text, int p_sheet);
+	void _anim_value_changed(double p_value, int p_sheet);
+	void _anim_loop_toggled(bool p_pressed, int p_sheet);
+	void _manual_pick_toggled(bool p_pressed, int p_sheet);
+	void _clear_frames(int p_sheet);
+	void _frames_changed(int p_sheet);
+	void _update_frame_mode_ui(int p_sheet);
+	void _auto_fill_walk();
+
+	// Portraits & Voices.
+	void _fill_portraits();
 	void _portrait_sheet_changed(const String &p_text);
-	void _rpg_sheet_changed(const String &p_text);
-	void _rpg_grid_changed(double p_value);
-	void _expression_changed(const String &p_text, int p_slot);
-	void _browse(int p_target);
-	void _file_selected(const String &p_path);
-
-	void _restart_preview();
-	void _preview_tick();
-	void _show_preview_frame();
-	void _update_portrait_previews();
-	void _update_preview_timer();
-
+	void _portrait_grid_changed(double p_value);
+	void _rebuild_portrait_grid();
+	void _portrait_cell_pressed(int p_cell);
+	void _expression_changed(const String &p_text);
 	Dictionary _get_voices() const;
 	void _rebuild_voice_list();
 	void _select_voice(int p_index);
 	void _voice_selected(int p_index);
 	void _add_voice();
-	void _remove_voice();
+	void _remove_voice_pressed();
 	void _voice_tag_changed(const String &p_text);
 	void _voice_file_changed(const String &p_text);
 	void _play_voice();
 
+	// Files and deleting.
+	void _browse(int p_target);
+	void _file_selected(const String &p_path);
+	void _delete_confirmed();
+
+	// Preview and sheet.
+	void _show_active_sheet();
+	void _restart_preview();
+	void _update_preview_timer();
+	void _preview_tick();
+	void _show_preview_frame();
+	void _play_pause_pressed();
+	void _step_pressed();
+	void _zoom_selected(int p_index);
 	bool _get_sheet_layout(Rect2 &r_cell_area, Size2 &r_cell_size, int &r_columns, int &r_rows) const;
 	void _sheet_overlay_draw();
 	void _sheet_overlay_gui_input(const Ref<InputEvent> &p_event);
-	void _manual_pick_toggled(bool p_pressed);
-	void _clear_frames();
-	void _frames_changed();
-	void _update_frame_mode_ui();
 
 protected:
 	void _notification(int p_what);
 
 public:
 	void set_installment_id(const String &p_installment_id);
+	// Problem Checker: selects the character with ID p_character_id.
+	void reveal(const String &p_character_id);
 
 	// Studio > Save All (Ctrl+S): saves this tab's open file(s) if they have unsaved edits. Returns false
 	// when saving was refused (the reason is already shown); r_summary gets the status line of what was saved.

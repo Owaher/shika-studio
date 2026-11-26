@@ -54,6 +54,7 @@
 #include "scene/gui/label.h"
 #include "scene/gui/line_edit.h"
 #include "scene/gui/option_button.h"
+#include "scene/gui/popup_menu.h"
 #include "scene/gui/panel_container.h"
 #include "scene/gui/scroll_container.h"
 #include "scene/gui/separator.h"
@@ -1923,6 +1924,11 @@ void StudioStoryPage::_canvas_gui_input(const Ref<InputEvent> &p_event) {
 	readout_label->set_text(vformat(TTR("Cursor: (%d, %d)"), scene_point.x, scene_point.y));
 
 	const Ref<InputEventMouseButton> mb = p_event;
+	if (mb.is_valid() && mb->is_pressed() && mb->get_button_index() == MouseButton::RIGHT) {
+		canvas->accept_event();
+		_open_canvas_menu(mb->get_position(), canvas->get_screen_position() + mb->get_position());
+		return;
+	}
 	if (mb.is_null() || !mb->is_pressed() || mb->get_button_index() != MouseButton::LEFT) {
 		return;
 	}
@@ -1976,6 +1982,142 @@ void StudioStoryPage::_click_target_selected(int p_index) {
 	click_target = p_index == CLICK_LAYER ? CLICK_LAYER : CLICK_ENTITY;
 }
 
+// The placed item under a canvas point, front-most first: in-front props, cast, triggers, doors,
+// then props behind the player. The Player isn't included (it can't be copied or deleted).
+bool StudioStoryPage::_hit_test(const Vector2 &p_canvas_point, int &r_kind, int &r_index) const {
+	const real_t scale = canvas->get_size().x / VIEW_WIDTH;
+	if (scale <= 0) {
+		return false;
+	}
+	const auto box = [&](const Dictionary &p_entity, real_t p_width, real_t p_height) {
+		const Vector2 bottom_center = (Vector2(_get_int(p_entity, "x", 0), _get_int(p_entity, "y", 0)) - Vector2(camera_x, 0)) * scale;
+		return Rect2(bottom_center - Vector2(p_width * 0.5, p_height) * scale, Vector2(p_width, p_height) * scale);
+	};
+	const Array props = _get_entities(KIND_PROP);
+	const auto prop_hit = [&](bool p_in_front) {
+		for (int i = props.size() - 1; i >= 0; i--) {
+			if (_get_bool(props[i], "in_front", false) != p_in_front) {
+				continue;
+			}
+			const Rect2 rect = _get_prop_rect(i);
+			if (Rect2(rect.position * scale, rect.size * scale).has_point(p_canvas_point)) {
+				r_kind = KIND_PROP;
+				r_index = i;
+				return true;
+			}
+		}
+		return false;
+	};
+	if (prop_hit(true)) {
+		return true;
+	}
+	const Array cast = _get_entities(KIND_CHARACTER);
+	for (int i = cast.size() - 1; i >= 0; i--) {
+		const real_t member_scale = _get_float(cast[i], "scale", 1.0);
+		if (box(cast[i], CAST_BOX_WIDTH * member_scale, CAST_BOX_HEIGHT * member_scale).has_point(p_canvas_point)) {
+			r_kind = KIND_CHARACTER;
+			r_index = i;
+			return true;
+		}
+	}
+	for (int kind = KIND_TRIGGER; kind >= KIND_EXIT; kind--) {
+		const Array zones = _get_entities(kind);
+		for (int i = zones.size() - 1; i >= 0; i--) {
+			if (box(zones[i], _get_int(zones[i], "width", 120), _get_int(zones[i], "height", 240)).has_point(p_canvas_point)) {
+				r_kind = kind;
+				r_index = i;
+				return true;
+			}
+		}
+	}
+	return prop_hit(false);
+}
+
+void StudioStoryPage::_open_canvas_menu(const Vector2 &p_canvas_point, const Vector2 &p_screen_point) {
+	const Vector2 point = _canvas_to_scene(p_canvas_point);
+	menu_point = Vector2i(CLAMP(int(Math::round(point.x)), 0, _get_width()), CLAMP(int(Math::round(point.y)), 0, VIEW_HEIGHT));
+	menu_kind = -1;
+	menu_index = -1;
+	if (_hit_test(p_canvas_point, menu_kind, menu_index)) {
+		entity_tabs->set_current_tab(menu_kind); // Show and select what was right-clicked.
+		_select_entity(menu_kind, menu_index);
+	}
+	const bool hit = menu_kind >= 0;
+	canvas_menu->clear();
+	canvas_menu->add_icon_item(get_editor_theme_icon(SNAME("ActionCopy")), hit ? vformat(TTR("Copy %s"), entity_lists[menu_kind]->get_item_text(menu_index)) : TTR("Copy"), CANVAS_COPY);
+	canvas_menu->set_item_disabled(-1, !hit);
+	canvas_menu->add_icon_item(get_editor_theme_icon(SNAME("ActionPaste")), TTR("Paste Here"), CANVAS_PASTE);
+	canvas_menu->set_item_disabled(-1, clipboard_kind < 0);
+	canvas_menu->add_separator();
+	canvas_menu->add_icon_item(get_editor_theme_icon(SNAME("Remove")), TTR("Delete..."), CANVAS_DELETE);
+	canvas_menu->set_item_icon_modulate(-1, Color(1.0, 0.42, 0.42)); // Red, like every Studio Delete.
+	canvas_menu->set_item_disabled(-1, !hit);
+	canvas_menu->set_position(p_screen_point);
+	canvas_menu->reset_size();
+	canvas_menu->popup();
+}
+
+// A pasted door, trigger or prop gets <base>_copy (or _copy_2, ...); doors stay unique across every area.
+String StudioStoryPage::_unique_paste_id(int p_kind, const String &p_base) const {
+	const Array entities = _get_entities(p_kind);
+	const Array areas = p_kind == KIND_EXIT ? StudioDoors::list_areas(loaded_path, "scene", scene) : Array();
+	for (int n = 1;; n++) {
+		const String id = n == 1 ? p_base + "_copy" : vformat("%s_copy_%d", p_base, n);
+		bool used = p_kind == KIND_EXIT && StudioDoors::find_area_of_door(areas, id) >= 0;
+		for (int i = 0; i < entities.size() && !used; i++) {
+			used = _get_string(entities[i], "id") == id;
+		}
+		if (!used) {
+			return id;
+		}
+	}
+}
+
+void StudioStoryPage::_canvas_menu_id_pressed(int p_id) {
+	if (!scene_open) {
+		return;
+	}
+	switch (p_id) {
+		case CANVAS_COPY: {
+			const Dictionary entity = _get_entity(menu_kind, menu_index);
+			if (!entity.is_empty()) {
+				canvas_clipboard = entity.duplicate(true);
+				clipboard_kind = menu_kind;
+				_set_status(vformat(TTR("Copied %s. Right-click the preview and choose Paste Here."), entity_lists[menu_kind]->get_item_text(menu_index)));
+			}
+		} break;
+		case CANVAS_PASTE: {
+			if (clipboard_kind < 0 || clipboard_kind == KIND_SPAWN) {
+				return;
+			}
+			Dictionary entity = canvas_clipboard.duplicate(true);
+			entity["x"] = menu_point.x;
+			entity["y"] = menu_point.y;
+			if (clipboard_kind != KIND_CHARACTER) {
+				entity["id"] = _unique_paste_id(clipboard_kind, _get_string(entity, "id"));
+			}
+			if (clipboard_kind == KIND_EXIT) {
+				entity["target_door"] = ""; // A copied door would otherwise share its partner; link it anew.
+			}
+			Array entities = _get_entities(clipboard_kind);
+			entities.push_back(entity);
+			if (clipboard_kind == KIND_PROP) {
+				prop_textures.push_back(_load_texture(_get_string(entity, "texture")));
+			}
+			_rebuild_entity_list(clipboard_kind);
+			entity_tabs->set_current_tab(clipboard_kind);
+			_select_entity(clipboard_kind, entities.size() - 1);
+			canvas->queue_redraw();
+			_scene_changed(); // One undo step.
+		} break;
+		case CANVAS_DELETE: {
+			if (menu_kind >= 0) {
+				_request_remove_entity(menu_kind); // Asks first; the removal is one undo step.
+			}
+		} break;
+	}
+}
+
 // ---------------------------------------------------------------------------
 
 void StudioStoryPage::_notification(int p_what) {
@@ -2014,6 +2156,31 @@ void StudioStoryPage::shortcut_input(const Ref<InputEvent> &p_event) {
 	} else if (key->get_keycode() == Key::Y || (key->get_keycode() == Key::Z && key->is_shift_pressed())) {
 		_redo();
 		get_viewport()->set_input_as_handled();
+	}
+}
+
+// Problem Checker: show a file and, when given, select one of its entities.
+void StudioStoryPage::reveal(const String &p_path, const String &p_kind_key, const String &p_entity_id) {
+	if (!(scene_open && loaded_path == p_path)) {
+		if (dirty) {
+			_set_status(vformat(TTR("Save or discard this tab's unsaved edits, then show %s again."), p_path.get_file()));
+			return;
+		}
+		_open_scene_file(p_path);
+	}
+	for (int kind = 0; kind < KIND_MAX && !p_kind_key.is_empty(); kind++) {
+		if (p_kind_key != KIND_KEYS[kind]) {
+			continue;
+		}
+		const Array entities = _get_entities(kind);
+		for (int i = 0; i < entities.size(); i++) {
+			if (_get_string(entities[i], "id") == p_entity_id) {
+				entity_tabs->set_current_tab(kind);
+				_select_entity(kind, i);
+				_entity_activated(i, kind); // Open its popup, where the problem can be fixed.
+				return;
+			}
+		}
 	}
 }
 
@@ -2097,7 +2264,13 @@ StudioStoryPage::StudioStoryPage() {
 	viewport_frame->set_ratio(16.0 / 9.0);
 	viewport_frame->set_stretch_mode(AspectRatioContainer::STRETCH_FIT);
 	viewport_frame->set_v_size_flags(SIZE_EXPAND_FILL);
-	center->add_child(StudioUI::frame(viewport_frame)); // Canvas frame.
+	// The preview over the camera slider, readout and hint, with a draggable split.
+	VSplitContainer *center_split = memnew(VSplitContainer);
+	center_split->set_v_size_flags(SIZE_EXPAND_FILL);
+	center->add_child(center_split);
+	center_split->add_child(StudioUI::frame(viewport_frame)); // Canvas frame.
+	VBoxContainer *below_canvas = memnew(VBoxContainer);
+	center_split->add_child(below_canvas);
 
 	canvas = memnew(Control);
 	canvas->set_custom_minimum_size(Size2(480, 270) * EDSCALE);
@@ -2110,22 +2283,22 @@ StudioStoryPage::StudioStoryPage() {
 	viewport_frame->add_child(canvas);
 
 	camera_label = memnew(Label);
-	center->add_child(camera_label);
+	below_canvas->add_child(camera_label);
 
 	camera_slider = memnew(HSlider);
 	camera_slider->set_min(0);
 	camera_slider->set_step(1);
 	camera_slider->connect(SceneStringName(value_changed), callable_mp(this, &StudioStoryPage::_camera_changed));
-	center->add_child(camera_slider);
+	below_canvas->add_child(camera_slider);
 
 	readout_label = memnew(Label);
 	readout_label->set_text(TTRC("Cursor: outside the preview"));
-	center->add_child(readout_label);
+	below_canvas->add_child(readout_label);
 
 	Label *click_hint = memnew(Label);
 	click_hint->set_text(TTRC("Left-click the preview to place the selected item (or the selected layer). Positions are the bottom-center point. Full-screen backgrounds at (0, 0) only move with their X and Y fields."));
 	click_hint->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-	center->add_child(click_hint);
+	below_canvas->add_child(click_hint);
 
 	// Right column: scrollable scene inspector, one framed section per group.
 	ScrollContainer *right_scroll = memnew(ScrollContainer);
@@ -2481,6 +2654,10 @@ StudioStoryPage::StudioStoryPage() {
 		StudioUI::style_delete_button(dialog->get_ok_button());
 		dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioStoryPage::_delete_confirmed));
 	}
+
+	canvas_menu = memnew(PopupMenu);
+	canvas_menu->connect(SceneStringName(id_pressed), callable_mp(this, &StudioStoryPage::_canvas_menu_id_pressed));
+	add_child(canvas_menu);
 
 	set_process_shortcut_input(true);
 	_set_dirty(false);

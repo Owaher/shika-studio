@@ -63,8 +63,9 @@ static constexpr const char *DB_LIST_KEYS[] = { "", "items", "quests", "presets"
 static constexpr int DB_SCHEMA_VERSION = 1;
 static constexpr int COUNTER_LIMIT = 999999;
 
-static constexpr const char *REGISTRY_TITLES[] = { TTRC("Flags"), TTRC("Counters"), TTRC("Items"), TTRC("Quests"), TTRC("Mood Presets") };
-static constexpr const char *REGISTRY_ID_KINDS[] = { "flag", "counter", "item", "quest", "mood" };
+// RPG Maker MZ names: flags are Switches and counters are Variables (flags.json keeps its keys).
+static constexpr const char *REGISTRY_TITLES[] = { TTRC("Switches"), TTRC("Variables"), TTRC("Items"), TTRC("Quests"), TTRC("Mood Presets") };
+static constexpr const char *REGISTRY_ID_KINDS[] = { "switch", "variable", "item", "quest", "mood" };
 
 static constexpr const char *DB_MOOD_EFFECTS[] = { "vignette", "fog", "dust", "rain", "color_grade", "glow" };
 static constexpr const char *DB_MOOD_EFFECT_LABELS[] = { TTRC("Vignette"), TTRC("Fog"), TTRC("Dust"), TTRC("Rain"), TTRC("Color Grade"), TTRC("Glow") };

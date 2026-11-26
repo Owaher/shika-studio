@@ -390,14 +390,20 @@ StudioCutscenesPage::StudioCutscenesPage() {
 	video_frame->set_ratio(16.0 / 9.0);
 	video_frame->set_stretch_mode(AspectRatioContainer::STRETCH_FIT);
 	video_frame->set_v_size_flags(SIZE_EXPAND_FILL);
-	center->add_child(StudioUI::frame(video_frame));
+	// The video over its transport bar, with a draggable split.
+	VSplitContainer *center_split = memnew(VSplitContainer);
+	center_split->set_v_size_flags(SIZE_EXPAND_FILL);
+	center->add_child(center_split);
+	center_split->add_child(StudioUI::frame(video_frame));
 	player = memnew(VideoStreamPlayer);
 	player->set_expand(true);
 	player->set_custom_minimum_size(Size2(320, 180) * EDSCALE);
 	video_frame->add_child(player);
 
 	HBoxContainer *transport = memnew(HBoxContainer);
-	center->add_child(StudioUI::frame(transport));
+	VBoxContainer *below_video = memnew(VBoxContainer);
+	center_split->add_child(below_video);
+	below_video->add_child(StudioUI::frame(transport));
 	play_button = memnew(Button);
 	play_button->set_text(TTRC("Play"));
 	play_button->set_custom_minimum_size(Size2(80, 0) * EDSCALE);

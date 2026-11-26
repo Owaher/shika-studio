@@ -318,6 +318,9 @@ public:
 	// Called with (path); returns true when another tab has unsaved edits to that file.
 	void set_area_unsaved_callback(const Callable &p_callback);
 	// True when this tab has res://maps/... p_path open with unsaved edits.
+	// Problem Checker: opens p_path (unless another file has unsaved edits here) and selects the entity
+	// whose "id" is p_entity_id in the p_kind_key list ("exits", "triggers", "props"), when given.
+	void reveal(const String &p_path, const String &p_kind_key, const String &p_entity_id);
 	bool has_unsaved_edits_to(const String &p_path) const { return map_open && dirty && loaded_path == p_path; }
 
 	// Studio > Save All (Ctrl+S): saves this tab's open file(s) if they have unsaved edits. Returns false

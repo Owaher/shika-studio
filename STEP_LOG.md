@@ -570,3 +570,81 @@ This stage was done before Stage 3C, which is still next.
     - the volume setting
 - [ ] Commit Stage 4A (stage the new `studio_database_page.*` and `studio_cutscenes_page.*` explicitly).
 - **Next in Stage 4:** Save / Load slots, then the Problem Checker.
+
+## Stage 4B: RPG Maker names, Characters rework, Save / Load, Test Presets and Problem Checker (applied 2026-11-26, not built)
+
+- [x] Spec: `STUDIO_SPEC.md` records:
+  - Switches / Variables naming (JSON keys unchanged)
+  - the reworked Characters tab (no left-facing setting; Rows before Columns; `rpg_fps` / `rpg_animations`; `portrait_rows` / `portrait_columns`; Auto-Fill 4-Dir Walk)
+  - scene props in the Play tab and the color-coded playtest log
+  - Save / Load slots and Test Presets (Playtest decisions)
+  - Problem Checker decisions
+  - vertical splits and the Story canvas right-click menu (Studio UI conventions)
+- [x] Code (applied to the working tree in three parts):
+  - **Part 1 (polish and fixes):**
+    - Switches / Variables labels in Events, Database, Dialogue and Play.
+    - Scene props load and draw in the Play tab (they were only loaded for maps and never drawn in scenes).
+    - Story canvas right-click: Copy, Paste Here (fresh IDs; pasted doors unlinked) and a red Delete that asks first, each one undo step.
+    - `VSplitContainer`s on Story, Maps, Events, Dialogue, Cutscenes and Play.
+    - The Play log is a color-coded, scrolling `RichTextLabel`; all 48 log lines were shortened and categorized.
+  - **Part 2 (Characters):**
+    - `studio_characters_page.*` rewritten: the roster with a red Delete; ID and Display Name over three tabs (Story Sprite, RPG Sprite, Portraits & Voices); preview with Play / Pause, Step Frame and 1x-3x over the clickable sheet.
+    - One shared sprite editor with Rows before Columns, per-animation Loop, Manual Frame Pick, and Auto-Fill 4-Dir Walk.
+    - Clickable portrait cells for naming expressions; voices with Remove (asks first).
+    - The left-facing setting is removed everywhere.
+    - Play maps use `rpg_animations` when they exist; sidescroller sprites always mirror when facing left.
+    - Play and the Dialogue preview cut portraits by each character's own grid.
+  - **Part 3 (Play and plugin):**
+    - Save / Load popup with six slots in `user://saves/<installment>`, an overwrite confirmation and the `save_screen` command. Loading skips `on_enter` triggers.
+    - Test Presets (`res://data/test_presets.json`) with New, Save as Preset, Delete, Launch and an editor; saved with Save All, and the Play tab shows ` *`.
+    - `studio_problem_checker.*` (new): a Problems button with the count; errors and warnings; double-clicking jumps to the tab and item through `reveal()` on the Story, Maps, Events, Dialogue and Characters tabs.
+  - **Checks:** `git apply --check` was clean for each part; brackets balance; declared and defined methods match; no stale names; LF line endings.
+- [ ] Build the editor.
+- [ ] Test:
+  - **Names:** labels read Switches / Variables; existing events with `set_flag` / `set_counter` and If kind `flag` / `counter` still load and save unchanged.
+  - **Play:**
+    - scene props behind and in front of the player
+    - log colors, and the log scrolling without resizing the page
+    - vertical splits on each tab
+  - **Story right-click:** Copy, Paste Here and Delete on Cast, Props, Doors and Triggers, then undo and redo each.
+  - **Characters:**
+    - an older record with `flip_left` loads, and the key is gone after Save All
+    - Rows / Columns frame math
+    - Loop off in the preview
+    - Manual Frame Pick and Clear Frames
+    - Auto-Fill on a 3 x 4 sheet, then walking on a map in all four directions
+    - portrait cell naming, with a 2 x 4 and a custom grid shown in Play and the Dialogue preview
+    - voice Remove asks first
+  - **Save / Load:**
+    - save is refused during a dialogue, cutscene and event
+    - saving over a slot asks first
+    - Load restores the area, position, switches, items, mood and music without `on_enter`
+    - Open Save Screen from an event resumes the event after closing
+  - **Test Presets:**
+    - New / Save as Preset / Delete / Launch
+    - door and Player start
+    - switches, variables and items applied
+    - ` *` and Save All, including a preset without a name
+  - **Problems:**
+    - a broken `target_door`, a duplicate Door ID, a missing event, a missing dialogue Title, an out-of-place `end`, an unknown expression and a missing image each show up
+    - double-click jumps to each tab
+    - Rescan
+- [ ] Commit Stage 4B (stage the new `studio_problem_checker.*` explicitly; leave out `CLAUDE.md` and `.claude/`).
+
+## Stage 4B fixes: mirror pivot and Rows / Columns labels (applied 2026-11-26, not built)
+
+- [x] **Sidescroller mirror pivot (`studio_play_page.cpp`):**
+  - Cause: `RendererCanvasCull::canvas_item_add_texture_rect_region()` handles a negative width by flipping the image and negating the width, but keeps the rect's position. `_draw_character()` also moved the position right by one frame width before negating, so left-facing sprites drew at `[x + w / 2, x + 3w / 2]` and jumped one frame width when turning around.
+  - Fix: only the width is negated now, so left and right both cover `[x - w / 2, x + w / 2]`.
+  - The Story preview draws cast and the Player as boxes, with no sprites or mirroring, so it needed no change.
+- [x] **Rows / Columns labels (`studio_characters_page.cpp`):**
+  - On the Story Sprite, RPG Sprite and Portrait Sheet forms, **Rows** (listed first) now labels the horizontal count and **Columns** the vertical count.
+  - The animation strip field is labeled **Column**.
+  - The frame-size readout, portrait cell readout, preview messages, Auto-Fill text and RPG hint use the new wording, and the count fields have tooltips saying which direction they count.
+  - The JSON keys (`columns`, `rows`, `rpg_*`, `portrait_*`, `row`) and the slicing math are unchanged, so existing files keep the same frame sizes.
+- [x] **Spec:** "Character data decisions" now explains the label mapping and the mirror centering.
+- [ ] Build and test:
+  - Walk left and right in a scene; the sprite stays in place when turning.
+  - A 13 x 4 story sheet shows Rows 13 / Columns 4 with the same 64 x 128 frames as before.
+  - An older `characters.json` loads with identical frames.
+  - Auto-Fill on an RPG sheet with Columns 4.

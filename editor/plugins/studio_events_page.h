@@ -308,6 +308,8 @@ public:
 	// Edit Event). For a new event, a non-empty p_legacy_dialogue (an older trigger's dialogue_id) becomes
 	// its first command: one Dialogues & Text command for that dialogue.
 	void open_or_prepare(const String &p_event_id, const String &p_legacy_dialogue = String());
+	// Problem Checker: opens res://events/<p_event_id>.json and selects command p_command (-1: none).
+	void reveal(const String &p_event_id, int p_command);
 
 	// Studio > Save All (Ctrl+S): saves this tab's open file(s) if they have unsaved edits. Returns false
 	// when saving was refused (the reason is already shown); r_summary gets the status line of what was saved.

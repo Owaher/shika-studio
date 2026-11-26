@@ -37,12 +37,19 @@
 #include "scene/resources/font.h"
 #include "scene/resources/texture.h"
 
+class AcceptDialog;
 class AudioStreamPlayer;
+class ConfirmationDialog;
+class ItemList;
+class LineEdit;
+class SpinBox;
+class TextEdit;
 class Button;
 class CheckBox;
 class Label;
 class OptionButton;
 class PanelContainer;
+class RichTextLabel;
 class ScrollContainer;
 class TextureRect;
 class Timer;
@@ -58,6 +65,16 @@ class StudioPlayPage : public HBoxContainer {
 		MODE_NONE,
 		MODE_SCENE, // Sidescroller, from res://scenes/<id>.json.
 		MODE_MAP, // Top-down RPG, from res://maps/<id>.json.
+	};
+
+	// Playtest log colors (see STUDIO_SPEC.md, "Playtest decisions").
+	enum LogKind {
+		LOG_INFO,
+		LOG_DIALOGUE, // Gold.
+		LOG_STATE, // Switches, variables, items and quests: coral.
+		LOG_WORLD, // Doors, triggers, areas and events: sky blue.
+		LOG_FX, // Camera, mood, shaders, audio and cutscenes: mint.
+		LOG_ERROR, // Problems: red.
 	};
 
 	enum FadeState {
@@ -98,6 +115,7 @@ class StudioPlayPage : public HBoxContainer {
 		WAIT_FADE, // `fade`.
 		WAIT_TRANSFER, // `change_area`, until the new area has faded in.
 		WAIT_CUTSCENE, // `cutscene`.
+		WAIT_SAVE_SCREEN, // `save_screen`, until the Save / Load popup closes.
 	};
 
 	// One running event (or common event) and its next command. Common events stack on top.
@@ -149,7 +167,7 @@ class StudioPlayPage : public HBoxContainer {
 	Dictionary area; // The scene or map being played.
 	Vector<Ref<Texture2D>> layer_textures; // Scene: parallel to area["layers"].
 	Ref<Texture2D> tileset; // Map.
-	Vector<Ref<Texture2D>> prop_textures; // Map: parallel to area["props"].
+	Vector<Ref<Texture2D>> prop_textures; // Scenes and maps: parallel to area["props"].
 	String player_id;
 	Vector2 player_position; // Scene: pixels (bottom-center). Map: pixels (feet, bottom-center).
 	String facing = "down"; // Map: down / up / left / right. Scene: left / right.
@@ -257,8 +275,7 @@ class StudioPlayPage : public HBoxContainer {
 	VBoxContainer *flag_box = nullptr;
 	Vector<CheckBox *> flag_checks; // Parallel to flag_defaults.keys().
 	Label *status_label = nullptr;
-	Label *log_label = nullptr;
-	ScrollContainer *log_scroll = nullptr; // Fixed height, so a growing log can't resize the page.
+	RichTextLabel *log_label = nullptr; // Color-coded, scrolls by itself, so a growing log can't resize the page.
 
 	// Main runtime viewport.
 	Control *canvas = nullptr;
@@ -274,6 +291,39 @@ class StudioPlayPage : public HBoxContainer {
 	AudioStreamPlayer *sfx_player = nullptr;
 	AudioStreamPlayer *voice_player = nullptr;
 	VideoStreamPlayer *cutscene_player = nullptr;
+
+	// Save / Load (see STUDIO_SPEC.md, "Playtest decisions"): six testing slots in user://saves/<installment>.
+	static constexpr int SAVE_SLOTS = 6;
+	String installment_id;
+	AcceptDialog *save_dialog = nullptr;
+	Label *slot_labels[SAVE_SLOTS] = {};
+	Button *slot_save_buttons[SAVE_SLOTS] = {};
+	Button *slot_load_buttons[SAVE_SLOTS] = {};
+	Label *save_reason_label = nullptr;
+	ConfirmationDialog *overwrite_dialog = nullptr;
+	int pending_save_slot = -1;
+	bool save_from_event = false; // The popup was opened by an Open Save Screen command.
+	bool suppress_on_enter = false; // Loading a slot enters its area without running on_enter triggers.
+
+	// Test presets (res://data/test_presets.json), saved with Save All.
+	Dictionary presets_file;
+	Array test_presets;
+	bool presets_dirty = false;
+	Callable dirty_callback; // Tells the Studio plugin to refresh this tab's " *" marker.
+	bool updating_preset = false;
+	int current_preset = -1;
+	ItemList *preset_list = nullptr;
+	Button *delete_preset_button = nullptr;
+	Button *launch_preset_button = nullptr;
+	Control *preset_fields = nullptr;
+	LineEdit *preset_name_edit = nullptr;
+	SpinBox *preset_chapter_spin = nullptr;
+	OptionButton *preset_area_option = nullptr;
+	LineEdit *preset_door_edit = nullptr;
+	TextEdit *preset_switches_edit = nullptr;
+	TextEdit *preset_variables_edit = nullptr;
+	TextEdit *preset_items_edit = nullptr;
+	ConfirmationDialog *delete_preset_dialog = nullptr;
 	bool cutscene_skippable = true;
 	// A door's `video` transition: the video plays, then the area changes to this target.
 	bool video_transition = false;
@@ -288,10 +338,42 @@ class StudioPlayPage : public HBoxContainer {
 	void _rebuild_flags();
 	void _target_selected(int p_index);
 	void _reset_flags();
-	void _log(const String &p_text);
+	void _log(const String &p_text, LogKind p_kind = LOG_INFO);
 
 	// Playtest.
 	void _play_pressed();
+	bool _launch(const String &p_kind, const String &p_id, const String &p_door, const String &p_player, const Dictionary &p_switches, const Dictionary &p_variables, const Dictionary &p_items, const String &p_note);
+
+	// Save / Load.
+	String _slot_path(int p_slot) const;
+	Dictionary _read_slot(int p_slot) const;
+	bool _can_save(String &r_reason) const;
+	void _open_save_dialog(bool p_from_event);
+	void _refresh_slots();
+	void _save_slot_pressed(int p_slot);
+	void _overwrite_confirmed();
+	void _write_slot(int p_slot);
+	void _load_slot_pressed(int p_slot);
+
+	// Test presets.
+	void _load_presets();
+	void _set_presets_dirty(bool p_dirty);
+	bool _save_presets(); // False when saving was refused; the reason is already shown.
+	Dictionary _get_preset() const;
+	void _rebuild_preset_list();
+	void _select_preset(int p_index);
+	void _preset_selected(int p_index);
+	void _fill_preset_area_option(const Dictionary &p_preset);
+	void _new_preset();
+	void _save_as_preset();
+	void _delete_preset_pressed();
+	void _delete_preset_confirmed();
+	void _launch_preset();
+	void _preset_name_changed(const String &p_text);
+	void _preset_chapter_changed(double p_value);
+	void _preset_area_selected(int p_index);
+	void _preset_door_changed(const String &p_text);
+	void _preset_lines_changed(TextEdit *p_edit, const String &p_key);
 	void _stop_pressed();
 	void _stop();
 	bool _enter_area(const String &p_kind, const String &p_id, const String &p_door);
@@ -367,5 +449,14 @@ protected:
 	void _notification(int p_what);
 
 public:
+	void set_installment_id(const String &p_installment_id);
+
+	// Studio > Save All (Ctrl+S): saves test_presets.json if it has unsaved edits. Returns false when
+	// saving was refused (the reason is already shown); r_summary gets what was saved.
+	bool save_if_dirty(String &r_summary);
+	bool has_unsaved_changes() const { return presets_dirty; }
+	// Called with no arguments whenever the unsaved state changes.
+	void set_dirty_callback(const Callable &p_callback);
+
 	StudioPlayPage();
 };

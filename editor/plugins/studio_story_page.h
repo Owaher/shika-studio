@@ -46,6 +46,7 @@ class ItemList;
 class Label;
 class LineEdit;
 class OptionButton;
+class PopupMenu;
 class SpinBox;
 class StudioDoorPicker;
 class TabContainer;
@@ -118,6 +119,19 @@ private:
 	int pending_action = PENDING_NONE; // What to do after "Discard unsaved changes?" is confirmed.
 	DeleteTarget delete_target = DELETE_NONE;
 	Array mood_presets; // StudioDatabasePage::list_mood_presets(), reloaded when the tab is shown.
+
+	// Canvas right-click menu.
+	enum CanvasAction {
+		CANVAS_COPY,
+		CANVAS_PASTE,
+		CANVAS_DELETE,
+	};
+	PopupMenu *canvas_menu = nullptr;
+	int menu_kind = -1; // The kind and index of the item under the right-click, or -1.
+	int menu_index = -1;
+	Vector2i menu_point; // The right-clicked point, in scene pixels.
+	Dictionary canvas_clipboard; // A copied Cast member, prop, door or trigger.
+	int clipboard_kind = -1;
 	int delete_kind = KIND_CHARACTER;
 	Array door_areas; // StudioDoors::list_areas(), refreshed when an Exit popup opens.
 
@@ -306,6 +320,10 @@ private:
 	void _canvas_gui_input(const Ref<InputEvent> &p_event);
 	void _canvas_mouse_exited();
 	void _click_target_selected(int p_index);
+	bool _hit_test(const Vector2 &p_canvas_point, int &r_kind, int &r_index) const;
+	void _open_canvas_menu(const Vector2 &p_canvas_point, const Vector2 &p_screen_point);
+	void _canvas_menu_id_pressed(int p_id);
+	String _unique_paste_id(int p_kind, const String &p_base) const;
 
 protected:
 	void _notification(int p_what);
@@ -318,6 +336,9 @@ public:
 	// Called with (path); returns true when another tab has unsaved edits to that file.
 	void set_area_unsaved_callback(const Callable &p_callback);
 	// True when this tab has res://scenes/... p_path open with unsaved edits.
+	// Problem Checker: opens p_path (unless another file has unsaved edits here) and selects the entity
+	// whose "id" is p_entity_id in the p_kind_key list ("exits", "triggers", "props"), when given.
+	void reveal(const String &p_path, const String &p_kind_key, const String &p_entity_id);
 	bool has_unsaved_edits_to(const String &p_path) const { return scene_open && dirty && loaded_path == p_path; }
 
 	// Studio > Save All (Ctrl+S): saves this tab's open file(s) if they have unsaved edits. Returns false

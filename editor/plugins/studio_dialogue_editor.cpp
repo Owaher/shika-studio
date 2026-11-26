@@ -50,6 +50,7 @@
 #include "scene/gui/label.h"
 #include "scene/gui/line_edit.h"
 #include "scene/gui/panel_container.h"
+#include "scene/gui/scroll_container.h"
 #include "scene/gui/separator.h"
 #include "scene/gui/split_container.h"
 #include "scene/gui/text_edit.h"
@@ -66,8 +67,8 @@ static constexpr const char *CHARACTERS_PATH = "res://data/characters.json";
 static constexpr const char *FLAGS_PATH = "res://data/flags.json";
 static constexpr int DIALOGUE_SCHEMA_VERSION = 1;
 static constexpr int PREVIEW_FPS = 60; // [WAITn] counts frames at this rate.
-static constexpr int PORTRAIT_COLUMNS = 4; // MZ face sheet: 4 x 2 cells.
-static constexpr int PORTRAIT_ROWS = 2;
+static constexpr int DEFAULT_PORTRAIT_COLUMNS = 4; // MZ face sheet: 2 rows x 4 columns, unless the character sets its own.
+static constexpr int DEFAULT_PORTRAIT_ROWS = 2;
 static constexpr int PORTRAIT_CELL = 144;
 static constexpr int MAX_LOG_LINES = 10;
 static constexpr int AUTO_DELAY_FRAMES = 30; // [AUTO] waits this long after a line finishes.
@@ -100,7 +101,7 @@ enum CommandCategory {
 	CATEGORY_MAX,
 };
 
-static constexpr const char *CATEGORY_TITLES[] = { TTRC("Speaker"), TTRC("Expression"), TTRC("Voice"), TTRC("Timing & Style"), TTRC("Choices & Structure"), TTRC("Flag") };
+static constexpr const char *CATEGORY_TITLES[] = { TTRC("Speaker"), TTRC("Expression"), TTRC("Voice"), TTRC("Timing & Style"), TTRC("Choices & Structure"), TTRC("Switch") };
 
 // Always offered under Expression, before the names found in characters.json.
 static constexpr const char *COMMON_EXPRESSIONS[] = { "Neutral", "Happy", "Sad", "Confused", "Angry", "Surprised" };
@@ -789,7 +790,7 @@ void StudioDialogueEditor::_rebuild_commands() {
 		add_entry(CATEGORY_FLAG, flags[i], flags[i], false);
 	}
 	if (flags.is_empty()) {
-		add_placeholder(CATEGORY_FLAG, TTR("(none in flags.json)"));
+		add_placeholder(CATEGORY_FLAG, TTR("(no switches in the Database)"));
 	}
 }
 
@@ -1009,7 +1010,7 @@ void StudioDialogueEditor::_play_from(int p_line, bool p_section) {
 		section_mode = true;
 		section_title = run_lines[p_line].strip_edges().substr(2).strip_edges();
 		run_pc = p_line + 1;
-		_log(vformat(TTR("Playing section: %s (flags start at their flags.json values)."), section_title));
+		_log(vformat(TTR("Playing section: %s (switches start at their Database defaults)."), section_title));
 	} else {
 		run_pc = 0;
 		_log(TTR("Playing from the top."));
@@ -1065,12 +1066,12 @@ void StudioDialogueEditor::_run_until_pause() {
 		}
 		if (line.begins_with("@set ")) {
 			run_line_number = line_number;
-			_legacy_hint("@set", TTR("Set Flag..."));
+			_legacy_hint("@set", TTR("Control Switches..."));
 			String flag;
 			bool value = false;
 			if (_parse_flag_assignment(line.substr(5), "=", flag, value)) {
 				if (!flag_defaults.has(flag)) {
-					_log(vformat(TTR("Line %d: flag \"%s\" isn't in flags.json."), line_number, flag));
+					_log(vformat(TTR("Line %d: switch \"%s\" isn't in the Database."), line_number, flag));
 				}
 				run_flags[flag] = value;
 				_log(vformat(TTR("Line %d: @set %s = %s"), line_number, flag, value ? "true" : "false"));
@@ -1089,7 +1090,7 @@ void StudioDialogueEditor::_run_until_pause() {
 				continue;
 			}
 			if (!run_flags.has(flag)) {
-				_log(vformat(TTR("Line %d: flag \"%s\" isn't in flags.json, so it counts as false."), line_number, flag));
+				_log(vformat(TTR("Line %d: switch \"%s\" isn't in the Database, so it counts as OFF."), line_number, flag));
 			}
 			if (bool(run_flags.get(flag, false)) != value) {
 				_skip_to_endif();
@@ -1514,9 +1515,11 @@ void StudioDialogueEditor::_show_portrait(const Dictionary &p_character, const S
 		slot = 0;
 	}
 
-	const Size2 cell(texture->get_width() / PORTRAIT_COLUMNS, texture->get_height() / PORTRAIT_ROWS);
+	const int portrait_columns = CLAMP(int(p_character.get("portrait_columns", DEFAULT_PORTRAIT_COLUMNS)), 1, 8);
+	const int portrait_rows = CLAMP(int(p_character.get("portrait_rows", DEFAULT_PORTRAIT_ROWS)), 1, 8);
+	const Size2 cell(texture->get_width() / portrait_columns, texture->get_height() / portrait_rows);
 	portrait_atlas->set_atlas(texture);
-	portrait_atlas->set_region(Rect2(Vector2(slot % PORTRAIT_COLUMNS, slot / PORTRAIT_COLUMNS) * cell, cell));
+	portrait_atlas->set_region(Rect2(Vector2(slot % portrait_columns, slot / portrait_columns) * cell, cell));
 	portrait_rect->set_texture(portrait_atlas);
 }
 
@@ -1544,6 +1547,17 @@ void StudioDialogueEditor::set_installment_id(const String &p_installment_id) {
 	installment_id = p_installment_id;
 	if (is_visible_in_tree()) {
 		_refresh_dialogue_list(); // For example, right after "Initialize Installment" creates res://dialogue.
+	}
+}
+
+void StudioDialogueEditor::reveal(const String &p_key, int p_line) {
+	open_or_prepare(p_key); // Asks first when another dialogue has unsaved edits.
+	const String path = find_dialogue_path(p_key);
+	if (dialogue_open && !path.is_empty() && loaded_path == path && p_line >= 0 && p_line < script_edit->get_line_count()) {
+		script_edit->set_caret_line(p_line);
+		script_edit->set_caret_column(0);
+		script_edit->center_viewport_to_caret();
+		script_edit->grab_focus();
 	}
 }
 
@@ -1646,23 +1660,33 @@ StudioDialogueEditor::StudioDialogueEditor() {
 
 	Label *notes_label = memnew(Label);
 	notes_label->set_text(TTRC("Notes / Outline"));
-	center->add_child(notes_label);
+	// Notes over the script, with a draggable split.
+	VSplitContainer *center_split = memnew(VSplitContainer);
+	center_split->set_v_size_flags(SIZE_EXPAND_FILL);
+	center->add_child(center_split);
+	VBoxContainer *notes_box = memnew(VBoxContainer);
+	center_split->add_child(notes_box);
+	VBoxContainer *script_box = memnew(VBoxContainer);
+	script_box->set_v_size_flags(SIZE_EXPAND_FILL);
+	center_split->add_child(script_box);
+	notes_box->add_child(notes_label);
 	notes_edit = memnew(TextEdit);
 	notes_edit->set_custom_minimum_size(Size2(0, 64) * EDSCALE);
 	notes_edit->set_line_wrapping_mode(TextEdit::LINE_WRAPPING_BOUNDARY);
 	notes_edit->set_placeholder(TTRC("What happens in this conversation. Shown in the Event Manager's dialogue picker, never in the game."));
 	notes_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioDialogueEditor::_notes_changed));
-	center->add_child(notes_edit);
+	notes_edit->set_v_size_flags(SIZE_EXPAND_FILL);
+	notes_box->add_child(notes_edit);
 
 	Label *script_hint = memnew(Label);
 	script_hint->set_text(TTRC("Script (double-click blank space for Dialogue Commands)"));
-	center->add_child(script_hint);
+	script_box->add_child(script_hint);
 	script_edit = memnew(TextEdit);
 	script_edit->set_v_size_flags(SIZE_EXPAND_FILL);
 	script_edit->set_placeholder(TTRC("@ Waking Up\n# Note: Nova is still half asleep.\nNova [Happy]: Good morning![WAIT60] Ready?\n@choice \"Yes\" -> set rm_ch01_ready = true"));
 	script_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioDialogueEditor::_script_changed));
 	script_edit->connect(SceneStringName(gui_input), callable_mp(this, &StudioDialogueEditor::_script_gui_input));
-	center->add_child(script_edit);
+	script_box->add_child(script_edit);
 
 	// Right column: live MZ-style dialogue box.
 	VBoxContainer *right = memnew(VBoxContainer);
@@ -1726,15 +1750,28 @@ StudioDialogueEditor::StudioDialogueEditor() {
 	choice_box = memnew(VBoxContainer);
 	right->add_child(choice_box);
 
-	right->add_child(memnew(HSeparator));
+	// The Preview Log under a draggable split. It scrolls, so a long log can't stretch the page.
+	VSplitContainer *right_split = memnew(VSplitContainer);
+	right_split->set_v_size_flags(SIZE_EXPAND_FILL);
+	right->add_child(right_split);
+	Control *split_spacer = memnew(Control); // The top pane: room for a tall dialogue box and choices.
+	split_spacer->set_custom_minimum_size(Size2(0, 24) * EDSCALE);
+	right_split->add_child(split_spacer);
+	VBoxContainer *log_box = memnew(VBoxContainer);
+	log_box->set_v_size_flags(SIZE_EXPAND_FILL);
+	right_split->add_child(StudioUI::frame(log_box));
 	Label *log_heading = memnew(Label);
 	log_heading->set_text(TTRC("Preview Log"));
-	right->add_child(log_heading);
+	log_box->add_child(log_heading);
+	ScrollContainer *log_scroll = memnew(ScrollContainer);
+	log_scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
+	log_scroll->set_v_size_flags(SIZE_EXPAND_FILL);
+	log_box->add_child(log_scroll);
 	preview_log_label = memnew(Label);
 	preview_log_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-	preview_log_label->set_v_size_flags(SIZE_EXPAND_FILL);
+	preview_log_label->set_h_size_flags(SIZE_EXPAND_FILL);
 	preview_log_label->set_vertical_alignment(VERTICAL_ALIGNMENT_TOP);
-	right->add_child(preview_log_label);
+	log_scroll->add_child(preview_log_label);
 
 	type_timer = memnew(Timer);
 	type_timer->set_wait_time(1.0 / PREVIEW_FPS);

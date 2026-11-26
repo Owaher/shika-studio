@@ -78,8 +78,8 @@ static const CommandSpec COMMANDS[] = {
 	{ "dialogue", TTRC("Dialogues & Text..."), TTRC("Text"), StudioEventsPage::CATEGORY_DIALOGUE },
 	{ "choice", TTRC("Show Choice Branch..."), TTRC("Show Choices"), StudioEventsPage::CATEGORY_DIALOGUE },
 	{ "bubble", TTRC("Show Quick Bubble..."), TTRC("Quick Bubble"), StudioEventsPage::CATEGORY_DIALOGUE },
-	{ "set_flag", TTRC("Set Flag..."), TTRC("Set Flag"), StudioEventsPage::CATEGORY_PROGRESSION },
-	{ "set_counter", TTRC("Set Counter..."), TTRC("Set Counter"), StudioEventsPage::CATEGORY_PROGRESSION },
+	{ "set_flag", TTRC("Control Switches..."), TTRC("Control Switches"), StudioEventsPage::CATEGORY_PROGRESSION },
+	{ "set_counter", TTRC("Control Variables..."), TTRC("Control Variables"), StudioEventsPage::CATEGORY_PROGRESSION },
 	{ "quest", TTRC("Update Quest..."), TTRC("Update Quest"), StudioEventsPage::CATEGORY_PROGRESSION },
 	{ "item", TTRC("Give / Take Item..."), TTRC("Item"), StudioEventsPage::CATEGORY_PROGRESSION },
 	{ "if", TTRC("If Condition..."), TTRC("If"), StudioEventsPage::CATEGORY_FLOW },
@@ -111,7 +111,7 @@ static const CommandSpec COMMANDS[] = {
 
 static constexpr const char *CATEGORY_TITLES[] = {
 	TTRC("1. Dialogue & Text"),
-	TTRC("2. Progression & Flags"),
+	TTRC("2. Progression & Switches"),
 	TTRC("3. Flow Control"),
 	TTRC("4. Camera, Mood & Shaders"),
 	TTRC("5. Characters & Movement"),
@@ -139,9 +139,9 @@ static const ParamSpec PARAMS[] = {
 	{ "bubble", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
 	{ "bubble", "text", TTRC("Text"), StudioEventsPage::PARAM_TEXT, "", 0, 0, "" },
 	{ "bubble", "frames", TTRC("Frames"), StudioEventsPage::PARAM_INT, "120", 1, 1200, "" },
-	{ "set_flag", "flag", TTRC("Flag"), StudioEventsPage::PARAM_FLAG, "", 0, 0, "" },
+	{ "set_flag", "flag", TTRC("Switch"), StudioEventsPage::PARAM_FLAG, "", 0, 0, "" },
 	{ "set_flag", "value", TTRC("Value (on)"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
-	{ "set_counter", "counter", TTRC("Counter"), StudioEventsPage::PARAM_COUNTER, "", 0, 0, "" },
+	{ "set_counter", "counter", TTRC("Variable"), StudioEventsPage::PARAM_COUNTER, "", 0, 0, "" },
 	{ "set_counter", "op", TTRC("Operation"), StudioEventsPage::PARAM_ENUM, "set", 0, 0, "set|add|sub" },
 	{ "set_counter", "value", TTRC("Value"), StudioEventsPage::PARAM_INT, "0", -9999, 9999, "" },
 	{ "quest", "quest_id", TTRC("Quest ID"), StudioEventsPage::PARAM_QUEST, "", 0, 0, "" },
@@ -151,7 +151,7 @@ static const ParamSpec PARAMS[] = {
 	{ "item", "action", TTRC("Action"), StudioEventsPage::PARAM_ENUM, "give", 0, 0, "give|take" },
 	{ "item", "count", TTRC("Count"), StudioEventsPage::PARAM_INT, "1", 1, 999, "" },
 	{ "if", "kind", TTRC("Check"), StudioEventsPage::PARAM_ENUM, "flag", 0, 0, "flag|counter|item|quest" },
-	{ "if", "key", TTRC("Flag / Counter / Item / Quest"), StudioEventsPage::PARAM_CONDITION, "", 0, 0, "" },
+	{ "if", "key", TTRC("Switch / Variable / Item / Quest"), StudioEventsPage::PARAM_CONDITION, "", 0, 0, "" },
 	{ "if", "op", TTRC("Compare"), StudioEventsPage::PARAM_ENUM, "==", 0, 0, "==|!=|>=|<=|>|<" },
 	{ "if", "value", TTRC("Value"), StudioEventsPage::PARAM_STRING, "true", 0, 0, "" },
 	{ "if", "has_else", TTRC("Else Branch"), StudioEventsPage::PARAM_BOOL, "false", 0, 0, "" },
@@ -261,6 +261,17 @@ static Dictionary _stray_comment(const Variant &p_value, const String &p_reason)
 
 // ---------------------------------------------------------------------------
 // Command table helpers.
+
+// The label shown for an enum value. Files keep RPG Maker-neutral keys ("flag", "counter"); the Studio
+// shows the RPG Maker MZ names (Switch, Variable).
+static String _choice_label(const String &p_choice) {
+	if (p_choice == "flag") {
+		return TTR("switch");
+	} else if (p_choice == "counter") {
+		return TTR("variable");
+	}
+	return p_choice;
+}
 
 const CommandSpec *StudioEventsPage::_find_command(const String &p_cmd) {
 	for (const CommandSpec &spec : COMMANDS) {
@@ -545,7 +556,7 @@ String StudioEventsPage::_row_text(int p_index) const {
 		return vformat("%s: %s %s x%s", label, str("action") == "take" ? TTR("Take") : TTR("Give"), str("item_id"), num("count"));
 	}
 	if (cmd == "if") {
-		return vformat("%s: %s %s %s %s", label, str("kind"), str("key"), str("op"), str("value"));
+		return vformat("%s: %s %s %s %s", label, _choice_label(str("kind")), str("key"), str("op"), str("value"));
 	}
 	if (cmd == "comment") {
 		return vformat("%s: %s", label, str("text").get_slice("\n", 0));
@@ -1557,7 +1568,8 @@ void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index)
 				OptionButton *option = memnew(OptionButton);
 				const PackedStringArray choices = String(param.choices).split("|");
 				for (int c = 0; c < choices.size(); c++) {
-					option->add_item(choices[c]);
+					option->add_item(_choice_label(choices[c]));
+					option->set_item_metadata(c, choices[c]); // The file value; the label may differ.
 					if (choices[c] == String(value)) {
 						option->select(c);
 					}
@@ -1710,7 +1722,7 @@ PackedStringArray StudioEventsPage::_condition_ids(const String &p_kind) const {
 
 void StudioEventsPage::_param_kind_selected(int p_index) {
 	if (param_kind_option && param_condition_picker) {
-		_fill_picker(param_condition_picker, _condition_ids(param_kind_option->get_item_text(p_index)));
+		_fill_picker(param_condition_picker, _condition_ids(param_kind_option->get_item_metadata(p_index)));
 	}
 }
 
@@ -1755,7 +1767,7 @@ void StudioEventsPage::_param_confirmed() {
 				break;
 			case PARAM_ENUM: {
 				OptionButton *option = Object::cast_to<OptionButton>(control);
-				command[param.key] = option->get_selected() >= 0 ? option->get_item_text(option->get_selected()) : String(_param_default(param));
+				command[param.key] = option->get_selected() >= 0 ? String(option->get_item_metadata(option->get_selected())) : String(_param_default(param));
 			} break;
 			case PARAM_TEXT:
 				command[param.key] = Object::cast_to<TextEdit>(control)->get_text();
@@ -2004,6 +2016,15 @@ void StudioEventsPage::set_open_dialogue_callback(const Callable &p_callback) {
 	open_dialogue_callback = p_callback;
 }
 
+void StudioEventsPage::reveal(const String &p_event_id, int p_command) {
+	open_or_prepare(p_event_id); // Asks first when another event has unsaved edits.
+	if (event_open && loaded_path == String(EVENTS_DIR).path_join(p_event_id + ".json") && p_command >= 0 && p_command < commands.size()) {
+		folded.clear(); // So the row can't be hidden in a folded block.
+		_rebuild_contents(p_command);
+		contents_tree->grab_focus();
+	}
+}
+
 void StudioEventsPage::open_or_prepare(const String &p_event_id, const String &p_legacy_dialogue) {
 	const String path = String(EVENTS_DIR).path_join(p_event_id + ".json");
 	if (event_open && (path == loaded_path || (loaded_path.is_empty() && String(event["id"]) == p_event_id))) {
@@ -2060,7 +2081,14 @@ StudioEventsPage::StudioEventsPage() {
 
 	GridContainer *info = memnew(GridContainer);
 	info->set_columns(4);
-	center->add_child(StudioUI::frame(info)); // The event info section gets its own outline.
+	// The event info over Event Contents, with a draggable split.
+	VSplitContainer *center_split = memnew(VSplitContainer);
+	center_split->set_v_size_flags(SIZE_EXPAND_FILL);
+	center->add_child(center_split);
+	center_split->add_child(StudioUI::frame(info)); // The event info section gets its own outline.
+	VBoxContainer *contents_box = memnew(VBoxContainer);
+	contents_box->set_v_size_flags(SIZE_EXPAND_FILL);
+	center_split->add_child(contents_box);
 	const auto add_info = [&](const String &p_label, LineEdit *p_field, const String &p_placeholder) {
 		Label *label = memnew(Label);
 		label->set_text(p_label);
@@ -2079,12 +2107,12 @@ StudioEventsPage::StudioEventsPage() {
 
 	Label *contents_heading = memnew(Label);
 	contents_heading->set_text(TTRC("Event Contents"));
-	center->add_child(contents_heading);
+	contents_box->add_child(contents_heading);
 	Label *contents_hint = memnew(Label);
 	contents_hint->set_text(vformat(TTR("Double-click %s to add a command, or a command to edit it. Drag rows to reorder them (blocks move whole). Right-click, or Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+D, to copy, cut, paste and duplicate; Delete removes."), String::utf8("◆")));
 	contents_hint->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	contents_hint->add_theme_color_override(SceneStringName(font_color), Color(0.7, 0.7, 0.7));
-	center->add_child(contents_hint);
+	contents_box->add_child(contents_hint);
 
 	contents_tree = memnew(Tree);
 	contents_tree->set_v_size_flags(SIZE_EXPAND_FILL);
@@ -2114,7 +2142,7 @@ StudioEventsPage::StudioEventsPage() {
 			contents_tree->add_theme_style_override(name, selected_style);
 		}
 	}
-	center->add_child(StudioUI::frame(contents_tree));
+	contents_box->add_child(StudioUI::frame(contents_tree));
 
 	context_menu = memnew(PopupMenu);
 	context_menu->connect(SceneStringName(id_pressed), callable_mp(this, &StudioEventsPage::_context_menu_id_pressed));

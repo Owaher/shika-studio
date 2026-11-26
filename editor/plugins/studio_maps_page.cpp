@@ -2118,6 +2118,31 @@ void StudioMapsPage::_notification(int p_what) {
 	}
 }
 
+// Problem Checker: show a file and, when given, select one of its entities.
+void StudioMapsPage::reveal(const String &p_path, const String &p_kind_key, const String &p_entity_id) {
+	if (!(map_open && loaded_path == p_path)) {
+		if (dirty) {
+			_set_status(vformat(TTR("Save or discard this tab's unsaved edits, then show %s again."), p_path.get_file()));
+			return;
+		}
+		_open_map_file(p_path);
+	}
+	for (int kind = 0; kind < KIND_MAX && !p_kind_key.is_empty(); kind++) {
+		if (p_kind_key != KIND_KEYS[kind]) {
+			continue;
+		}
+		const Array entities = _get_entities(kind);
+		for (int i = 0; i < entities.size(); i++) {
+			if (_get_string(entities[i], "id") == p_entity_id) {
+				entity_tabs->set_current_tab(kind);
+				_select_entity(kind, i);
+				_entity_activated(i, kind); // Open its popup, where the problem can be fixed.
+				return;
+			}
+		}
+	}
+}
+
 void StudioMapsPage::set_installment_id(const String &p_installment_id) {
 	if (installment_id == p_installment_id) {
 		return;
@@ -2144,7 +2169,14 @@ StudioMapsPage::StudioMapsPage() {
 	// Left column: map browser and tileset palette.
 	VBoxContainer *left = memnew(VBoxContainer);
 	left->set_custom_minimum_size(Size2(200, 0) * EDSCALE);
-	columns->add_child(StudioUI::frame(left));
+	// The map list over the tileset palette, with a draggable split.
+	VSplitContainer *left_split = memnew(VSplitContainer);
+	left_split->set_custom_minimum_size(Size2(200, 0) * EDSCALE);
+	columns->add_child(StudioUI::frame(left_split));
+	left_split->add_child(left);
+	VBoxContainer *palette_box = memnew(VBoxContainer);
+	palette_box->set_v_size_flags(SIZE_EXPAND_FILL);
+	left_split->add_child(palette_box);
 
 	Label *maps_heading = memnew(Label);
 	maps_heading->set_text(TTRC("Maps"));
@@ -2152,6 +2184,7 @@ StudioMapsPage::StudioMapsPage() {
 
 	map_list = memnew(ItemList);
 	map_list->set_custom_minimum_size(Size2(0, 120) * EDSCALE);
+	map_list->set_v_size_flags(SIZE_EXPAND_FILL);
 	map_list->set_tooltip_text(TTRC("Double-click the open map to edit its tile layers."));
 	map_list->connect(SceneStringName(item_selected), callable_mp(this, &StudioMapsPage::_map_list_selected));
 	map_list->connect("item_activated", callable_mp(this, &StudioMapsPage::_map_list_activated));
@@ -2167,17 +2200,16 @@ StudioMapsPage::StudioMapsPage() {
 	status_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	left->add_child(status_label);
 
-	left->add_child(memnew(HSeparator));
 	Label *palette_heading = memnew(Label);
 	palette_heading->set_text(TTRC("Tileset Palette"));
-	left->add_child(palette_heading);
+	palette_box->add_child(palette_heading);
 	palette_label = memnew(Label);
 	palette_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-	left->add_child(palette_label);
+	palette_box->add_child(palette_label);
 
 	ScrollContainer *palette_scroll = memnew(ScrollContainer);
 	palette_scroll->set_v_size_flags(SIZE_EXPAND_FILL);
-	left->add_child(StudioUI::frame(palette_scroll));
+	palette_box->add_child(StudioUI::frame(palette_scroll));
 	palette = memnew(Control);
 	palette->set_texture_filter(TEXTURE_FILTER_NEAREST);
 	palette->set_default_cursor_shape(CURSOR_POINTING_HAND);
