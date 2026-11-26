@@ -196,7 +196,7 @@ This stage was done before Stage 3C, which is still next.
 - **Story > Scene Builder** was finished earlier in Stage 3B-1 and 3B-1.5 (`fb4c659`).
 - Still open across these pages: undo and redo, a save prompt when the editor closes with unsaved edits, autocomplete while typing, and the Stage 2A restart check.
 
-### Next milestone (immediate): Stage 3C, Maps tab: 48 px top-down RPG map editor
+### Stage 3C, Maps tab: 48 px top-down RPG map editor
 - Goal, from `STUDIO_SPEC.md` "Exploration (RPG) mode":
   - tile maps with 48 px tiles, 50x50 by default and no hard limit
   - ground painted tile by tile; decoration and objects placed freely
@@ -233,22 +233,8 @@ This stage was done before Stage 3C, which is still next.
     - Adds `"res://maps"` to the installment folders, so Initialize creates it and the Assets tab lists it.
     - Adds `_edit_dialogue_from_map(const String &, const String &)`, which switches the Studio tab to `PAGE_STORY` and calls `story_page->edit_dialogue(...)`.
   - **`studio_story_page.h` / `.cpp`:** a new public `edit_dialogue(dialogue_id, owner_id)` that switches to Dialogue Script and opens or prepares that dialogue. `_edit_trigger_dialogue()` now uses it.
-- [ ] Build the editor.
-- [ ] Test on a scratch project:
-  - New, Save and reopen a map, checking the compact grid rows in the JSON
-  - the discard prompt
-  - a tileset with 48 px tiles in the palette
-  - paint, erase and collision with click-and-drag
-  - zoom at 50/100/150%
-  - scrolling a 200x200 map, which only redraws the visible cells
-  - placing each entity kind, with props in pixels
-  - resizing the map, and changing the tile size
-  - the Cast picker
-  - Edit Dialogue from a map trigger, which jumps to Story > Dialogue Script
-  - a project initialized before this stage, where Save Map creates `res://maps`
-  - a broken map file, which can't be overwritten
-- [ ] Commit Stage 3C (stage `studio_maps_page.h` and `.cpp` explicitly).
-- Not in this stage: decoration, objects and above-player tile layers and custom layers (only `ground` is painted; props marked above the player cover "walk behind"), MZ and autotile tilesets, quest markers, RPG sprites drawn on the map, checks that exit targets exist, and undo (including for resizing).
+- [x] Built, tested and committed together with Stage 3C.5 (see below).
+- Not in this stage: decoration, objects and above-player tile layers and custom layers (only `ground` was painted; props marked above the player cover "walk behind"), MZ and autotile tilesets, quest markers, RPG sprites drawn on the map, checks that exit targets exist, and undo (including for resizing). Stage 3C.5 then added multiple tile layers, RPG sprites on the map, and undo for tiles, collision, layers and resizing.
 
 ### Stage 3C.5: tile layers, map navigation, undo / redo, and RPG chibi sprites
 - [x] Spec (`STUDIO_SPEC.md`):
@@ -264,12 +250,251 @@ This stage was done before Stage 3C, which is still next.
     - **New headers:** `core/input/input.h` and `core/templates/hash_map.h`.
   - **Characters tab** (`studio_characters_page.h` / `.cpp`): an "RPG Chibi Sprite Sheet" section below the sidescroller sheet settings, with an RPG Sheet box and Browse (`*.png` in `res://characters`), Columns (default 3), Rows (default 4), a frame-size line and Down / Left / Right / Up frame-0 previews. `rpg_columns` and `rpg_rows` are loaded with defaults and saved.
   - **`studio_editor_plugin.cpp`:** the starter `_example` gains `rpg_columns: 3` and `rpg_rows: 4`.
+- [x] Built: `studio_maps_page.obj`, `studio_characters_page.obj` and `studio_editor_plugin.obj` were compiled at 19:54:24-26, after the last source edit at 19:53:23; `studio_story_page.obj` at 19:22:12, after its last edit at 19:19:32. `bin/godot.windows.editor.x86_64.exe` was linked at 19:54:42. The user ran the build outside this session.
+- [x] Tested by the user. This session didn't launch the editor or inspect map files itself.
+- [x] Committed in `3bb95cb` "Stage 3C: Add top-down RPG map editor, multi-layer tiles, undo/redo, and RPG sprites". The commit includes the explicitly staged new `studio_maps_page.h` and `.cpp`, the Characters, Story page and plugin changes, `STUDIO_SPEC.md` and `STEP_LOG.md`.
+- Not in this stage: undo for entity edits, settings other than size, and layer renames; animated cast on the map.
+
+**Stage 3C and 3C.5 complete and tested.**
+
+### Next milestone: Stage 3D, Play tab: playable sidescroller and RPG runtime with live dialogue and scene/map transitions
+- Goal, from `STUDIO_SPEC.md`:
+  - **Playtest:** a Play button that starts from the current scene; "Start from here with these flags" test presets (chapter, flags, items, location); jumping to any story state.
+  - **Sidescroller runtime:** render scene layers with parallax and opacity, walk the player along `floor_y`, and use spawns, exits (door, screen edge, locked with a message; fade or video transition) and triggers (tripwire, interact, on_enter) that start dialogue.
+  - **RPG runtime:** render map tile layers, smooth free movement in four directions with per-tile collision, props above the player for "walk behind", RPG sprites by facing, and map exits to maps or scenes.
+  - **Live dialogue:** the MZ-style box with portraits, typewriter speeds and tags, voice snippets, choices, `@set` / `@if` flags, and `lock_movement`.
+  - **Mode switching:** keep the time of day and story flags, a short fade on camera cuts, and music that crossfades and resumes per mode; empty `music` keeps the previous track.
+- To decide first:
+  - where the runtime lives: a separate game project made from the installment template (per the spec's "one studio, many installments"), or a runtime scene that the Play tab launches inside the open project
+  - the save and test-preset format (still open in the spec)
+  - how shared code is organized so the editor preview and the game read the same JSON
+  - the player character and controls (keyboard and mouse with rebinding, per the spec)
+  - which parts come first; for example, scene playback with dialogue before RPG maps
+- Still open from earlier: undo for entity edits and the other pages, a save prompt when the editor closes with unsaved edits, autocomplete while typing, and the Stage 2A restart check.
+- [x] Decided and recorded in `STUDIO_SPEC.md` under "Play tab decisions (resolved 2026-11-25)":
+  - The Play tab is an in-editor playtest that only reads `res://data/`, `res://scenes/`, `res://maps/` and `res://dialogue/`. The shipped game's runtime is separate and comes later.
+  - It also records the start target, spawn, player and flag overrides; the sidescroller and top-down modes; trigger, exit and transition rules; and that `@set` changes last for the playtest.
+- [x] Code applied (not built or committed yet):
+  - **New `editor/plugins/studio_play_page.h` / `.cpp`** with `StudioPlayPage`, which inherits `HBoxContainer`, hooked into `PAGE_PLAY` in `studio_editor_plugin.h` / `.cpp`.
+  - **Launch bar:**
+    - Start Target (every scene and map), Spawn (`start` or the first), Player Character (defaults to `rm_char_nova` if it exists, else the first; a previous pick is kept), Play / Restart, Stop (Esc also stops), a debug-overlay toggle, Flag Overrides from `flags.json` with Reset, a status line and the Playtest Log.
+    - The lists refresh when the tab is shown. Play reloads character data but keeps the launch choices.
+  - **Runtime:**
+    - Runs in `_process` only while playing. Keys are read while the 16:9 game view has focus; Play gives it focus and clicking it does too.
+    - **Scenes:** 1920x1080 view, A/D or arrows, a camera that follows, layers placed as in the Scene Builder, story-sheet `walk` / `idle` animation (mirrored with `flip_left`, or `walk_left` / `idle_left`), and a mood stand-in.
+    - **Maps:** 16x9-tile view, WASD or arrows with per-tile collision (feet box, one axis at a time), visible tile layers including legacy `ground`, props below and above the player, and the RPG sheet by facing (walk cycle 0-1-2-1, idle on the middle frame).
+    - **Triggers:** `tripwire` on entry, `interact` with E / Enter / Space, `on_enter` on arrival, and `once` per playtest.
+    - **Exits:** door and locked need E (locked shows its message); screen-edge by walking in. Area changes fade (video transitions fade too) to `target_spawn`.
+    - **Music:** area music, where an empty value keeps the current track.
+  - **Dialogue:**
+    - Same rules as the Dialogue Script preview: `@set`, nested `@if`, `@choice`, every tag, `:VoiceTag:` on one voice channel, 144x144 portraits by expression, `[THOUGHT]`, `[AUTO]`, `[UNSKIPPABLE]`, and `[WAITn]` / `[TEXT_SPEED1..5]` at 60 fps.
+    - Here `[MUSIC]` and `[SFX]` play, `[CAMERA: shake]` shakes the view, and `[FADE_OUT]` / `[FADE_IN]` fade the screen. `lock_movement` freezes the player.
+    - Choices are full-width, word-wrapped buttons stacked in a `VBoxContainer`. The dialogue box grows upward (`GROW_DIRECTION_BEGIN`) so 3-4 long choices stay on screen. Choices can be picked with 1-9 or by clicking. A missing dialogue shows "(Missing dialogue: id)".
+  - **Headers checked in this 4.7.2 tree:** `core/input/input.h`, `core/templates/hash_set.h`, `core/math/math_funcs.h` (`move_toward`, `fmod`), `Control::has_focus` / `set_offset` / `set_v_grow_direction`, `Button::set_autowrap_mode` / `set_text_alignment`, `CanvasItem::draw_set_transform`, `SceneStringName(focus_entered / focus_exited)`, the `Key` values used, and the negative-width flip in `renderer_canvas_cull.cpp:1585/1615`.
 - [ ] Build the editor.
 - [ ] Test:
-  - a legacy single-`ground` map opens as `Ground` and saves as `layers`
-  - add, remove, reorder, rename and hide layers; painting a hidden layer is refused; the JSON has compact rows per layer
-  - Space + drag panning, and Ctrl + wheel zoom keeping the cursor point
-  - undo / redo of strokes, collision, layer changes and a shrink, with both the buttons and Ctrl+Z / Ctrl+Y
-  - RPG sheet preview on the Characters tab; placed cast show the facing row on the map, and edits appear after switching back to Maps
-- [ ] Commit Stage 3C and 3C.5 together (stage `studio_maps_page.h` and `.cpp` explicitly).
-- Not in this stage: undo for entity edits, settings other than size, and layer renames; animated cast on the map.
+  - play a scene and a map from each spawn, with and without flag overrides
+  - sidescroller walking, layers, parallax, mood, and the `walk` / `idle` animations, including facing left
+  - top-down movement against collision walls and the map edge, props walk-behind, and RPG facing rows
+  - tripwire, interact and on_enter triggers, including `once`
+  - door, screen-edge and locked exits between scenes and maps, landing on `target_spawn`
+  - dialogue: portraits, voices, speeds, waits, auto, thought, choices with 1-9 and the mouse (including 3-4 long choices), `@set` carrying over, and lock_movement
+  - Stop, Esc, and leaving the tab, which all stop the playtest and its audio
+- [ ] Commit Stage 3D (stage `studio_play_page.h` and `.cpp` explicitly).
+- Not in this stage: test presets and jumping to a story state, save / load and menus, cutscene video, music crossfade, depth lanes, `walk_in_steps`, quest markers, real mood shaders, key rebinding, and sharing one dialogue player between the Play tab and the Dialogue Script preview (the logic is duplicated for now).
+
+### Stage 3D.5: entity popups, character scale, camera framing and camera commands
+- [x] Spec (`STUDIO_SPEC.md`):
+  - Scene framing: `character_scale`, `camera_zoom`, `camera_offset_y`, plus a cast `scale`.
+  - Map framing: `camera_zoom`, `camera_offset_x`, `camera_offset_y`.
+  - Camera commands in "Dialogue format decisions": `shake`; `zoom <factor>` (a multiplier on the area's `camera_zoom`, where 1.0 is the base); `focus <who>` (`player`, a `character_id`, or a case-insensitive display name); `reset` (factor 1.0, focus on the player, base offsets).
+- [x] Code applied (not built or committed yet):
+  - **Entity lists** (`studio_story_page.*`, `studio_maps_page.*`):
+    - Each list has one flat, full-width **Insert +** row button under it (inserts and selects); the + Add / Remove buttons are gone.
+    - The inline property forms are gone. **Double-clicking** an entry (`item_activated`) opens a modal `AcceptDialog` showing that kind's fields. The per-kind field boxes now live inside the dialog, so the existing live-edit handlers are unchanged.
+    - The popup has a **Delete** button (`add_button(..., "delete")` / `custom_action`), and **Delete** on a selected list entry also removes it.
+    - **Edit Dialogue** sits at the top of the trigger popup and closes it before switching. On the Maps page, prop texture Browse uses its own `EditorFileDialog`, a child of the popup, because a second exclusive window can't open from the main window while the popup is open.
+  - **Story page:**
+    - Scene & Audio gains Character Scale (0.25-4), Camera Zoom (0.5-2.5) and Camera Offset Y (-1080 to 1080 px); the Cast popup gains Scale (0.25-4).
+    - The field table gained a float type (min / max / default are now `double`).
+    - Placed cast boxes draw at `96 x 192 x character_scale x cast.scale`, anchored bottom-center.
+    - New scenes get the keys after `floor_y`, and older files load with the defaults.
+  - **Maps page:** Map Settings gains Camera Zoom (0.5-2.5) and Camera Offset X / Y (pixels), placed in spec key order after `music`, with defaults for older files.
+  - **Play tab** (`studio_play_page.*`):
+    - **Framing:** each area sets `base_zoom` and the base offsets, and resets the zoom factor and focus, snapping the camera into place. The view is the base view / (`base_zoom x script_zoom`). The camera eases toward the focus (scenes center vertically at 540 + `camera_offset_y`; maps use focus + offset), staying inside the area.
+    - **Character scale:** sidescroller players draw at `character_scale`, and placed cast at `character_scale x cast.scale`.
+    - **`_apply_camera_command()`:** handles `shake`, `zoom <factor>` (0.25-4, eased; invalid numbers are logged), `focus <who>`, `reset`, and logs unknown commands. For `focus`, `_resolve_character()` matches an ID, a case-insensitive display name, or the `<name>` in `<installment>_char_<name>`; a character not placed in the area is logged and the focus is kept.
+  - **Dialogue Script** (`studio_dialogue_editor.cpp`): Stage & Audio... adds `[CAMERA: zoom 1.3]`, `[CAMERA: focus player]` and `[CAMERA: reset]`. The preview checks camera commands and logs what they'd do, including whether a `focus` target is an ID or display name in `characters.json`.
+  - **APIs checked:** `AcceptDialog::add_button` and `custom_action`, `ItemList` `item_activated`, `Key::KEY_DELETE`, `Vector2::lerp`, `Math::exp`, `Button::set_flat`.
+- [ ] Build the editor.
+- [ ] Test:
+  - Insert +, double-click to edit, Delete in the popup, and the Delete key, on every kind in both Story and Maps
+  - prop Browse from inside the popup, and Edit Dialogue from the trigger popup
+  - character scale in the Scene Builder and in Play
+  - camera zoom and offsets on scenes and maps
+  - `[CAMERA: zoom 1.3]`, `zoom 1.0`, `focus rm_char_nova`, `focus Nova`, `focus player`, `reset` and `shake` in both modes
+  - older scene and map files load with the defaults
+- [ ] Commit Stage 3D and 3D.5 (stage `studio_play_page.h` and `.cpp` explicitly).
+- Not in this stage: a camera preview in the Scene Builder, cast drawn as sprites in the Scene Builder, and undo for entity deletes.
+
+### Pre-Stage 4, Phase A: Dialogue Editor cleanup and the Event Manager
+- [x] Spec (`STUDIO_SPEC.md`), covering all of pre-Stage 4 (Phases A and B):
+  - The three-pillar workflow: the Scene Builder (Story and Maps tabs) places things, the Event Manager (Events tab) decides what happens, and the Dialogue Editor (Dialogue tab) holds what is said. The tab order is now Story, Maps, Events, Dialogue, Database, Characters, Assets, Cutscenes, Play, and `res://events` is an installment folder.
+  - Scene format: `player_scale` replaces `character_scale` (it scales only the player; older files still load it), scenes gain `props`, a single `start` replaces `spawns`, and triggers use `event_id` with an **Edit Event** button (older `dialogue_id` triggers still play).
+  - New "Universal doors" section: Door IDs (`<inst>_ch<NN>_door_<slug>`) are unique across every scene and map, `target_door` links them, and the Exit popup gets Target Area / Target Door and **Create Return Door**. Maps get the same `start`, door and `event_id` changes.
+  - Dialogue format: conversations only, and the **Title is the ID**, saved as `res://dialogue/<slug>.json`. Renaming moves the file, and older `id` / `scene_id` keys are dropped on save. World-changing tags and `@set` / `@if` still run in older scripts but are no longer offered. Adds the Quick Access outline and the Dialogue Commands popup.
+  - New "Event format decisions" section: event IDs `<inst>_ch<NN>_evt_<slug>`, a flat `commands` list with `if/else/end` and `choice/when/end` blocks, all 32 commands with their parameters, load repairs, the Event Contents list and the Dialogues & Text picker.
+  - The Play tab section now covers running events, doors and mood blending.
+  - New "Studio UI conventions" section: `HSlider` + `SpinBox` pairs, `HSplitContainer` + `PanelContainer` columns, delete confirmations, 30-step undo, and the Layers popup.
+  - Two new Open items: where quest, item, minigame and mood IDs come from, and whether `lock_movement` still matters.
+- [x] Code applied (not built or committed yet):
+  - **New `editor/plugins/studio_events_page.h` / `.cpp`** with `StudioEventsPage`, which inherits `HBoxContainer`, for `PAGE_EVENTS`:
+    - **Layout:** an `HSplitContainer` with two framed `PanelContainer`s. Left: the event list, + New Event, Save Event, Delete Event (asks first) and a status line. Right: Event ID, Title, Notes and Event Contents.
+    - **Loading:** `_normalize_commands()` fills missing parameters, keeps a stray `else` / `when` / `end` as a comment, closes open blocks, and syncs each If's `has_else`. Unknown commands are kept and shown in grey. Repairs are listed in the status line and mark the event as edited.
+    - **Event Contents:** a 2-column `Tree` in row-select mode, with a fold marker (▾ / ▸) and the indented `◆` rows. Rows alternate between two dark stripes and are colored by category. Every body, and the list itself, ends with an empty `◆` row. Folding a block hides its rows through `: End`.
+    - **Editing:**
+      - Double-clicking an empty `◆` row opens the Event Commands popup. Double-clicking a command row opens its editor; Else and When rows open their block's first row.
+      - Insert adds above the selection. Delete asks first; a block is deleted with its contents, and an Else with its body.
+      - Ctrl+Up / Ctrl+Down swap the selection with its neighbor in the same body.
+      - Editing an If or Show Choices adds or removes Else / When rows, and refuses to drop a branch that still has commands.
+    - **Event Commands popup:**
+      - A 3 x 2 grid of framed, color-coded categories holding all 32 commands.
+      - Stop Event, Open Save Screen and Return to Title insert directly.
+      - The rest open a parameter popup built from the `PARAMS` table: an `HSlider` + `SpinBox` sharing one range, `OptionButton`, `CheckBox`, `ColorPickerButton`, a Pick... list for flags, characters and events, and Browse for paths. The Browse `EditorFileDialog` is a child of the popup.
+    - **Dialogues & Text picker:**
+      - A Title box that filters every dialogue Title, with read-only Notes / Outline and a scrollable Script view.
+      - OK applies the title; **Open in Dialogue Editor** applies it and switches to the Dialogue tab.
+      - A row whose title has no dialogue is marked as such.
+    - A public `open_or_prepare(event_id)`, ready for Phase B's Edit Event.
+  - **Dialogue tab** (`studio_dialogue_editor.h` / `.cpp`): now its own Studio tab (`PAGE_DIALOGUE`) instead of a Story mode.
+    - **Title as ID:** the Dialogue ID and Scene ID fields are gone.
+      - Saving needs a title that's unique ignoring case and a slug no other dialogue uses, and writes `res://dialogue/<slug>.json`.
+      - After a rename it removes the old file and counts events that still name the old title.
+      - Loading rebuilds the file in spec key order without `id` / `scene_id`.
+    - **Shared static lookups:** `slugify_title()`, `list_dialogues()`, `find_dialogue_path()` (title first, then the old file-name ID) and `find_events_using()`.
+    - **Dialogue Commands popup:** replaces the seven tag-bar dropdowns. Double-clicking blank space in the script (an empty line, past a line's end, or below the text) opens a folding list: Speaker, Expression, Voice, Timing & Style, Choices & Structure, Flag. Double-clicking a word still selects it.
+    - **Quick Access** (left): a `Tree` with each `@` header and its `# Note:` lines nested under it, plus `(Top)` for notes before the first header. Clicking an entry moves the caret to that line and centers it, including a second click on the same entry.
+    - **Play Section:** replaces the right-side Sections list and plays the section holding the caret.
+    - **Notes:** now a multi-line "Notes / Outline" box.
+    - **Legacy hint:** when an older script uses `@set`, `@if`, `[SFX]`, `[MUSIC]`, `[CAMERA]` or fades, the preview logs a one-time hint naming the matching event command.
+  - **`studio_editor_plugin.h` / `.cpp`:**
+    - Creates the Events and Dialogue pages, adds `res://events` to the installment folders, and forwards the installment ID.
+    - `_open_dialogue(key)` serves Open in Dialogue Editor.
+    - `_edit_dialogue_from_trigger(id, owner)` serves the Story and Maps trigger "Edit Dialogue" until Phase B.
+  - **`studio_story_page.h` / `.cpp`:** the Scene Builder | Dialogue Script mode bar, the embedded dialogue editor and `_set_mode` are gone. Trigger "Edit Dialogue" uses `set_edit_dialogue_callback`, like Maps.
+  - **`studio_maps_page.h`:** comment update only.
+  - **`studio_play_page.cpp`:** `_start_dialogue` resolves dialogues with `StudioDialogueEditor::find_dialogue_path()`, so old `dialogue_id` triggers and title-named files both play.
+  - **Checks in this session:** the patch applied cleanly, braces and parentheses balance in every changed file, every declared method is defined, and line endings stay CRLF.
+  - **APIs checked in this 4.7.2 tree:**
+    - `TextEdit::get_line_column_at_pos` returns `(-1, -1)` past the line end when not clamping
+    - the `gui_input` signal runs before the control's own input handling
+    - `Tree`: `item_mouse_selected`, `item_activated`, `set_allow_reselect`, `get_column_at_position`
+    - `TreeItem`: `set_visible`, `set_custom_bg_color`, `set_metadata`
+    - `Range::share`, `ColorPickerButton` (in `color_picker.h`), `DirAccess::remove_absolute`, `Window::popup_centered_clamped`
+    - `Key::INSERT`, `KEY_DELETE`, `UP`, `DOWN`
+- [ ] Build the editor.
+- [ ] Test:
+  - **Dialogue saving:**
+    - a new dialogue saves as `<title_slug>.json`
+    - renaming the title moves the file and removes the old one
+    - a duplicate title or slug is refused
+    - an old `rm_ch01_dlg_*` file opens and moves on save
+  - **Dialogue Commands popup:** double-clicking an empty line or past a line's end opens the popup and inserts there; double-clicking a word selects it without a popup.
+  - **Quick Access:** nesting and jumping, including clicking the same entry twice, and Play Section.
+  - **Events:**
+    - new, save, delete
+    - insert every command
+    - If with and without Else (turning Else off on a non-empty branch is refused)
+    - Show Choices with 2-4 options, and removing an option
+    - folding and unfolding, stripes after folding, Delete, Insert, and Ctrl+Up / Ctrl+Down across blocks
+  - **Picker:** typing filters the list, the notes and script preview, and Open in Dialogue Editor for both an existing title and a new one.
+  - **Triggers:** Story and Maps "Edit Dialogue" opens the Dialogue tab, and Play still runs old `dialogue_id` triggers.
+- [ ] Commit Phase A (stage `studio_events_page.h` and `.cpp` explicitly).
+- **Not in this phase (Phase B):**
+  - triggers using `event_id` with Edit Event
+  - universal doors and `start`
+  - the Layers popup and scene props
+  - `player_scale`
+  - the UI conventions on Story and Maps
+  - Story undo / redo
+  - running events in the Play tab
+- Event Manager edits have no undo yet.
+
+## Pre-Stage 4, Phase B (applied 2026-11-26, not built)
+
+- [x] Spec: `STUDIO_SPEC.md` records Event Contents mouse-first editing, the 1 px line borders and `HSplitContainer` columns on every tab, Player Size, the single permanent Player block on the Spawns tab, door arrival priority, red Delete buttons with confirmation, and Props as an entity tab (the Layers popup holds layers only).
+- [x] Code (patch applied to the working tree; 12 files, about +3,400 / -580):
+  - **`studio_editor_plugin.h` / `.cpp`:**
+    - `StudioUI`: `make_frame_style()`, `frame()`, `make_columns()`, `style_delete_button()`.
+    - `StudioDoors`: `list_areas()`, `find_area_of_door()`, `find_door_conflicts()`, `add_door_to_file()`.
+    - `StudioDoorPicker`: Target Area, Target Door and Create Return Door, shared by the Story and Maps Exit popups.
+    - The trigger callback is now `_edit_event_from_trigger(event_id, legacy dialogue_id)`, and it shows the Events tab. `_is_area_unsaved(path)` makes Create Return Door refuse a file another tab is editing.
+  - **`studio_events_page.h` / `.cpp`:**
+    - A selection outline on the selected row.
+    - Drag-and-drop reordering, where If and Show Choices blocks move whole and can't be dropped inside themselves.
+    - A right-click menu with Duplicate, Cut, Paste and a red Delete that asks first.
+    - `open_or_prepare(event_id, legacy_dialogue)` starts a new event with a Text command for an older trigger's dialogue.
+  - **`studio_story_page.h` / `.cpp`:**
+    - Player Size (`player_scale`, migrated from `character_scale`) and a Props tab.
+    - The Spawns tab is the Player (`start`, migrated from `spawns`).
+    - Exits use the door picker, and Door IDs must be unique across scenes and maps.
+    - Triggers have `event_id` and an Edit Event button.
+    - A Layers popup (Layers... button, or double-click the open scene).
+    - Slider + SpinBox pairs, red confirmed deletes, and 30-step undo / redo (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z) with edits merged per field within one second.
+    - Framed three-column split.
+  - **`studio_maps_page.h` / `.cpp`:** the same Player block, door picker, Edit Event, Layers popup, sliders, confirmed deletes and frames. `write_map_file()` keeps grids one row per line. Undo still covers tiles and layers only.
+  - **`studio_play_page.h` / `.cpp`:**
+    - Runs `res://events` commands: dialogue, choice / when / end, bubble, flags, counters, quests, items, if / else / end, common events, wait, stop, the camera commands, mood and shader blends, fade, tint and flash, move, set_position, animation, emote, visibility, change_area, music, sfx and cutscene. Minigame, save screen and title screen are logged only.
+    - Door arrival priority, with the arrival door inactive until the player steps out of it.
+    - The launch bar's "Begin At" is the Player start or any door.
+    - Player Size applies to the player only.
+  - **`studio_dialogue_editor.cpp`, `studio_characters_page.cpp`:** framed columns in an `HSplitContainer`.
+  - **Checks:** `git apply --check` was clean; braces, brackets and parentheses balance; declared methods match their definitions (the checker was verified with a planted error); no stale names remain; the engine APIs were checked in this tree.
+  - **Line endings:** these files are LF (`.gitattributes` sets `eol=lf`). The Phase A note above saying CRLF was wrong.
+- [ ] Build the editor (first build covers Stage 3D, 3D.5, Phase A and Phase B).
+- [ ] Test:
+  - **Events:** selection outline; dragging commands and whole blocks (and dropping a block on itself is refused); right-click Duplicate, Cut and Paste, including Paste into another event; Delete asks first.
+  - **Frames and splits:** every tab shows the 1 px frames, and the splitters resize the columns.
+  - **Story:**
+    - an old scene with `character_scale` and several spawns migrates, and the status line says so
+    - Player Size changes only the green Player marker
+    - Props place and draw, behind and in front of the player
+    - the Layers popup works, including Remove with confirmation and placing a layer by clicking while the popup is open
+    - undo / redo after typing, dragging and placing
+  - **Story and Maps:**
+    - the Spawns tab has no Insert +, no Delete, and the Delete key does nothing on the Player
+    - Exit Target Area and Target Door; a duplicate Door ID is refused on save
+    - Create Return Door into a scene, into a map (rows stay one per line), and into the same area; it's refused while the other tab has unsaved edits
+    - Edit Event with an empty `event_id`, and with an older `dialogue_id`
+  - **Play:**
+    - each command, if / else and choice branches, Esc picking a choice's cancel option
+    - change_area, and arriving at a linked door versus the Player start
+    - the arrival door doesn't fire again until stepped out of
+    - older `dialogue_id` triggers still play
+    - an on_enter trigger after a change_area runs once the current event ends
+    - cutscene play and skip
+- [ ] Commit Phases A and B (stage the new files explicitly, including `studio_events_page.*` and `studio_play_page.*`; leave out `CLAUDE.md` and `.claude/`).
+
+## Pre-Stage 4, Phase B fixes (applied 2026-11-26, not built)
+
+- [x] Spec: `STUDIO_SPEC.md` records the Event Contents shortcuts (Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+D, and Copy in the right-click menu), sidescroller zones counting by x only, and the single Save All (Ctrl+S) button with ` *` markers on tabs that have unsaved edits.
+- [x] Code (patch applied to the working tree; 14 files, about +360 / -80):
+  - **Sidescroller doors and triggers (`studio_play_page.cpp`):** the player only moves left and right, so its feet keep the y it started at. The zone test also checked that y against each zone's height. Starting at the Player start (on the floor) missed doors whose boxes end above the floor, while arriving from a map put the player at the door's own y. `_player_in_zone()` now checks only x in scenes; maps still use the tile box.
+  - **Event Contents drag-and-drop (`studio_events_page.cpp`):** `Tree` resets its drop mode to 0 at every drag end, so setting `DROP_MODE_INBETWEEN` once in the constructor worked for one drag only. It's now set in `get_drag_data_fw()` on every drag. Also adds Copy to the right-click menu, and Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+D on the selected row (whole If and Show Choices blocks included).
+  - **Camera zoom creep (`studio_play_page.h` / `.cpp`):** the zoom code was fine. The autowrapped Playtest Log's minimum height grew with each line until the left column stretched the page. The 16:9 view then grew with it, which looked like zooming in. The left column now scrolls, and the log sits in a fixed-height scroll box that follows the newest line.
+  - **Save All (`studio_editor_plugin.*` and the Story, Maps, Events, Dialogue and Characters tabs):**
+    - The per-tab Save buttons are gone. Each `_save_*()` returns bool, and each tab has `save_if_dirty()`, `has_unsaved_changes()` and `set_dirty_callback()`.
+    - The top bar has Save All with a one-line result (the full summary is its tooltip). Tabs with unsaved edits show ` *`.
+    - Ctrl+S is caught in `main_vbox`'s `gui_input`. Save All stops and switches to the first tab whose save is refused.
+- [ ] Build the editor.
+- [ ] Test:
+  - **Sidescroller start:** start Play in a scene and walk into a door, a tripwire and an interact trigger placed above the floor line; they should behave the same as when arriving from a map.
+  - **Drag-and-drop:** drag rows and blocks many times in a row.
+  - **Shortcuts:** Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+D, including on blocks and pasting into another event.
+  - **Zoom:** play a long dialogue; the view size and zoom should stay steady while the log fills.
+  - **Save All:**
+    - ` *` appears and clears on each tab
+    - Ctrl+S works from a text field, a list and a canvas
+    - a duplicate Door ID or an empty Title stops Save All on that tab
+    - the summary shows several saved tabs
+- [ ] Commit Phases A and B with these fixes.

@@ -39,27 +39,29 @@
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
+#include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/themes/editor_scale.h"
 #include "scene/audio/audio_stream_player.h"
 #include "scene/gui/button.h"
 #include "scene/gui/check_box.h"
 #include "scene/gui/dialogs.h"
-#include "scene/gui/flow_container.h"
 #include "scene/gui/grid_container.h"
 #include "scene/gui/item_list.h"
 #include "scene/gui/label.h"
 #include "scene/gui/line_edit.h"
-#include "scene/gui/option_button.h"
 #include "scene/gui/panel_container.h"
 #include "scene/gui/separator.h"
+#include "scene/gui/split_container.h"
 #include "scene/gui/text_edit.h"
 #include "scene/gui/texture_rect.h"
+#include "scene/gui/tree.h"
 #include "scene/main/timer.h"
 #include "scene/resources/style_box_flat.h"
 #include "scene/scene_string_names.h"
 #include "servers/audio/audio_stream.h"
 
 static constexpr const char *DIALOGUE_DIR = "res://dialogue";
+static constexpr const char *EVENTS_DIR = "res://events";
 static constexpr const char *CHARACTERS_PATH = "res://data/characters.json";
 static constexpr const char *FLAGS_PATH = "res://data/flags.json";
 static constexpr int DIALOGUE_SCHEMA_VERSION = 1;
@@ -80,25 +82,27 @@ static bool _is_section_header(const String &p_line) {
 	return p_line.begins_with("@ ");
 }
 
-// Tag bar items: menu text, inserted text, and whether it goes on its own line.
+// Dialogue Commands entries: menu text, inserted text, and whether it goes on its own line.
 struct DialogueSnippet {
 	const char *label;
 	const char *text;
 	bool line_start;
 };
 
-static constexpr const char *PICKER_TITLES[] = { TTRC("Character..."), TTRC("Expression..."), TTRC("Voice..."), TTRC("Timing & Style..."), TTRC("Stage & Audio..."), TTRC("Logic & Notes..."), TTRC("Flag...") };
-static constexpr const char *PICKER_TOOLTIPS[] = {
-	TTRC("Start a line for a character from characters.json."),
-	TTRC("Insert a face change, such as [Happy]."),
-	TTRC("Insert a voice snippet from characters.json, such as :Surprise:."),
-	TTRC("Insert a pause, a typing speed or a line style."),
-	TTRC("Insert a music, sound, camera or fade cue."),
-	TTRC("Insert a section header, note, flag command or choice on its own line."),
-	TTRC("Insert a flag ID from flags.json."),
+// Dialogue Commands popup categories, in display order.
+enum CommandCategory {
+	CATEGORY_SPEAKER,
+	CATEGORY_EXPRESSION,
+	CATEGORY_VOICE,
+	CATEGORY_TIMING,
+	CATEGORY_STRUCTURE,
+	CATEGORY_FLAG,
+	CATEGORY_MAX,
 };
 
-// Always offered in Expression..., before the names found in characters.json.
+static constexpr const char *CATEGORY_TITLES[] = { TTRC("Speaker"), TTRC("Expression"), TTRC("Voice"), TTRC("Timing & Style"), TTRC("Choices & Structure"), TTRC("Flag") };
+
+// Always offered under Expression, before the names found in characters.json.
 static constexpr const char *COMMON_EXPRESSIONS[] = { "Neutral", "Happy", "Sad", "Confused", "Angry", "Surprised" };
 
 static const DialogueSnippet TIMING_SNIPPETS[] = {
@@ -114,21 +118,13 @@ static const DialogueSnippet TIMING_SNIPPETS[] = {
 	{ "[THOUGHT]", "[THOUGHT]", false },
 };
 
-static const DialogueSnippet STAGE_SNIPPETS[] = {
-	{ "[MUSIC: track.ogg]", "[MUSIC: track.ogg]", false },
-	{ "[SFX: sound.ogg]", "[SFX: sound.ogg]", false },
-	{ "[CAMERA: shake]", "[CAMERA: shake]", false },
-	{ "[FADE_OUT]", "[FADE_OUT]", false },
-	{ "[FADE_IN]", "[FADE_IN]", false },
-};
-
-static const DialogueSnippet LOGIC_SNIPPETS[] = {
-	{ "@ Section Title", "@ Section Title", true },
-	{ "# Note", "# ", true },
-	{ "@set flag_id = true", "@set flag_id = true", true },
-	{ "@if flag_id == true", "@if flag_id == true", true },
-	{ "@endif", "@endif", true },
+// World changes (@set / @if, [SFX], [MUSIC], [CAMERA], fades) belong to events, so they aren't offered here.
+// Older scripts that use them still run (see STUDIO_SPEC.md, "Dialogue format decisions").
+static const DialogueSnippet STRUCTURE_SNIPPETS[] = {
+	{ "@choice \"Option\"", "@choice \"Option\"", true },
 	{ "@choice \"Option\" -> set flag_id = true", "@choice \"Option\" -> set flag_id = true", true },
+	{ "@ Section Title", "@ Section Title", true },
+	{ "# Note: ...", "# Note: ", true },
 };
 
 static String _capitalize_first(const String &p_text) {
@@ -140,18 +136,28 @@ static String _get_string(const Dictionary &p_dict, const String &p_key) {
 	return value.get_type() == Variant::STRING ? String(value) : String();
 }
 
-static bool _is_valid_id(const String &p_id) {
-	return p_id.is_valid_ascii_identifier() && p_id == p_id.to_lower();
+// Reads a JSON object file. Returns an empty Dictionary if it's missing or not an object.
+static Dictionary _read_json_object(const String &p_path) {
+	Ref<JSON> json;
+	json.instantiate();
+	if (!FileAccess::exists(p_path) || json->parse(FileAccess::get_file_as_string(p_path)) != OK || json->get_data().get_type() != Variant::DICTIONARY) {
+		return Dictionary();
+	}
+	return json->get_data();
 }
 
-// True if p_id looks like <installment>_ch<NN>_dlg_<slug>.
-static bool _matches_dialogue_pattern(const String &p_id, const String &p_installment_id) {
-	const String prefix = p_installment_id + "_ch";
-	if (p_installment_id.is_empty() || !p_id.begins_with(prefix) || p_id.length() < prefix.length() + 2) {
-		return false;
+// Titles match ignoring case and surrounding spaces.
+static String _title_key(const String &p_title) {
+	return p_title.strip_edges().to_lower();
+}
+
+// "# Note: text" or "# text" -> "text".
+static String _note_text(const String &p_line) {
+	String text = p_line.substr(1).strip_edges();
+	if (text.to_lower().begins_with("note:")) {
+		text = text.substr(5).strip_edges();
 	}
-	const String rest = p_id.substr(prefix.length() + 2);
-	return p_id.substr(prefix.length(), 2).is_valid_int() && rest.begins_with("_dlg_") && rest.length() > String("_dlg_").length();
+	return text;
 }
 
 // Parses "true" or "false" (any case). Returns false in r_ok if it's neither.
@@ -241,7 +247,24 @@ static void _split_dialogue_line(const String &p_line, String &r_speaker, String
 
 void StudioDialogueEditor::_set_dirty(bool p_dirty) {
 	dirty = p_dirty;
-	save_button->set_text(dirty ? TTR("Save Dialogue (unsaved)") : TTR("Save Dialogue"));
+	if (dirty_callback.is_valid()) {
+		dirty_callback.call();
+	}
+}
+
+void StudioDialogueEditor::set_dirty_callback(const Callable &p_callback) {
+	dirty_callback = p_callback;
+}
+
+bool StudioDialogueEditor::save_if_dirty(String &r_summary) {
+	if (!dirty) {
+		return true;
+	}
+	if (!_save_dialogue()) {
+		return false;
+	}
+	r_summary = status_label->get_text();
+	return true;
 }
 
 void StudioDialogueEditor::_set_status(const String &p_text) {
@@ -271,7 +294,7 @@ void StudioDialogueEditor::_load_project_data() {
 			flag_defaults = flags;
 		}
 	}
-	_rebuild_pickers();
+	_rebuild_commands();
 }
 
 // Matches a speaker name to a character: its ID, its display name, or the <name> in <installment>_char_<name>.
@@ -291,21 +314,109 @@ Dictionary StudioDialogueEditor::_find_character(const String &p_name) const {
 }
 
 // ---------------------------------------------------------------------------
+// Shared lookups.
+
+String StudioDialogueEditor::slugify_title(const String &p_title) {
+	const String lower = p_title.strip_edges().to_lower();
+	String slug;
+	bool pending_underscore = false;
+	for (int i = 0; i < lower.length(); i++) {
+		const char32_t c = lower[i];
+		if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			if (pending_underscore && !slug.is_empty()) {
+				slug += "_";
+			}
+			pending_underscore = false;
+			slug += String::chr(c);
+		} else {
+			pending_underscore = true; // A run of anything else becomes one "_", and none at either end.
+		}
+	}
+	return slug.is_empty() ? String("untitled") : slug;
+}
+
+Array StudioDialogueEditor::list_dialogues() {
+	Array result;
+	if (!DirAccess::dir_exists_absolute(DIALOGUE_DIR)) {
+		return result;
+	}
+	PackedStringArray files = DirAccess::get_files_at(DIALOGUE_DIR);
+	files.sort();
+	for (const String &file : files) {
+		if (file.get_extension().to_lower() != "json") {
+			continue;
+		}
+		// Unreadable files are listed by file name, so the Dialogue tab can report what's wrong with them.
+		const String path = String(DIALOGUE_DIR).path_join(file);
+		const Dictionary data = _read_json_object(path);
+		Dictionary entry;
+		const String title = _get_string(data, "title");
+		entry["title"] = title.is_empty() ? file.get_basename() : title;
+		entry["path"] = path;
+		entry["notes"] = data.is_empty() ? TTR("(This file can't be read.)") : _get_string(data, "notes");
+		const Variant script = data.get("script", Array());
+		entry["script"] = script.get_type() == Variant::ARRAY ? Array(script) : Array();
+		result.push_back(entry);
+	}
+	return result;
+}
+
+String StudioDialogueEditor::find_dialogue_path(const String &p_key) {
+	const String key = _title_key(p_key);
+	if (key.is_empty()) {
+		return String();
+	}
+	const Array dialogues = list_dialogues();
+	for (int i = 0; i < dialogues.size(); i++) {
+		const Dictionary entry = dialogues[i];
+		if (_title_key(entry["title"]) == key) {
+			return entry["path"];
+		}
+	}
+	// Older references (a trigger's dialogue_id) name the file.
+	const String legacy = String(DIALOGUE_DIR).path_join(p_key.strip_edges() + ".json");
+	return FileAccess::exists(legacy) ? legacy : String();
+}
+
+PackedStringArray StudioDialogueEditor::find_events_using(const String &p_title) {
+	PackedStringArray result;
+	const String key = _title_key(p_title);
+	if (key.is_empty() || !DirAccess::dir_exists_absolute(EVENTS_DIR)) {
+		return result;
+	}
+	for (const String &file : DirAccess::get_files_at(EVENTS_DIR)) {
+		if (file.get_extension().to_lower() != "json") {
+			continue;
+		}
+		const String path = String(EVENTS_DIR).path_join(file);
+		const Variant commands = _read_json_object(path).get("commands", Array());
+		if (commands.get_type() != Variant::ARRAY) {
+			continue;
+		}
+		const Array list = commands;
+		for (int i = 0; i < list.size(); i++) {
+			if (list[i].get_type() == Variant::DICTIONARY && _get_string(list[i], "cmd") == "dialogue" && _title_key(_get_string(list[i], "title")) == key) {
+				result.push_back(path);
+				break;
+			}
+		}
+	}
+	return result;
+}
+
+// ---------------------------------------------------------------------------
 // Dialogue files.
 
 void StudioDialogueEditor::_refresh_dialogue_list() {
 	dialogue_files.clear();
 	dialogue_list->clear();
 	const bool folder_exists = DirAccess::dir_exists_absolute(DIALOGUE_DIR);
-	if (folder_exists) {
-		PackedStringArray files = DirAccess::get_files_at(DIALOGUE_DIR);
-		files.sort();
-		for (const String &file : files) {
-			if (file.get_extension().to_lower() == "json") {
-				dialogue_files.push_back(String(DIALOGUE_DIR).path_join(file));
-				dialogue_list->add_item(file.get_basename());
-			}
-		}
+	const Array dialogues = list_dialogues();
+	for (int i = 0; i < dialogues.size(); i++) {
+		const Dictionary entry = dialogues[i];
+		dialogue_files.push_back(entry["path"]);
+		dialogue_list->add_item(entry["title"]);
+		dialogue_list->set_item_tooltip(dialogue_list->get_item_count() - 1, entry["path"]);
 	}
 	new_button->set_disabled(!folder_exists);
 	if (!folder_exists) {
@@ -352,63 +463,77 @@ void StudioDialogueEditor::_open_dialogue_file(const String &p_path) {
 		return;
 	}
 
-	dialogue = json->get_data();
-	const Variant lock = dialogue.get("lock_movement", true);
-	dialogue["schema_version"] = dialogue.get("schema_version", DIALOGUE_SCHEMA_VERSION);
-	dialogue["id"] = _get_string(dialogue, "id");
-	dialogue["title"] = _get_string(dialogue, "title");
-	dialogue["scene_id"] = _get_string(dialogue, "scene_id");
+	// Rebuilt in spec key order, then any unknown keys. An older file's "id" and "scene_id" are left
+	// out, so they disappear on the next save (see STUDIO_SPEC.md, "Dialogue format decisions").
+	const Dictionary loaded = json->get_data();
+	const Variant lock = loaded.get("lock_movement", true);
+	const String file_title = _get_string(loaded, "title");
+	dialogue = Dictionary();
+	dialogue["schema_version"] = loaded.get("schema_version", DIALOGUE_SCHEMA_VERSION);
+	dialogue["title"] = file_title.is_empty() ? p_path.get_file().get_basename() : file_title;
 	dialogue["lock_movement"] = lock.get_type() == Variant::BOOL ? bool(lock) : true;
-	dialogue["notes"] = _get_string(dialogue, "notes");
-	dialogue["script"] = dialogue.get("script", Array());
+	dialogue["notes"] = _get_string(loaded, "notes");
+	dialogue["script"] = loaded.get("script", Array());
+	const Array keys = loaded.keys();
+	for (int i = 0; i < keys.size(); i++) {
+		const String key = keys[i];
+		if (!dialogue.has(key) && key != "id" && key != "scene_id") {
+			dialogue[key] = loaded[key];
+		}
+	}
 
 	loaded_path = p_path;
+	loaded_title = dialogue["title"];
 	dialogue_open = true;
 	_fill_fields();
 	_set_dirty(false);
 	_select_loaded_in_list();
-	_set_status(vformat(TTR("Opened %s."), p_path));
+	String status = vformat(TTR("Opened %s."), p_path);
+	if (file_title.is_empty()) {
+		status += "\n" + TTR("It had no title, so its file name is used. Saving keeps it.");
+	} else if (p_path.get_file().get_basename() != slugify_title(file_title)) {
+		status += "\n" + vformat(TTR("Saving moves it to res://dialogue/%s.json, named after its title."), slugify_title(file_title));
+	}
+	_set_status(status);
 }
 
-void StudioDialogueEditor::_create_dialogue(const String &p_id, const String &p_scene_id) {
+void StudioDialogueEditor::_create_dialogue(const String &p_title) {
 	Array script;
-	script.push_back("# " + TTR("Lines starting with # are notes. They never reach the game."));
+	script.push_back("# Note: " + TTR("Lines starting with # are notes. They never reach the game."));
 	script.push_back("");
 
 	// Key order here is the order written to the file (see STUDIO_SPEC.md, "Dialogue format decisions").
 	dialogue = Dictionary();
 	dialogue["schema_version"] = DIALOGUE_SCHEMA_VERSION;
-	dialogue["id"] = p_id;
-	dialogue["title"] = TTR("New Dialogue");
-	dialogue["scene_id"] = p_scene_id;
+	dialogue["title"] = p_title;
 	dialogue["lock_movement"] = true;
 	dialogue["notes"] = "";
 	dialogue["script"] = script;
 
 	loaded_path = String();
+	loaded_title = String();
 	dialogue_open = true;
 	_fill_fields();
 	_set_dirty(true);
 	_select_loaded_in_list();
-	_set_status(vformat(TTR("New dialogue %s. It's saved to res://dialogue/%s.json when you press Save Dialogue."), p_id, p_id));
+	_set_status(vformat(TTR("New dialogue \"%s\". It's saved to res://dialogue/%s.json when you press Save All (Ctrl+S)."), p_title, slugify_title(p_title)));
 }
 
-String StudioDialogueEditor::_next_free_dialogue_id() const {
-	const String prefix = (installment_id.is_empty() ? String("story") : installment_id) + "_ch01_dlg_";
+String StudioDialogueEditor::_next_free_title() const {
 	for (int n = 1;; n++) {
-		const String id = prefix + String::num_int64(n).pad_zeros(2);
-		if (!FileAccess::exists(String(DIALOGUE_DIR).path_join(id + ".json"))) {
-			return id;
+		const String title = n == 1 ? TTR("New Dialogue") : vformat(TTR("New Dialogue %d"), n);
+		if (find_dialogue_path(title).is_empty() && !FileAccess::exists(String(DIALOGUE_DIR).path_join(slugify_title(title) + ".json"))) {
+			return title;
 		}
 	}
 }
 
-void StudioDialogueEditor::_open_or_prepare_now(const String &p_dialogue_id, const String &p_scene_id) {
-	const String path = String(DIALOGUE_DIR).path_join(p_dialogue_id + ".json");
-	if (FileAccess::exists(path)) {
+void StudioDialogueEditor::_open_or_prepare_now(const String &p_key) {
+	const String path = find_dialogue_path(p_key);
+	if (!path.is_empty()) {
 		_open_dialogue_file(path);
 	} else {
-		_create_dialogue(p_dialogue_id, p_scene_id);
+		_create_dialogue(p_key.strip_edges());
 	}
 }
 
@@ -432,7 +557,7 @@ void StudioDialogueEditor::_new_pressed() {
 		discard_dialog->popup_centered();
 		return;
 	}
-	_create_dialogue(_next_free_dialogue_id(), String());
+	_create_dialogue(_next_free_title());
 }
 
 void StudioDialogueEditor::_discard_confirmed() {
@@ -442,32 +567,49 @@ void StudioDialogueEditor::_discard_confirmed() {
 	if (action == PENDING_OPEN && pending_index >= 0 && pending_index < dialogue_files.size()) {
 		_open_dialogue_file(dialogue_files[pending_index]);
 	} else if (action == PENDING_NEW) {
-		_create_dialogue(_next_free_dialogue_id(), String());
+		_create_dialogue(_next_free_title());
 	} else if (action == PENDING_PREPARE) {
-		_open_or_prepare_now(pending_prepare_id, pending_prepare_scene_id);
+		_open_or_prepare_now(pending_prepare_key);
 	}
 }
 
-void StudioDialogueEditor::_save_dialogue() {
+bool StudioDialogueEditor::_save_dialogue() {
 	if (!dialogue_open) {
-		return;
+		return false;
 	}
-	const String id = dialogue["id"];
-	if (!_is_valid_id(id)) {
-		EditorNode::get_singleton()->show_warning(vformat(TTR("Dialogue ID \"%s\" isn't valid. Use lowercase letters, digits and _, and don't start with a digit."), id), TTR("Dialogue Not Saved"));
-		return;
+	const String title = String(dialogue["title"]).strip_edges();
+	if (title.is_empty()) {
+		EditorNode::get_singleton()->show_warning(TTR("Give the dialogue a Title. The Title is how events find it."), TTR("Dialogue Not Saved"));
+		return false;
 	}
-	const String path = String(DIALOGUE_DIR).path_join(id + ".json");
-	if (FileAccess::exists(path) && path != loaded_path) {
-		EditorNode::get_singleton()->show_warning(vformat(TTR("%s already exists. Choose another Dialogue ID."), path), TTR("Dialogue Not Saved"));
-		return;
+	// The Title is the ID: no other dialogue may use it (ignoring case), or a title with the same file name.
+	const String path = String(DIALOGUE_DIR).path_join(slugify_title(title) + ".json");
+	const Array others = list_dialogues();
+	for (int i = 0; i < others.size(); i++) {
+		const Dictionary other = others[i];
+		const String other_path = other["path"];
+		if (other_path == loaded_path) {
+			continue;
+		}
+		if (_title_key(other["title"]) == _title_key(title)) {
+			EditorNode::get_singleton()->show_warning(vformat(TTR("%s already has the title \"%s\". Titles must be unique."), other_path, String(other["title"])), TTR("Dialogue Not Saved"));
+			return false;
+		}
+		if (other_path == path) {
+			EditorNode::get_singleton()->show_warning(vformat(TTR("\"%s\" would be saved as %s, which \"%s\" already uses. Change the title."), title, path, String(other["title"])), TTR("Dialogue Not Saved"));
+			return false;
+		}
 	}
+	if (!DirAccess::dir_exists_absolute(DIALOGUE_DIR)) {
+		DirAccess::make_dir_recursive_absolute(DIALOGUE_DIR);
+	}
+	dialogue["title"] = title;
 
 	Error err = OK;
 	Ref<FileAccess> file = FileAccess::open(path, FileAccess::WRITE, &err);
 	if (file.is_null() || !file->store_string(JSON::stringify(dialogue, "\t", false) + "\n")) {
 		EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't write %s (error %d)."), path, file.is_null() ? err : ERR_FILE_CANT_WRITE));
-		return;
+		return false;
 	}
 	file->close();
 	if (EditorFileSystem::get_singleton()) {
@@ -476,17 +618,30 @@ void StudioDialogueEditor::_save_dialogue() {
 
 	String status = vformat(TTR("Saved %s."), path);
 	if (!loaded_path.is_empty() && loaded_path != path) {
-		status += "\n" + vformat(TTR("The ID changed, so this was saved as a new file. %s is still there."), loaded_path);
+		// The title changed the file name: the new file is written, so the old one can go.
+		const Error remove_err = DirAccess::remove_absolute(loaded_path);
+		if (remove_err == OK) {
+			if (EditorFileSystem::get_singleton()) {
+				EditorFileSystem::get_singleton()->update_file(loaded_path);
+			}
+			status += "\n" + vformat(TTR("Moved from %s."), loaded_path);
+		} else {
+			status += "\n" + vformat(TTR("Couldn't remove the old file %s (error %d). Delete it by hand."), loaded_path, remove_err);
+		}
 	}
-	if (!_matches_dialogue_pattern(id, installment_id)) {
-		// The naming rule is a convention, so it's a reminder and doesn't block saving.
-		status += "\n" + vformat(TTR("The ID doesn't follow the %s_ch<NN>_dlg_<slug> naming rule."), installment_id.is_empty() ? String("<installment>") : installment_id);
+	if (!loaded_title.is_empty() && _title_key(loaded_title) != _title_key(title)) {
+		const int using_old = find_events_using(loaded_title).size();
+		if (using_old > 0) {
+			status += "\n" + vformat(TTR("%d event(s) still name the old title \"%s\". Update them in the Events tab."), using_old, loaded_title);
+		}
 	}
 	loaded_path = path;
+	loaded_title = title;
 	clean_script_text = script_edit->get_text();
 	_set_dirty(false);
 	_refresh_dialogue_list();
 	_set_status(status);
+	return true;
 }
 
 void StudioDialogueEditor::_export_pressed() {
@@ -497,7 +652,7 @@ void StudioDialogueEditor::_export_pressed() {
 	file_dialog->set_title(TTRC("Export Script as Text"));
 	file_dialog->set_file_mode(FileDialog::FILE_MODE_SAVE_FILE);
 	file_dialog->set_current_dir(ProjectSettings::get_singleton()->globalize_path(DIALOGUE_DIR));
-	file_dialog->set_current_file(String(dialogue["id"]) + ".txt");
+	file_dialog->set_current_file(slugify_title(dialogue["title"]) + ".txt");
 	file_dialog->popup_file_dialog();
 }
 
@@ -531,7 +686,7 @@ void StudioDialogueEditor::_file_selected(const String &p_path) {
 		}
 		script_edit->set_text(text.replace("\r\n", "\n"));
 		_script_changed();
-		_set_status(vformat(TTR("Imported %s. Press Save Dialogue to keep it."), p_path));
+		_set_status(vformat(TTR("Imported %s. Press Save All (Ctrl+S) to keep it."), p_path));
 	}
 }
 
@@ -540,65 +695,69 @@ void StudioDialogueEditor::_file_selected(const String &p_path) {
 
 void StudioDialogueEditor::_fill_fields() {
 	editor_column->set_visible(dialogue_open);
-	save_button->set_disabled(!dialogue_open);
 	export_button->set_disabled(!dialogue_open);
 	import_button->set_disabled(!dialogue_open);
 	_clear_preview();
 	if (!dialogue_open) {
-		notes_list->clear();
+		outline_tree->clear();
 		return;
 	}
 	updating_fields = true;
-	id_edit->set_text(dialogue["id"]);
 	title_edit->set_text(dialogue["title"]);
-	scene_id_edit->set_text(dialogue["scene_id"]);
 	lock_movement_check->set_pressed_no_signal(dialogue["lock_movement"]);
 	notes_edit->set_text(dialogue["notes"]);
 	const PackedStringArray lines = Variant(dialogue["script"]);
 	clean_script_text = String("\n").join(lines);
 	script_edit->set_text(clean_script_text);
 	updating_fields = false;
-	_rebuild_notes();
+	_rebuild_outline();
 }
 
-void StudioDialogueEditor::_add_picker_item(int p_picker, const String &p_label, const String &p_text, bool p_line_start) {
-	OptionButton *picker = pickers[p_picker];
-	picker->add_item(p_label);
-	Dictionary item;
-	item["text"] = p_text;
-	item["line_start"] = p_line_start;
-	picker->set_item_metadata(picker->get_item_count() - 1, item);
-}
-
-void StudioDialogueEditor::_add_picker_placeholder(int p_picker, const String &p_label) {
-	pickers[p_picker]->add_item(p_label);
-	pickers[p_picker]->set_item_disabled(pickers[p_picker]->get_item_count() - 1, true);
-}
-
-void StudioDialogueEditor::_rebuild_pickers() {
-	for (int p = 0; p < PICKER_MAX; p++) {
-		pickers[p]->clear();
-		pickers[p]->add_item(PICKER_TITLES[p]); // Item 0: the title; picking anything else inserts it.
+// Fills the Dialogue Commands popup: one folding category per kind, with entries from characters.json,
+// flags.json and the fixed snippet tables.
+void StudioDialogueEditor::_rebuild_commands() {
+	commands_tree->clear();
+	TreeItem *root = commands_tree->create_item();
+	TreeItem *categories[CATEGORY_MAX] = {};
+	for (int c = 0; c < CATEGORY_MAX; c++) {
+		categories[c] = commands_tree->create_item(root);
+		categories[c]->set_text(0, TTRGET(CATEGORY_TITLES[c]));
+		categories[c]->set_selectable(0, false);
+		categories[c]->set_custom_color(0, Color(1.0, 0.85, 0.4));
 	}
+	const auto add_entry = [&](int p_category, const String &p_label, const String &p_text, bool p_line_start) {
+		TreeItem *item = commands_tree->create_item(categories[p_category]);
+		item->set_text(0, p_label);
+		Dictionary snippet;
+		snippet["text"] = p_text;
+		snippet["line_start"] = p_line_start;
+		item->set_metadata(0, snippet);
+	};
+	const auto add_placeholder = [&](int p_category, const String &p_label) {
+		TreeItem *item = commands_tree->create_item(categories[p_category]);
+		item->set_text(0, p_label);
+		item->set_selectable(0, false);
+		item->set_custom_color(0, Color(0.6, 0.6, 0.6));
+	};
 
 	// Characters, and the expression and voice names they use (no duplicates, ignoring case).
 	PackedStringArray expressions_seen;
 	for (const char *expression : COMMON_EXPRESSIONS) {
-		_add_picker_item(PICKER_EXPRESSION, vformat("[%s]", expression), vformat("[%s]", expression), false);
+		add_entry(CATEGORY_EXPRESSION, vformat("[%s]", expression), vformat("[%s]", expression), false);
 		expressions_seen.push_back(String(expression).to_lower());
 	}
 	PackedStringArray voices_seen;
 	for (int i = 0; i < characters.size(); i++) {
 		const Dictionary character = characters[i];
 		const String name = _get_string(character, "display_name").is_empty() ? _get_string(character, "id") : _get_string(character, "display_name");
-		_add_picker_item(PICKER_CHARACTER, name, name + ": ", true);
+		add_entry(CATEGORY_SPEAKER, name + ":", name + ": ", true);
 
 		const Variant expressions_value = character.get("expressions", Dictionary());
 		const Array expression_names = expressions_value.get_type() == Variant::DICTIONARY ? Dictionary(expressions_value).keys() : Array();
 		for (int j = 0; j < expression_names.size(); j++) {
 			const String expression = _capitalize_first(expression_names[j]);
 			if (!expression.is_empty() && !expressions_seen.has(expression.to_lower())) {
-				_add_picker_item(PICKER_EXPRESSION, vformat("[%s]", expression), vformat("[%s]", expression), false);
+				add_entry(CATEGORY_EXPRESSION, vformat("[%s]", expression), vformat("[%s]", expression), false);
 				expressions_seen.push_back(expression.to_lower());
 			}
 		}
@@ -608,67 +767,79 @@ void StudioDialogueEditor::_rebuild_pickers() {
 		for (int j = 0; j < voice_tags.size(); j++) {
 			const String tag = _capitalize_first(voice_tags[j]);
 			if (tag.is_valid_ascii_identifier() && !voices_seen.has(tag.to_lower())) {
-				_add_picker_item(PICKER_VOICE, vformat(":%s:", tag), vformat(":%s:", tag), false);
+				add_entry(CATEGORY_VOICE, vformat(":%s:", tag), vformat(":%s:", tag), false);
 				voices_seen.push_back(tag.to_lower());
 			}
 		}
 	}
 	if (characters.is_empty()) {
-		_add_picker_placeholder(PICKER_CHARACTER, TTR("(none in characters.json)"));
+		add_placeholder(CATEGORY_SPEAKER, TTR("(none in characters.json)"));
 	}
 	if (voices_seen.is_empty()) {
-		_add_picker_placeholder(PICKER_VOICE, TTR("(no voices in characters.json)"));
+		add_placeholder(CATEGORY_VOICE, TTR("(no voices in characters.json)"));
 	}
-
 	for (const DialogueSnippet &snippet : TIMING_SNIPPETS) {
-		_add_picker_item(PICKER_TIMING, snippet.label, snippet.text, snippet.line_start);
+		add_entry(CATEGORY_TIMING, snippet.label, snippet.text, snippet.line_start);
 	}
-	for (const DialogueSnippet &snippet : STAGE_SNIPPETS) {
-		_add_picker_item(PICKER_STAGE, snippet.label, snippet.text, snippet.line_start);
+	for (const DialogueSnippet &snippet : STRUCTURE_SNIPPETS) {
+		add_entry(CATEGORY_STRUCTURE, snippet.label, snippet.text, snippet.line_start);
 	}
-	for (const DialogueSnippet &snippet : LOGIC_SNIPPETS) {
-		_add_picker_item(PICKER_LOGIC, snippet.label, snippet.text, snippet.line_start);
-	}
-
 	const Array flags = flag_defaults.keys();
 	for (int i = 0; i < flags.size(); i++) {
-		_add_picker_item(PICKER_FLAG, flags[i], flags[i], false);
+		add_entry(CATEGORY_FLAG, flags[i], flags[i], false);
 	}
 	if (flags.is_empty()) {
-		_add_picker_placeholder(PICKER_FLAG, TTR("(none in flags.json)"));
-	}
-
-	for (int p = 0; p < PICKER_MAX; p++) {
-		pickers[p]->select(0);
+		add_placeholder(CATEGORY_FLAG, TTR("(none in flags.json)"));
 	}
 }
 
-void StudioDialogueEditor::_rebuild_notes() {
-	notes_list->clear();
-	note_lines.clear();
-	sections_list->clear();
-	section_lines.clear();
+// Quick Access: each "@ " header is a top-level entry and the # notes after it are nested under it.
+// Notes before the first header go under "(Top)". Item metadata is the script line index.
+void StudioDialogueEditor::_rebuild_outline() {
+	outline_tree->clear();
+	TreeItem *root = outline_tree->create_item();
+	TreeItem *current_header = nullptr;
 	for (int i = 0; i < script_edit->get_line_count(); i++) {
 		const String line = script_edit->get_line(i).strip_edges();
-		if (line.begins_with("#")) {
-			notes_list->add_item(vformat("%d: %s", i + 1, line.substr(1).strip_edges()));
-			note_lines.push_back(i);
-		} else if (_is_section_header(line)) {
-			sections_list->add_item(vformat("%d: %s", i + 1, line.substr(2).strip_edges()));
-			section_lines.push_back(i);
+		if (_is_section_header(line)) {
+			current_header = outline_tree->create_item(root);
+			current_header->set_text(0, vformat("@ %s", line.substr(2).strip_edges()));
+			current_header->set_tooltip_text(0, vformat(TTR("Line %d"), i + 1));
+			current_header->set_custom_color(0, Color(1.0, 0.85, 0.4));
+			current_header->set_metadata(0, i);
+		} else if (line.begins_with("#")) {
+			if (!current_header) {
+				current_header = outline_tree->create_item(root);
+				current_header->set_text(0, TTR("(Top)"));
+				current_header->set_metadata(0, 0);
+			}
+			TreeItem *note = outline_tree->create_item(current_header);
+			note->set_text(0, vformat("# %s", _note_text(line)));
+			note->set_tooltip_text(0, vformat(TTR("Line %d"), i + 1));
+			note->set_custom_color(0, Color(0.6, 0.8, 0.6));
+			note->set_metadata(0, i);
 		}
 	}
 }
 
-void StudioDialogueEditor::_info_text_changed(const String &p_text) {
+void StudioDialogueEditor::_title_changed(const String &p_text) {
 	if (updating_fields || !dialogue_open) {
 		return;
 	}
-	dialogue["id"] = id_edit->get_text().strip_edges();
-	dialogue["title"] = title_edit->get_text().strip_edges();
-	dialogue["scene_id"] = scene_id_edit->get_text().strip_edges();
-	dialogue["notes"] = notes_edit->get_text().strip_edges();
+	dialogue["title"] = p_text.strip_edges();
 	_set_dirty(true);
+}
+
+void StudioDialogueEditor::_notes_changed() {
+	if (updating_fields || !dialogue_open) {
+		return;
+	}
+	// TextEdit can report set_text() a frame late, so only a real difference counts as an edit.
+	const String notes = notes_edit->get_text();
+	if (notes != String(dialogue["notes"])) {
+		dialogue["notes"] = notes;
+		_set_dirty(true);
+	}
 }
 
 void StudioDialogueEditor::_lock_movement_toggled(bool p_pressed) {
@@ -693,28 +864,59 @@ void StudioDialogueEditor::_script_changed() {
 	if (text != clean_script_text) {
 		_set_dirty(true);
 	}
-	_rebuild_notes();
+	_rebuild_outline();
 }
 
-void StudioDialogueEditor::_note_selected(int p_index) {
-	if (p_index < 0 || p_index >= note_lines.size()) {
+// Double-clicking blank space (an empty line, after a line's end, or below the text) opens the
+// Dialogue Commands popup. Double-clicking on words still selects the word.
+void StudioDialogueEditor::_script_gui_input(const Ref<InputEvent> &p_event) {
+	const Ref<InputEventMouseButton> mb = p_event;
+	if (mb.is_null() || !mb->is_pressed() || !mb->is_double_click() || mb->get_button_index() != MouseButton::LEFT || !dialogue_open) {
 		return;
 	}
-	script_edit->set_caret_line(note_lines[p_index]);
+	const Point2i exact = script_edit->get_line_column_at_pos(mb->get_position(), false, false);
+	if (exact.x != -1) {
+		return; // On text: TextEdit selects the word.
+	}
+	const Point2i clamped = script_edit->get_line_column_at_pos(mb->get_position(), true, true);
+	command_line = clamped.y;
+	command_column = script_edit->get_line(command_line).length();
+	script_edit->accept_event(); // The signal runs before TextEdit's own input, so this stops the word selection.
+	_load_project_data(); // Pick up new characters, voices and flags.
+	commands_dialog->popup_centered_clamped(Size2(360, 480) * EDSCALE, 0.8);
+	commands_tree->grab_focus();
+}
+
+void StudioDialogueEditor::_outline_selected() {
+	TreeItem *item = outline_tree->get_selected();
+	if (item) {
+		_jump_to_line(item->get_metadata(0));
+	}
+}
+
+void StudioDialogueEditor::_jump_to_line(int p_line) {
+	if (p_line < 0 || p_line >= script_edit->get_line_count()) {
+		return;
+	}
+	script_edit->set_caret_line(p_line);
 	script_edit->set_caret_column(0);
 	script_edit->center_viewport_to_caret();
 	script_edit->grab_focus();
 }
 
-// Jumps to the header and plays only that section.
-void StudioDialogueEditor::_section_selected(int p_index) {
-	if (p_index < 0 || p_index >= section_lines.size()) {
+// Double-click (or OK) on an entry in the Dialogue Commands popup inserts it where the script was double-clicked.
+void StudioDialogueEditor::_command_activated() {
+	TreeItem *item = commands_tree->get_selected();
+	if (!item || item->get_metadata(0).get_type() != Variant::DICTIONARY) {
 		return;
 	}
-	script_edit->set_caret_line(section_lines[p_index]);
-	script_edit->set_caret_column(0);
-	script_edit->center_viewport_to_caret();
-	_play_from(section_lines[p_index], true);
+	const Dictionary snippet = item->get_metadata(0);
+	commands_dialog->hide();
+	if (command_line >= 0 && command_line < script_edit->get_line_count()) {
+		script_edit->set_caret_line(command_line);
+		script_edit->set_caret_column(command_column);
+	}
+	_insert_snippet(snippet["text"], snippet["line_start"]);
 }
 
 void StudioDialogueEditor::_insert_snippet(const String &p_text, bool p_line_start) {
@@ -726,17 +928,6 @@ void StudioDialogueEditor::_insert_snippet(const String &p_text, bool p_line_sta
 	script_edit->insert_text_at_caret((needs_newline ? "\n" : "") + p_text);
 	script_edit->grab_focus();
 	_script_changed();
-}
-
-// Inserts the picked item, then goes back to the title so the same item can be picked again.
-void StudioDialogueEditor::_picker_selected(int p_index, int p_picker) {
-	OptionButton *picker = pickers[p_picker];
-	const Variant item = p_index > 0 ? picker->get_item_metadata(p_index) : Variant();
-	if (item.get_type() == Variant::DICTIONARY) {
-		const Dictionary snippet = item;
-		_insert_snippet(snippet["text"], snippet["line_start"]);
-	}
-	picker->select(0);
 }
 
 // ---------------------------------------------------------------------------
@@ -760,6 +951,7 @@ void StudioDialogueEditor::_clear_preview() {
 	auto_wait_ticks = 0;
 	section_mode = false;
 	section_title = String();
+	legacy_hint_logged = false;
 	run_lines.clear();
 	run_pc = 0;
 	run_character = Dictionary();
@@ -779,8 +971,28 @@ void StudioDialogueEditor::_clear_preview() {
 	preview_log_label->set_text(String());
 }
 
+// World changes in a dialogue still run, but new scripts should use the matching event command.
+void StudioDialogueEditor::_legacy_hint(const String &p_what, const String &p_event_command) {
+	if (legacy_hint_logged) {
+		return;
+	}
+	legacy_hint_logged = true;
+	_log(vformat(TTR("Line %d: %s still works here, but new scripts should use the Events tab's \"%s\" command."), run_line_number, p_what, p_event_command));
+}
+
 void StudioDialogueEditor::_play_pressed() {
 	_play_from(0, false);
+}
+
+// Plays the section holding the caret: from the nearest "@ " header at or above it, to the next one.
+void StudioDialogueEditor::_play_section_pressed() {
+	for (int i = script_edit->get_caret_line(); i >= 0; i--) {
+		if (_is_section_header(script_edit->get_line(i).strip_edges())) {
+			_play_from(i, true);
+			return;
+		}
+	}
+	_play_from(0, false); // No header above the caret: the "(Top)" part plays from the start.
 }
 
 // Plays from line 0, or from the line after a section header when p_section is true.
@@ -852,6 +1064,8 @@ void StudioDialogueEditor::_run_until_pause() {
 			continue;
 		}
 		if (line.begins_with("@set ")) {
+			run_line_number = line_number;
+			_legacy_hint("@set", TTR("Set Flag..."));
 			String flag;
 			bool value = false;
 			if (_parse_flag_assignment(line.substr(5), "=", flag, value)) {
@@ -866,6 +1080,8 @@ void StudioDialogueEditor::_run_until_pause() {
 			continue;
 		}
 		if (line.begins_with("@if ")) {
+			run_line_number = line_number;
+			_legacy_hint("@if", TTR("If Condition..."));
 			String flag;
 			bool value = false;
 			if (!_parse_flag_assignment(line.substr(4), "==", flag, value)) {
@@ -1100,23 +1316,43 @@ void StudioDialogueEditor::_apply_event(const TextEvent &p_event) {
 			}
 			break;
 		case EVENT_SFX:
+			_legacy_hint("[SFX: ...]", TTR("Play SFX..."));
 			_log(vformat(TTR("Line %d: SFX %s (not played in the preview)"), run_line_number, p_event.value));
 			break;
-		case EVENT_CAMERA:
-			_log(vformat(TTR("Line %d: camera %s (not shown in the preview)"), run_line_number, p_event.value));
-			break;
+		case EVENT_CAMERA: {
+			_legacy_hint("[CAMERA: ...]", TTR("Camera Zoom... / Camera Focus... / Camera Shake... / Camera Reset"));
+			// The preview has no camera, so check the command and describe what the Play tab will do.
+			const String command = p_event.value.strip_edges();
+			const String lower = command.to_lower();
+			if (lower == "shake" || lower == "reset") {
+				_log(vformat(TTR("Line %d: camera %s (not shown in the preview)"), run_line_number, lower));
+			} else if (lower.begins_with("zoom ")) {
+				const String factor = command.substr(5).strip_edges();
+				_log(factor.is_valid_float() ? vformat(TTR("Line %d: camera zoom x%s of the area's base zoom (not shown in the preview)"), run_line_number, factor) : vformat(TTR("Line %d: [CAMERA: zoom %s] needs a number, such as 1.3."), run_line_number, factor));
+			} else if (lower.begins_with("focus ")) {
+				// <who> matches a character_id or a display name (case-insensitive), like speaker names.
+				const String who = command.substr(6).strip_edges();
+				const bool known = who.to_lower() == "player" || !_find_character(who).is_empty();
+				_log(known ? vformat(TTR("Line %d: camera focus %s (not shown in the preview)"), run_line_number, who) : vformat(TTR("Line %d: camera focus \"%s\" isn't a character ID or name in characters.json."), run_line_number, who));
+			} else {
+				_log(vformat(TTR("Line %d: unknown camera command \"%s\". Use shake, zoom <factor>, focus <who> or reset."), run_line_number, command));
+			}
+		} break;
 		case EVENT_AUTO:
 			auto_advance = true;
 			break;
 		case EVENT_THOUGHT:
 			break; // Styled for the whole line in _start_line().
 		case EVENT_MUSIC:
+			_legacy_hint("[MUSIC: ...]", TTR("Play/Fade Music..."));
 			_log(vformat(TTR("Line %d: music %s (not played in the preview)"), run_line_number, p_event.value));
 			break;
 		case EVENT_FADE_OUT:
+			_legacy_hint("[FADE_OUT]", TTR("Fade Screen Out/In"));
 			_log(vformat(TTR("Line %d: fade out (not shown in the preview)"), run_line_number));
 			break;
 		case EVENT_FADE_IN:
+			_legacy_hint("[FADE_IN]", TTR("Fade Screen Out/In"));
 			_log(vformat(TTR("Line %d: fade in (not shown in the preview)"), run_line_number));
 			break;
 		case EVENT_VOICE:
@@ -1311,29 +1547,32 @@ void StudioDialogueEditor::set_installment_id(const String &p_installment_id) {
 	}
 }
 
-void StudioDialogueEditor::open_or_prepare(const String &p_dialogue_id, const String &p_scene_id) {
-	const String path = String(DIALOGUE_DIR).path_join(p_dialogue_id + ".json");
-	if (path == loaded_path && dialogue_open) {
-		return; // Already open.
+void StudioDialogueEditor::open_or_prepare(const String &p_key) {
+	const String path = find_dialogue_path(p_key);
+	if (dialogue_open && ((!path.is_empty() && path == loaded_path) || (loaded_path.is_empty() && _title_key(dialogue["title"]) == _title_key(p_key)))) {
+		return; // Already open (saved, or the unsaved new one with this title).
 	}
 	if (dirty) {
 		pending_action = PENDING_PREPARE;
-		pending_prepare_id = p_dialogue_id;
-		pending_prepare_scene_id = p_scene_id;
+		pending_prepare_key = p_key;
 		discard_dialog->popup_centered();
 		return;
 	}
-	_open_or_prepare_now(p_dialogue_id, p_scene_id);
+	_open_or_prepare_now(p_key);
 }
 
 StudioDialogueEditor::StudioDialogueEditor() {
-	// Left column: dialogue browser and notes.
+	// Three framed columns with draggable splits, so the side columns can be narrowed for the script.
+	HSplitContainer *columns = StudioUI::make_columns();
+	add_child(columns);
+
+	// Left column: dialogue browser and the Quick Access outline.
 	VBoxContainer *left = memnew(VBoxContainer);
-	left->set_custom_minimum_size(Size2(220, 0) * EDSCALE);
-	add_child(left);
+	left->set_custom_minimum_size(Size2(180, 0) * EDSCALE);
+	columns->add_child(StudioUI::frame(left));
 
 	Label *list_heading = memnew(Label);
-	list_heading->set_text(TTRC("Dialogue"));
+	list_heading->set_text(TTRC("Dialogues"));
 	left->add_child(list_heading);
 
 	dialogue_list = memnew(ItemList);
@@ -1346,9 +1585,6 @@ StudioDialogueEditor::StudioDialogueEditor() {
 	new_button->connect(SceneStringName(pressed), callable_mp(this, &StudioDialogueEditor::_new_pressed));
 	left->add_child(new_button);
 
-	save_button = memnew(Button);
-	save_button->connect(SceneStringName(pressed), callable_mp(this, &StudioDialogueEditor::_save_dialogue));
-	left->add_child(save_button);
 
 	HBoxContainer *text_buttons = memnew(HBoxContainer);
 	left->add_child(text_buttons);
@@ -1361,7 +1597,7 @@ StudioDialogueEditor::StudioDialogueEditor() {
 	import_button = memnew(Button);
 	import_button->set_text(TTRC("Import .txt"));
 	import_button->set_h_size_flags(SIZE_EXPAND_FILL);
-	import_button->set_tooltip_text(TTRC("Replace the script with a proofread text file. Nothing is saved until you press Save Dialogue."));
+	import_button->set_tooltip_text(TTRC("Replace the script with a proofread text file. Nothing is saved until you press Save All (Ctrl+S)."));
 	import_button->connect(SceneStringName(pressed), callable_mp(this, &StudioDialogueEditor::_import_pressed));
 	text_buttons->add_child(import_button);
 
@@ -1370,25 +1606,27 @@ StudioDialogueEditor::StudioDialogueEditor() {
 	left->add_child(status_label);
 
 	left->add_child(memnew(HSeparator));
-	Label *notes_heading = memnew(Label);
-	notes_heading->set_text(TTRC("Notes in Script"));
-	left->add_child(notes_heading);
-	notes_list = memnew(ItemList);
-	notes_list->set_custom_minimum_size(Size2(0, 120) * EDSCALE);
-	notes_list->set_tooltip_text(TTRC("Click a note to jump to its line."));
-	notes_list->connect(SceneStringName(item_selected), callable_mp(this, &StudioDialogueEditor::_note_selected));
-	left->add_child(notes_list);
+	Label *outline_heading = memnew(Label);
+	outline_heading->set_text(TTRC("Quick Access"));
+	left->add_child(outline_heading);
+	outline_tree = memnew(Tree);
+	outline_tree->set_hide_root(true);
+	outline_tree->set_allow_reselect(true); // Clicking the selected entry again jumps again.
+	outline_tree->set_custom_minimum_size(Size2(0, 160) * EDSCALE);
+	outline_tree->set_tooltip_text(TTRC("@ headers, with their # notes under them. Click one to jump to its line."));
+	outline_tree->connect("item_selected", callable_mp(this, &StudioDialogueEditor::_outline_selected));
+	left->add_child(outline_tree);
 
-	// Center column: dialogue info, tag bar and script editor.
+	// Center column: dialogue info and script editor.
 	VBoxContainer *center = memnew(VBoxContainer);
 	center->set_h_size_flags(SIZE_EXPAND_FILL);
 	center->set_stretch_ratio(2);
-	add_child(center);
+	columns->add_child(StudioUI::frame(center));
 	editor_column = center;
 
 	GridContainer *info = memnew(GridContainer);
 	info->set_columns(4);
-	center->add_child(info);
+	center->add_child(StudioUI::frame(info));
 	const auto add_info = [&](const String &p_label, Control *p_field) {
 		Label *label = memnew(Label);
 		label->set_text(p_label);
@@ -1396,64 +1634,56 @@ StudioDialogueEditor::StudioDialogueEditor() {
 		p_field->set_h_size_flags(SIZE_EXPAND_FILL);
 		info->add_child(p_field);
 	};
-	id_edit = memnew(LineEdit);
-	id_edit->set_placeholder("rm_ch01_dlg_dorm_wake");
-	id_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioDialogueEditor::_info_text_changed));
-	add_info(TTRC("Dialogue ID"), id_edit);
 	title_edit = memnew(LineEdit);
-	title_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioDialogueEditor::_info_text_changed));
+	title_edit->set_placeholder(TTRC("Dorm Wake-Up"));
+	title_edit->set_tooltip_text(TTRC("The Title is this dialogue's ID: events find it by Title. It's saved as res://dialogue/<title_in_snake_case>.json."));
+	title_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioDialogueEditor::_title_changed));
 	add_info(TTRC("Title"), title_edit);
-	scene_id_edit = memnew(LineEdit);
-	scene_id_edit->set_placeholder("rm_ch01_scene_dorm_room");
-	scene_id_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioDialogueEditor::_info_text_changed));
-	add_info(TTRC("Scene ID"), scene_id_edit);
 	lock_movement_check = memnew(CheckBox);
 	lock_movement_check->set_text(TTRC("Player can't move during this dialogue"));
 	lock_movement_check->connect(SceneStringName(toggled), callable_mp(this, &StudioDialogueEditor::_lock_movement_toggled));
 	add_info(TTRC("Lock Movement"), lock_movement_check);
 
-	HBoxContainer *notes_row = memnew(HBoxContainer);
-	center->add_child(notes_row);
 	Label *notes_label = memnew(Label);
-	notes_label->set_text(TTRC("Dialogue Notes"));
-	notes_row->add_child(notes_label);
-	notes_edit = memnew(LineEdit);
-	notes_edit->set_h_size_flags(SIZE_EXPAND_FILL);
-	notes_edit->set_placeholder(TTRC("Author notes for this dialogue (never exported to the game)"));
-	notes_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioDialogueEditor::_info_text_changed));
-	notes_row->add_child(notes_edit);
+	notes_label->set_text(TTRC("Notes / Outline"));
+	center->add_child(notes_label);
+	notes_edit = memnew(TextEdit);
+	notes_edit->set_custom_minimum_size(Size2(0, 64) * EDSCALE);
+	notes_edit->set_line_wrapping_mode(TextEdit::LINE_WRAPPING_BOUNDARY);
+	notes_edit->set_placeholder(TTRC("What happens in this conversation. Shown in the Event Manager's dialogue picker, never in the game."));
+	notes_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioDialogueEditor::_notes_changed));
+	center->add_child(notes_edit);
 
-	// Tag bar: seven categorized dropdowns. Wraps on narrow screens.
-	HFlowContainer *tag_bar = memnew(HFlowContainer);
-	center->add_child(tag_bar);
-	for (int p = 0; p < PICKER_MAX; p++) {
-		pickers[p] = memnew(OptionButton);
-		pickers[p]->set_tooltip_text(PICKER_TOOLTIPS[p]);
-		pickers[p]->connect(SceneStringName(item_selected), callable_mp(this, &StudioDialogueEditor::_picker_selected).bind(p));
-		tag_bar->add_child(pickers[p]);
-	}
-
+	Label *script_hint = memnew(Label);
+	script_hint->set_text(TTRC("Script (double-click blank space for Dialogue Commands)"));
+	center->add_child(script_hint);
 	script_edit = memnew(TextEdit);
 	script_edit->set_v_size_flags(SIZE_EXPAND_FILL);
-	script_edit->set_placeholder(TTRC("Nova [Happy]: Good morning![WAIT60] Ready?\n@choice \"Yes\" -> set rm_ch01_ready = true\n# Notes start with #"));
+	script_edit->set_placeholder(TTRC("@ Waking Up\n# Note: Nova is still half asleep.\nNova [Happy]: Good morning![WAIT60] Ready?\n@choice \"Yes\" -> set rm_ch01_ready = true"));
 	script_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioDialogueEditor::_script_changed));
+	script_edit->connect(SceneStringName(gui_input), callable_mp(this, &StudioDialogueEditor::_script_gui_input));
 	center->add_child(script_edit);
 
 	// Right column: live MZ-style dialogue box.
 	VBoxContainer *right = memnew(VBoxContainer);
 	right->set_h_size_flags(SIZE_EXPAND_FILL);
-	add_child(right);
+	columns->add_child(StudioUI::frame(right));
 
 	Label *preview_heading = memnew(Label);
 	preview_heading->set_text(TTRC("Preview"));
 	right->add_child(preview_heading);
 
 	HBoxContainer *preview_buttons = memnew(HBoxContainer);
-	right->add_child(preview_buttons);
+	right->add_child(StudioUI::frame(preview_buttons)); // Toolbar.
 	play_button = memnew(Button);
 	play_button->set_text(TTRC("Play / Restart"));
 	play_button->connect(SceneStringName(pressed), callable_mp(this, &StudioDialogueEditor::_play_pressed));
 	preview_buttons->add_child(play_button);
+	play_section_button = memnew(Button);
+	play_section_button->set_text(TTRC("Play Section"));
+	play_section_button->set_tooltip_text(TTRC("Play the section the caret is in, up to the next \"@ \" header."));
+	play_section_button->connect(SceneStringName(pressed), callable_mp(this, &StudioDialogueEditor::_play_section_pressed));
+	preview_buttons->add_child(play_section_button);
 	next_button = memnew(Button);
 	next_button->set_text(TTRC("Next / Advance"));
 	next_button->set_tooltip_text(TTRC("Shows the rest of the line, or moves to the next one."));
@@ -1496,15 +1726,6 @@ StudioDialogueEditor::StudioDialogueEditor() {
 	choice_box = memnew(VBoxContainer);
 	right->add_child(choice_box);
 
-	Label *sections_heading = memnew(Label);
-	sections_heading->set_text(TTRC("Sections"));
-	right->add_child(sections_heading);
-	sections_list = memnew(ItemList);
-	sections_list->set_custom_minimum_size(Size2(0, 90) * EDSCALE);
-	sections_list->set_tooltip_text(TTRC("Click a section to jump to it and play it, up to the next \"@ \" header."));
-	sections_list->connect(SceneStringName(item_selected), callable_mp(this, &StudioDialogueEditor::_section_selected));
-	right->add_child(sections_list);
-
 	right->add_child(memnew(HSeparator));
 	Label *log_heading = memnew(Label);
 	log_heading->set_text(TTRC("Preview Log"));
@@ -1523,6 +1744,18 @@ StudioDialogueEditor::StudioDialogueEditor() {
 	voice_player = memnew(AudioStreamPlayer);
 	add_child(voice_player);
 
+	// Dialogue Commands popup: categories fold; double-click an entry (or select it and press Insert).
+	commands_dialog = memnew(AcceptDialog);
+	commands_dialog->set_title(TTRC("Dialogue Commands"));
+	commands_dialog->set_ok_button_text(TTRC("Insert"));
+	commands_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioDialogueEditor::_command_activated));
+	add_child(commands_dialog);
+	commands_tree = memnew(Tree);
+	commands_tree->set_hide_root(true);
+	commands_tree->set_v_size_flags(SIZE_EXPAND_FILL);
+	commands_tree->connect("item_activated", callable_mp(this, &StudioDialogueEditor::_command_activated));
+	commands_dialog->add_child(commands_tree);
+
 	file_dialog = memnew(EditorFileDialog);
 	file_dialog->set_access(FileDialog::ACCESS_FILESYSTEM); // Proofreading copies can live outside the project.
 	file_dialog->add_filter("*.txt", TTRC("Text Files"));
@@ -1537,6 +1770,6 @@ StudioDialogueEditor::StudioDialogueEditor() {
 	add_child(discard_dialog);
 
 	_set_dirty(false);
-	_rebuild_pickers();
+	_rebuild_commands();
 	_fill_fields();
 }

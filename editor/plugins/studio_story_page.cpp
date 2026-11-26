@@ -37,13 +37,13 @@
 #include "core/io/resource_loader.h"
 #include "core/math/math_funcs.h"
 #include "core/object/callable_mp.h"
+#include "core/os/os.h"
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
-#include "editor/plugins/studio_dialogue_editor.h"
+#include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioDoors, StudioDoorPicker.
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/aspect_ratio_container.h"
-#include "scene/gui/base_button.h"
 #include "scene/gui/button.h"
 #include "scene/gui/check_box.h"
 #include "scene/gui/control.h"
@@ -53,11 +53,14 @@
 #include "scene/gui/label.h"
 #include "scene/gui/line_edit.h"
 #include "scene/gui/option_button.h"
+#include "scene/gui/panel_container.h"
 #include "scene/gui/scroll_container.h"
 #include "scene/gui/separator.h"
 #include "scene/gui/slider.h"
 #include "scene/gui/spin_box.h"
+#include "scene/gui/split_container.h"
 #include "scene/gui/tab_container.h"
+#include "scene/main/viewport.h"
 #include "scene/resources/font.h"
 #include "scene/scene_string_names.h"
 
@@ -75,11 +78,19 @@ static constexpr int LAYER_MIN_OFFSET_Y = -2160;
 static constexpr int LAYER_MAX_OFFSET_Y = 2160;
 static constexpr double LAYER_MIN_SCALE = 0.05;
 static constexpr double LAYER_MAX_SCALE = 10.0;
+static constexpr double MIN_PLAYER_SCALE = 0.25;
+static constexpr double MAX_PLAYER_SCALE = 4.0;
+static constexpr int DEFAULT_START_X = 240;
+static constexpr double MIN_CAMERA_ZOOM = 0.5;
+static constexpr double MAX_CAMERA_ZOOM = 2.5;
 
-// Field specs for the four entity kinds. Positions (x, y) are the bottom-center point, in scene pixels.
+// Field specs for the five entity kinds. Positions (x, y) are the bottom-center point, in scene pixels.
 enum StoryFieldType {
 	FIELD_TEXT,
+	FIELD_TEXTURE, // A PNG path, with Browse.
+	FIELD_DOOR, // target_door, edited with the shared Target Area / Target Door picker.
 	FIELD_INT,
+	FIELD_FLOAT,
 	FIELD_BOOL,
 	FIELD_ENUM,
 	FIELD_CHARACTER, // An ID from res://data/characters.json.
@@ -89,9 +100,9 @@ struct StoryFieldSpec {
 	const char *key;
 	const char *label;
 	StoryFieldType type;
-	int min_value;
-	int max_value;
-	int default_value; // For FIELD_INT and FIELD_BOOL. -1 for "y" means the scene's floor_y.
+	double min_value;
+	double max_value;
+	double default_value; // For FIELD_INT, FIELD_FLOAT and FIELD_BOOL. -1 for "y" means the scene's floor_y.
 	const char *options; // For FIELD_ENUM: comma-separated; the first is the default.
 };
 
@@ -100,11 +111,21 @@ static const StoryFieldSpec CAST_FIELDS[] = {
 	{ "x", TTRC("X"), FIELD_INT, 0, MAX_SCENE_WIDTH, 960, "" },
 	{ "y", TTRC("Y"), FIELD_INT, 0, VIEW_HEIGHT, -1, "" },
 	{ "facing", TTRC("Facing"), FIELD_ENUM, 0, 0, 0, "right,left" },
+	{ "scale", TTRC("Scale"), FIELD_FLOAT, 0.25, 4.0, 1.0, "" }, // The member's own size; Player Size doesn't change it.
 };
 
-static const StoryFieldSpec SPAWN_FIELDS[] = {
+static const StoryFieldSpec PROP_FIELDS[] = {
 	{ "id", TTRC("ID"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "texture", TTRC("Texture"), FIELD_TEXTURE, 0, 0, 0, "" },
 	{ "x", TTRC("X"), FIELD_INT, 0, MAX_SCENE_WIDTH, 960, "" },
+	{ "y", TTRC("Y"), FIELD_INT, 0, VIEW_HEIGHT, -1, "" },
+	{ "scale", TTRC("Scale"), FIELD_FLOAT, LAYER_MIN_SCALE, LAYER_MAX_SCALE, 1.0, "" },
+	{ "in_front", TTRC("In Front of Player"), FIELD_BOOL, 0, 0, 0, "" },
+};
+
+// The Player (scene["start"]). It has no ID: there's only ever one.
+static const StoryFieldSpec SPAWN_FIELDS[] = {
+	{ "x", TTRC("X"), FIELD_INT, 0, MAX_SCENE_WIDTH, DEFAULT_START_X, "" },
 	{ "y", TTRC("Y"), FIELD_INT, 0, VIEW_HEIGHT, -1, "" },
 	{ "walk_in_steps", TTRC("Walk-In Steps"), FIELD_INT, 0, 64, 0, "" },
 };
@@ -116,8 +137,7 @@ static const StoryFieldSpec EXIT_FIELDS[] = {
 	{ "y", TTRC("Y"), FIELD_INT, 0, VIEW_HEIGHT, -1, "" },
 	{ "width", TTRC("Width"), FIELD_INT, 1, MAX_SCENE_WIDTH, 120, "" },
 	{ "height", TTRC("Height"), FIELD_INT, 1, VIEW_HEIGHT, 240, "" },
-	{ "target_scene", TTRC("Target Scene"), FIELD_TEXT, 0, 0, 0, "" },
-	{ "target_spawn", TTRC("Target Spawn"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "target_door", TTRC("Target Door"), FIELD_DOOR, 0, 0, 0, "" },
 	{ "locked_message", TTRC("Locked Message"), FIELD_TEXT, 0, 0, 0, "" },
 	{ "transition", TTRC("Transition"), FIELD_ENUM, 0, 0, 0, "fade,video" },
 	{ "transition_video", TTRC("Transition Video"), FIELD_TEXT, 0, 0, 0, "" },
@@ -130,7 +150,7 @@ static const StoryFieldSpec TRIGGER_FIELDS[] = {
 	{ "y", TTRC("Y"), FIELD_INT, 0, VIEW_HEIGHT, -1, "" },
 	{ "width", TTRC("Width"), FIELD_INT, 1, MAX_SCENE_WIDTH, 160, "" },
 	{ "height", TTRC("Height"), FIELD_INT, 1, VIEW_HEIGHT, 240, "" },
-	{ "dialogue_id", TTRC("Dialogue ID"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "event_id", TTRC("Event ID"), FIELD_TEXT, 0, 0, 0, "" }, // An older trigger's dialogue_id is kept as-is.
 	{ "once", TTRC("Once"), FIELD_BOOL, 0, 0, 1, "" },
 };
 
@@ -143,6 +163,8 @@ static StoryFieldList _get_fields(int p_kind) {
 	switch (p_kind) {
 		case StudioStoryPage::KIND_CHARACTER:
 			return { CAST_FIELDS, int(std_size(CAST_FIELDS)) };
+		case StudioStoryPage::KIND_PROP:
+			return { PROP_FIELDS, int(std_size(PROP_FIELDS)) };
 		case StudioStoryPage::KIND_SPAWN:
 			return { SPAWN_FIELDS, int(std_size(SPAWN_FIELDS)) };
 		case StudioStoryPage::KIND_EXIT:
@@ -152,11 +174,12 @@ static StoryFieldList _get_fields(int p_kind) {
 	}
 }
 
-// Scene file key, tab title, ID prefix and preview color for each kind.
-static constexpr const char *KIND_KEYS[] = { "characters", "spawns", "exits", "triggers" };
-static constexpr const char *KIND_TITLES[] = { TTRC("Cast"), TTRC("Spawns"), TTRC("Exits"), TTRC("Triggers") };
-static constexpr const char *KIND_ID_PREFIXES[] = { "", "spawn", "exit", "trigger" };
-static const Color KIND_COLORS[] = { Color(0.35, 0.6, 1.0), Color(0.35, 0.9, 0.45), Color(1.0, 0.6, 0.2), Color(0.75, 0.45, 1.0) };
+// Scene file key, tab title, ID prefix and preview color for each kind. The Player is scene["start"], one
+// Dictionary rather than a list. Exit IDs are Door IDs, made by _add_entity.
+static constexpr const char *KIND_KEYS[] = { "characters", "props", "start", "exits", "triggers" };
+static constexpr const char *KIND_TITLES[] = { TTRC("Cast"), TTRC("Props"), TTRC("Spawns"), TTRC("Exits"), TTRC("Triggers") };
+static constexpr const char *KIND_ID_PREFIXES[] = { "", "prop", "", "", "trigger" };
+static const Color KIND_COLORS[] = { Color(0.35, 0.6, 1.0), Color(0.9, 0.9, 0.5), Color(0.35, 0.9, 0.45), Color(1.0, 0.6, 0.2), Color(0.75, 0.45, 1.0) };
 
 // Mood effects and presets. An amount of 0 means the effect is off in that preset.
 static constexpr const char *MOOD_EFFECTS[] = { "vignette", "fog", "dust", "rain", "color_grade", "glow" };
@@ -234,13 +257,18 @@ static void _normalize_entity(Dictionary &r_entity, int p_kind, int p_floor_y) {
 		const StoryFieldSpec &field = list.fields[i];
 		switch (field.type) {
 			case FIELD_TEXT:
+			case FIELD_TEXTURE:
+			case FIELD_DOOR:
 			case FIELD_CHARACTER:
 				r_entity[field.key] = _get_string(r_entity, field.key);
 				break;
 			case FIELD_INT: {
-				const int default_value = field.default_value < 0 ? p_floor_y : field.default_value;
-				r_entity[field.key] = CLAMP(_get_int(r_entity, field.key, default_value), field.min_value, field.max_value);
+				const int default_value = field.default_value < 0 ? p_floor_y : int(field.default_value);
+				r_entity[field.key] = CLAMP(_get_int(r_entity, field.key, default_value), int(field.min_value), int(field.max_value));
 			} break;
+			case FIELD_FLOAT:
+				r_entity[field.key] = CLAMP(_get_float(r_entity, field.key, field.default_value), field.min_value, field.max_value);
+				break;
 			case FIELD_BOOL:
 				r_entity[field.key] = _get_bool(r_entity, field.key, field.default_value != 0);
 				break;
@@ -296,7 +324,7 @@ static String _check_scene_structure(const Variant &p_data) {
 		return TTR("The file isn't a JSON object.");
 	}
 	const Dictionary data = p_data;
-	const char *list_keys[] = { "layers", "characters", "spawns", "exits", "triggers" };
+	const char *list_keys[] = { "layers", "props", "characters", "spawns", "exits", "triggers" };
 	for (const char *key : list_keys) {
 		if (!data.has(key)) {
 			continue;
@@ -314,10 +342,16 @@ static String _check_scene_structure(const Variant &p_data) {
 	if (data.has("mood") && data["mood"].get_type() != Variant::DICTIONARY) {
 		return TTR("\"mood\" isn't an object.");
 	}
+	if (data.has("start") && data["start"].get_type() != Variant::DICTIONARY) {
+		return TTR("\"start\" isn't an object.");
+	}
 	return String();
 }
 
-static void _normalize_scene(Dictionary &r_scene) {
+// Brings a scene up to the current format and returns a note about what changed (empty if nothing
+// worth mentioning): character_scale becomes player_scale, spawns become the single start.
+static String _normalize_scene(Dictionary &r_scene) {
+	String note;
 	r_scene["schema_version"] = _get_int(r_scene, "schema_version", SCENE_SCHEMA_VERSION);
 	r_scene["id"] = _get_string(r_scene, "id");
 	r_scene["title"] = _get_string(r_scene, "title");
@@ -325,6 +359,12 @@ static void _normalize_scene(Dictionary &r_scene) {
 	r_scene["width"] = CLAMP(_get_int(r_scene, "width", VIEW_WIDTH), VIEW_WIDTH, MAX_SCENE_WIDTH);
 	const int floor_y = CLAMP(_get_int(r_scene, "floor_y", DEFAULT_FLOOR_Y), 0, VIEW_HEIGHT);
 	r_scene["floor_y"] = floor_y;
+	// Player Size. An older file's character_scale becomes player_scale and isn't written back.
+	const double player_scale = r_scene.has("player_scale") ? _get_float(r_scene, "player_scale", 1.0) : _get_float(r_scene, "character_scale", 1.0);
+	r_scene["player_scale"] = CLAMP(player_scale, MIN_PLAYER_SCALE, MAX_PLAYER_SCALE);
+	r_scene.erase("character_scale");
+	r_scene["camera_zoom"] = CLAMP(_get_float(r_scene, "camera_zoom", 1.0), MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM);
+	r_scene["camera_offset_y"] = CLAMP(_get_int(r_scene, "camera_offset_y", 0), -VIEW_HEIGHT, VIEW_HEIGHT);
 	r_scene["music"] = _get_string(r_scene, "music");
 
 	Dictionary mood = r_scene.get("mood", Dictionary());
@@ -338,7 +378,33 @@ static void _normalize_scene(Dictionary &r_scene) {
 	}
 	r_scene["layers"] = layers;
 
+	// The single Player start. Older files' spawns load as start (the one named "start", else the first).
+	Dictionary start;
+	if (r_scene.get("start", Variant()).get_type() == Variant::DICTIONARY) {
+		start = r_scene["start"];
+	} else {
+		const Array spawns = r_scene.get("spawns", Array());
+		for (int i = 0; i < spawns.size(); i++) {
+			if (start.is_empty() || _get_string(spawns[i], "id") == "start") {
+				start = Dictionary(spawns[i]).duplicate();
+			}
+		}
+		if (spawns.size() > 1) {
+			note = vformat(TTR("This scene had %d spawns. Doors now bring the player to other doors, so only the Player start is kept; the others are dropped when you save."), spawns.size());
+		}
+		start.erase("id");
+		if (start.is_empty()) {
+			start["x"] = DEFAULT_START_X;
+		}
+	}
+	r_scene.erase("spawns");
+	_normalize_entity(start, StudioStoryPage::KIND_SPAWN, floor_y);
+	r_scene["start"] = start;
+
 	for (int kind = 0; kind < StudioStoryPage::KIND_MAX; kind++) {
+		if (kind == StudioStoryPage::KIND_SPAWN) {
+			continue;
+		}
 		Array entities = r_scene.get(KIND_KEYS[kind], Array());
 		for (int i = 0; i < entities.size(); i++) {
 			Dictionary entity = entities[i];
@@ -346,6 +412,21 @@ static void _normalize_scene(Dictionary &r_scene) {
 		}
 		r_scene[KIND_KEYS[kind]] = entities;
 	}
+
+	// Spec key order first, then any keys Studio doesn't know, so converted files save tidily.
+	const char *ordered_keys[] = { "schema_version", "id", "title", "chapter", "width", "floor_y", "player_scale", "camera_zoom", "camera_offset_y", "music", "mood", "layers", "props", "characters", "start", "exits", "triggers" };
+	Dictionary ordered;
+	for (const char *key : ordered_keys) {
+		ordered[key] = r_scene[key];
+	}
+	const Array keys = r_scene.keys();
+	for (int i = 0; i < keys.size(); i++) {
+		if (!ordered.has(keys[i])) {
+			ordered[keys[i]] = r_scene[keys[i]];
+		}
+	}
+	r_scene = ordered;
+	return note;
 }
 
 static String _entity_label(const Dictionary &p_entity, int p_kind) {
@@ -355,12 +436,17 @@ static String _entity_label(const Dictionary &p_entity, int p_kind) {
 			const String id = _get_string(p_entity, "character_id");
 			return vformat("%s @ (%d, %d)", id.is_empty() ? TTR("(no character)") : id, position.x, position.y);
 		}
+		case StudioStoryPage::KIND_SPAWN:
+			return vformat(TTR("Player @ (%d, %d)"), position.x, position.y);
 		case StudioStoryPage::KIND_EXIT: {
-			const String target = _get_string(p_entity, "target_scene");
-			return vformat("%s (%s) -> %s", _get_string(p_entity, "id"), _get_string(p_entity, "type"), target.is_empty() ? "?" : target);
+			const String target = _get_string(p_entity, "target_door");
+			return vformat("%s (%s) -> %s", _get_string(p_entity, "id"), _get_string(p_entity, "type"), target.is_empty() ? TTR("(not linked)") : target);
 		}
-		case StudioStoryPage::KIND_TRIGGER:
-			return vformat("%s (%s)", _get_string(p_entity, "id"), _get_string(p_entity, "type"));
+		case StudioStoryPage::KIND_TRIGGER: {
+			const String event_id = _get_string(p_entity, "event_id");
+			const String legacy = _get_string(p_entity, "dialogue_id");
+			return vformat("%s (%s) -> %s", _get_string(p_entity, "id"), _get_string(p_entity, "type"), !event_id.is_empty() ? event_id : (legacy.is_empty() ? TTR("(no event)") : vformat(TTR("old dialogue %s"), legacy)));
+		}
 		default:
 			return vformat("%s @ (%d, %d)", _get_string(p_entity, "id"), position.x, position.y);
 	}
@@ -399,17 +485,44 @@ static GridContainer *_make_grid(Control *p_parent) {
 	return grid;
 }
 
-static void _add_heading(Control *p_parent, const String &p_text) {
-	p_parent->add_child(memnew(HSeparator));
+// A numeric field as an HSlider + SpinBox pair sharing one range (Range::share), so both drag and typing
+// work. Signals stay connected to the SpinBox; the slider moves the same shared value.
+static Control *_with_slider(SpinBox *p_spin) {
+	HBoxContainer *row = memnew(HBoxContainer);
+	HSlider *slider = memnew(HSlider);
+	slider->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+	slider->set_v_size_flags(Control::SIZE_SHRINK_CENTER);
+	slider->set_custom_minimum_size(Size2(80, 0) * EDSCALE);
+	p_spin->share(slider); // The slider takes the SpinBox's range and value.
+	row->add_child(slider);
+	p_spin->set_h_size_flags(Control::SIZE_FILL);
+	p_spin->set_custom_minimum_size(Size2(96, 0) * EDSCALE);
+	row->add_child(p_spin);
+	return row;
+}
+
+// A titled inspector section in its own 1 px frame. Returns the box to fill.
+static VBoxContainer *_make_section(Control *p_parent, const String &p_title) {
+	VBoxContainer *section = memnew(VBoxContainer);
 	Label *heading = memnew(Label);
-	heading->set_text(p_text);
-	p_parent->add_child(heading);
+	heading->set_text(p_title);
+	section->add_child(heading);
+	p_parent->add_child(StudioUI::frame(section));
+	return section;
 }
 
 // ---------------------------------------------------------------------------
 // Helpers.
 
 Array StudioStoryPage::_get_entities(int p_kind) const {
+	if (p_kind == KIND_SPAWN) {
+		// The Player is the only spawn. The Array holds scene["start"] itself, so edits write through.
+		Array player;
+		if (scene.get("start", Variant()).get_type() == Variant::DICTIONARY) {
+			player.push_back(scene["start"]);
+		}
+		return player;
+	}
 	return scene.get(KIND_KEYS[p_kind], Array());
 }
 
@@ -439,7 +552,58 @@ int StudioStoryPage::_get_floor_y() const {
 
 void StudioStoryPage::_set_dirty(bool p_dirty) {
 	dirty = p_dirty;
-	save_button->set_text(dirty ? TTR("Save Scene (unsaved)") : TTR("Save Scene"));
+	if (dirty_callback.is_valid()) {
+		dirty_callback.call();
+	}
+}
+
+void StudioStoryPage::set_dirty_callback(const Callable &p_callback) {
+	dirty_callback = p_callback;
+}
+
+bool StudioStoryPage::save_if_dirty(String &r_summary) {
+	if (!dirty) {
+		return true;
+	}
+	if (!_save_scene()) {
+		return false;
+	}
+	r_summary = status_label->get_text();
+	return true;
+}
+
+// The focused control, in whichever Studio window has focus, so typing in one field (or dragging one
+// slider) merges into one undo step.
+ObjectID StudioStoryPage::_get_focus_source() const {
+	const Window *windows[] = { entity_dialog, layers_dialog };
+	for (const Window *window : windows) {
+		if (window && window->is_visible() && window->has_focus()) {
+			const Control *focus = window->gui_get_focus_owner();
+			return focus ? focus->get_instance_id() : ObjectID();
+		}
+	}
+	const Control *focus = get_viewport() ? get_viewport()->gui_get_focus_owner() : nullptr;
+	return focus ? focus->get_instance_id() : ObjectID();
+}
+
+// Called after every edit: records the scene as it was before it (merging rapid edits to one field)
+// and marks the scene unsaved.
+void StudioStoryPage::_scene_changed() {
+	const uint64_t now = OS::get_singleton()->get_ticks_msec();
+	const ObjectID source = _get_focus_source();
+	const bool merge = source.is_valid() && source == last_change_source && now - last_change_msec < UNDO_MERGE_MSEC && !undo_stack.is_empty();
+	if (!merge && !committed.is_empty()) {
+		undo_stack.push_back(committed);
+		if (undo_stack.size() > MAX_UNDO) {
+			undo_stack.remove_at(0);
+		}
+	}
+	redo_stack.clear();
+	committed = scene.duplicate(true);
+	last_change_msec = now;
+	last_change_source = source;
+	_update_undo_buttons();
+	_set_dirty(true);
 }
 
 void StudioStoryPage::_set_status(const String &p_text) {
@@ -525,13 +689,14 @@ void StudioStoryPage::_open_scene_file(const String &p_path) {
 	}
 
 	scene = json->get_data();
-	_normalize_scene(scene);
+	const String note = _normalize_scene(scene);
 	loaded_path = p_path;
 	scene_open = true;
 	_set_dirty(false);
+	_reset_undo();
 	_fill_all();
 	_select_loaded_scene_in_list();
-	_set_status(vformat(TTR("Opened %s."), p_path));
+	_set_status(note.is_empty() ? vformat(TTR("Opened %s."), p_path) : vformat(TTR("Opened %s."), p_path) + "\n" + note);
 }
 
 void StudioStoryPage::_create_new_scene() {
@@ -544,13 +709,10 @@ void StudioStoryPage::_create_new_scene() {
 		}
 	}
 
-	Dictionary spawn;
-	spawn["id"] = "start";
-	spawn["x"] = 240;
-	spawn["y"] = DEFAULT_FLOOR_Y;
-	spawn["walk_in_steps"] = 0;
-	Array spawns;
-	spawns.push_back(spawn);
+	Dictionary start;
+	start["x"] = DEFAULT_START_X;
+	start["y"] = DEFAULT_FLOOR_Y;
+	start["walk_in_steps"] = 0;
 
 	// Key order here is the order written to the scene file (see STUDIO_SPEC.md, "Scene format decisions").
 	scene = Dictionary();
@@ -560,20 +722,25 @@ void StudioStoryPage::_create_new_scene() {
 	scene["chapter"] = 1;
 	scene["width"] = VIEW_WIDTH;
 	scene["floor_y"] = DEFAULT_FLOOR_Y;
+	scene["player_scale"] = 1.0;
+	scene["camera_zoom"] = 1.0;
+	scene["camera_offset_y"] = 0;
 	scene["music"] = "";
 	scene["mood"] = _make_mood(0);
 	scene["layers"] = Array();
+	scene["props"] = Array();
 	scene["characters"] = Array();
-	scene["spawns"] = spawns;
+	scene["start"] = start;
 	scene["exits"] = Array();
 	scene["triggers"] = Array();
 
 	loaded_path = String();
 	scene_open = true;
+	_reset_undo();
 	_fill_all();
 	_set_dirty(true);
 	_select_loaded_scene_in_list();
-	_set_status(vformat(TTR("New scene %s. It's saved to res://scenes/%s.json when you press Save Scene."), id, id));
+	_set_status(vformat(TTR("New scene %s. It's saved to res://scenes/%s.json when you press Save All (Ctrl+S)."), id, id));
 	id_edit->grab_focus();
 	id_edit->select_all();
 }
@@ -583,6 +750,7 @@ void StudioStoryPage::_close_scene() {
 	loaded_path = String();
 	scene_open = false;
 	_set_dirty(false);
+	_reset_undo();
 	_fill_all();
 }
 
@@ -597,6 +765,13 @@ void StudioStoryPage::_scene_list_selected(int p_index) {
 		return;
 	}
 	_open_scene_file(scene_files[p_index]);
+}
+
+// Double-clicking the open scene in the list opens its Layers popup.
+void StudioStoryPage::_scene_list_activated(int p_index) {
+	if (scene_open && p_index >= 0 && p_index < scene_files.size() && scene_files[p_index] == loaded_path) {
+		_open_layers_popup();
+	}
 }
 
 void StudioStoryPage::_new_scene_pressed() {
@@ -619,9 +794,9 @@ void StudioStoryPage::_discard_confirmed() {
 	}
 }
 
-void StudioStoryPage::_save_scene() {
+bool StudioStoryPage::_save_scene() {
 	if (!scene_open) {
-		return;
+		return false;
 	}
 
 	PackedStringArray problems;
@@ -633,7 +808,10 @@ void StudioStoryPage::_save_scene() {
 	if (problems.is_empty() && FileAccess::exists(path) && path != loaded_path) {
 		problems.push_back(vformat(TTR("%s already exists. Choose another Scene ID."), path));
 	}
-	for (int kind = KIND_SPAWN; kind < KIND_MAX; kind++) {
+	for (int kind = KIND_PROP; kind < KIND_MAX; kind++) {
+		if (kind == KIND_SPAWN) {
+			continue; // The Player has no ID.
+		}
 		const Array entities = _get_entities(kind);
 		PackedStringArray seen;
 		for (int i = 0; i < entities.size(); i++) {
@@ -646,20 +824,22 @@ void StudioStoryPage::_save_scene() {
 			seen.push_back(entity_id);
 		}
 	}
+	// Door IDs are unique across every scene and map (see STUDIO_SPEC.md, "Universal doors").
+	PackedStringArray own_paths;
+	own_paths.push_back(path);
+	if (!loaded_path.is_empty()) {
+		own_paths.push_back(loaded_path);
+	}
+	problems.append_array(StudioDoors::find_door_conflicts(_get_entities(KIND_EXIT), own_paths));
 	if (!problems.is_empty()) {
 		EditorNode::get_singleton()->show_warning(String("\n").join(problems), TTR("Scene Not Saved"));
-		return;
+		return false;
 	}
 
-	Error err = OK;
-	Ref<FileAccess> file = FileAccess::open(path, FileAccess::WRITE, &err);
-	if (file.is_null() || !file->store_string(JSON::stringify(scene, "\t", false) + "\n")) {
-		EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't write %s (error %d)."), path, file.is_null() ? err : ERR_FILE_CANT_WRITE));
-		return;
-	}
-	file->close();
-	if (EditorFileSystem::get_singleton()) {
-		EditorFileSystem::get_singleton()->update_file(path);
+	const Error err = write_scene_file(path, scene);
+	if (err != OK) {
+		EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't write %s (error %d)."), path, err));
+		return false;
 	}
 
 	String status = vformat(TTR("Saved %s."), path);
@@ -674,6 +854,25 @@ void StudioStoryPage::_save_scene() {
 	_set_dirty(false);
 	_refresh_scene_list();
 	_set_status(status);
+	return true;
+}
+
+Error StudioStoryPage::write_scene_file(const String &p_path, const Dictionary &p_scene) {
+	Dictionary data = p_scene.duplicate(true);
+	_normalize_scene(data);
+	Error err = OK;
+	Ref<FileAccess> file = FileAccess::open(p_path, FileAccess::WRITE, &err);
+	if (file.is_null()) {
+		return err;
+	}
+	if (!file->store_string(JSON::stringify(data, "\t", false) + "\n")) {
+		return ERR_FILE_CANT_WRITE;
+	}
+	file->close();
+	if (EditorFileSystem::get_singleton()) {
+		EditorFileSystem::get_singleton()->update_file(p_path);
+	}
+	return OK;
 }
 
 // ---------------------------------------------------------------------------
@@ -681,7 +880,11 @@ void StudioStoryPage::_save_scene() {
 
 void StudioStoryPage::_fill_all() {
 	inspector->set_visible(scene_open);
-	save_button->set_disabled(!scene_open);
+	layers_button->set_disabled(!scene_open);
+	if (!scene_open) {
+		layers_dialog->hide();
+		entity_dialog->hide();
+	}
 	camera_x = 0;
 	current_layer = -1;
 	for (int kind = 0; kind < KIND_MAX; kind++) {
@@ -691,14 +894,43 @@ void StudioStoryPage::_fill_all() {
 		_fill_scene_fields();
 		_fill_mood_fields();
 		_reload_layer_textures();
+		_reload_prop_textures();
 		_rebuild_layer_list();
 		_select_layer(-1);
 		for (int kind = 0; kind < KIND_MAX; kind++) {
 			_rebuild_entity_list(kind);
-			_select_entity(kind, -1);
+			_select_entity(kind, kind == KIND_SPAWN ? 0 : -1); // The Player is preselected, so a click moves it.
 		}
 	} else {
 		layer_textures.clear();
+		prop_textures.clear();
+	}
+	_update_undo_buttons();
+	_update_camera_range();
+	canvas->queue_redraw();
+}
+
+// After undo / redo: refills everything from `scene` but keeps the camera and the selections.
+void StudioStoryPage::_refill_keeping_selection() {
+	const int layer = current_layer;
+	int entities[KIND_MAX];
+	for (int kind = 0; kind < KIND_MAX; kind++) {
+		entities[kind] = current_entity[kind];
+	}
+	_fill_scene_fields();
+	_fill_mood_fields();
+	_reload_layer_textures();
+	_reload_prop_textures();
+	_rebuild_layer_list();
+	const int layer_count = Array(scene.get("layers", Array())).size();
+	_select_layer(layer < layer_count ? layer : layer_count - 1);
+	for (int kind = 0; kind < KIND_MAX; kind++) {
+		_rebuild_entity_list(kind);
+		const int count = _get_entities(kind).size();
+		_select_entity(kind, entities[kind] < count ? entities[kind] : count - 1);
+	}
+	if (entity_dialog->is_visible() && _get_entity(dialog_kind, current_entity[dialog_kind]).is_empty()) {
+		entity_dialog->hide(); // The entry it was editing is gone.
 	}
 	_update_camera_range();
 	canvas->queue_redraw();
@@ -711,6 +943,9 @@ void StudioStoryPage::_fill_scene_fields() {
 	chapter_spin->set_value_no_signal(scene["chapter"]);
 	width_spin->set_value_no_signal(scene["width"]);
 	floor_spin->set_value_no_signal(scene["floor_y"]);
+	player_size_spin->set_value_no_signal(scene["player_scale"]);
+	camera_zoom_spin->set_value_no_signal(scene["camera_zoom"]);
+	camera_offset_y_spin->set_value_no_signal(scene["camera_offset_y"]);
 	music_edit->set_text(scene["music"]);
 	updating_fields = false;
 }
@@ -775,6 +1010,14 @@ void StudioStoryPage::_reload_layer_textures() {
 	}
 }
 
+void StudioStoryPage::_reload_prop_textures() {
+	prop_textures.clear();
+	const Array props = scene.get("props", Array());
+	for (int i = 0; i < props.size(); i++) {
+		prop_textures.push_back(_load_texture(_get_string(props[i], "texture")));
+	}
+}
+
 void StudioStoryPage::_fill_mood_fields() {
 	const Dictionary mood = scene["mood"];
 	updating_fields = true;
@@ -803,11 +1046,6 @@ void StudioStoryPage::_select_entity(int p_kind, int p_index) {
 	} else {
 		entity_lists[p_kind]->deselect_all();
 	}
-	entity_field_boxes[p_kind]->set_visible(p_index >= 0);
-	remove_entity_buttons[p_kind]->set_disabled(p_index < 0);
-	if (p_kind == KIND_TRIGGER) {
-		edit_dialogue_button->set_disabled(p_index < 0);
-	}
 	_fill_entity_fields(p_kind);
 	canvas->queue_redraw();
 }
@@ -824,9 +1062,15 @@ void StudioStoryPage::_fill_entity_fields(int p_kind) {
 		Control *widget = entity_widgets[p_kind][i];
 		switch (field.type) {
 			case FIELD_TEXT:
+			case FIELD_TEXTURE:
 				Object::cast_to<LineEdit>(widget)->set_text(entity[field.key]);
 				break;
+			case FIELD_DOOR:
+				// An older exit's target_scene preselects the Target Area until a Target Door is set.
+				door_picker->set_target(door_areas, entity[field.key], _get_string(entity, "id"), loaded_path, _get_string(entity, "target_scene"));
+				break;
 			case FIELD_INT:
+			case FIELD_FLOAT:
 				Object::cast_to<SpinBox>(widget)->set_value_no_signal(entity[field.key]);
 				break;
 			case FIELD_BOOL:
@@ -868,6 +1112,50 @@ void StudioStoryPage::_fill_entity_fields(int p_kind) {
 }
 
 // ---------------------------------------------------------------------------
+// Undo / redo: 30 whole-scene snapshots (Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z).
+
+void StudioStoryPage::_reset_undo() {
+	undo_stack.clear();
+	redo_stack.clear();
+	committed = scene_open ? scene.duplicate(true) : Dictionary();
+	last_change_source = ObjectID();
+	_update_undo_buttons();
+}
+
+void StudioStoryPage::_undo() {
+	if (!scene_open || undo_stack.is_empty()) {
+		return;
+	}
+	redo_stack.push_back(scene.duplicate(true));
+	scene = undo_stack[undo_stack.size() - 1].duplicate(true); // A copy, so later edits leave the stack alone.
+	undo_stack.remove_at(undo_stack.size() - 1);
+	committed = scene.duplicate(true);
+	last_change_source = ObjectID(); // The next edit starts a new step.
+	_refill_keeping_selection();
+	_set_dirty(true);
+	_update_undo_buttons();
+}
+
+void StudioStoryPage::_redo() {
+	if (!scene_open || redo_stack.is_empty()) {
+		return;
+	}
+	undo_stack.push_back(scene.duplicate(true));
+	scene = redo_stack[redo_stack.size() - 1].duplicate(true);
+	redo_stack.remove_at(redo_stack.size() - 1);
+	committed = scene.duplicate(true);
+	last_change_source = ObjectID();
+	_refill_keeping_selection();
+	_set_dirty(true);
+	_update_undo_buttons();
+}
+
+void StudioStoryPage::_update_undo_buttons() {
+	undo_button->set_disabled(!scene_open || undo_stack.is_empty());
+	redo_button->set_disabled(!scene_open || redo_stack.is_empty());
+}
+
+// ---------------------------------------------------------------------------
 // Scene and audio fields.
 
 void StudioStoryPage::_id_changed(const String &p_text) {
@@ -875,7 +1163,7 @@ void StudioStoryPage::_id_changed(const String &p_text) {
 		return;
 	}
 	scene["id"] = p_text.strip_edges();
-	_set_dirty(true);
+	_scene_changed();
 }
 
 void StudioStoryPage::_title_changed(const String &p_text) {
@@ -883,7 +1171,7 @@ void StudioStoryPage::_title_changed(const String &p_text) {
 		return;
 	}
 	scene["title"] = p_text.strip_edges();
-	_set_dirty(true);
+	_scene_changed();
 }
 
 void StudioStoryPage::_music_changed(const String &p_text) {
@@ -891,7 +1179,7 @@ void StudioStoryPage::_music_changed(const String &p_text) {
 		return;
 	}
 	scene["music"] = p_text.strip_edges(); // Empty keeps the previous scene's music playing.
-	_set_dirty(true);
+	_scene_changed();
 }
 
 void StudioStoryPage::_scene_value_changed(double p_value) {
@@ -901,9 +1189,12 @@ void StudioStoryPage::_scene_value_changed(double p_value) {
 	scene["chapter"] = int(chapter_spin->get_value());
 	scene["width"] = int(width_spin->get_value());
 	scene["floor_y"] = int(floor_spin->get_value());
+	scene["player_scale"] = player_size_spin->get_value(); // Player Size: the player only, never the cast.
+	scene["camera_zoom"] = camera_zoom_spin->get_value();
+	scene["camera_offset_y"] = int(camera_offset_y_spin->get_value());
 	_update_camera_range();
 	canvas->queue_redraw();
-	_set_dirty(true);
+	_scene_changed();
 }
 
 void StudioStoryPage::_camera_changed(double p_value) {
@@ -913,7 +1204,19 @@ void StudioStoryPage::_camera_changed(double p_value) {
 }
 
 // ---------------------------------------------------------------------------
-// Layers. Index 0 is drawn first (furthest back).
+// Layers popup. Index 0 is drawn first (furthest back).
+
+void StudioStoryPage::_open_layers_popup() {
+	if (!scene_open) {
+		return;
+	}
+	_rebuild_layer_list();
+	_select_layer(current_layer);
+	layers_dialog->set_title(vformat(TTR("Layers - %s"), String(scene["id"])));
+	if (!layers_dialog->is_visible()) {
+		layers_dialog->popup_centered_clamped(Size2(460, 560) * EDSCALE, 0.8);
+	}
+}
 
 void StudioStoryPage::_layer_selected(int p_index) {
 	_select_layer(p_index);
@@ -939,7 +1242,15 @@ void StudioStoryPage::_add_layer() {
 	_rebuild_layer_list();
 	_select_layer(layers.size() - 1);
 	canvas->queue_redraw();
-	_set_dirty(true);
+	_scene_changed();
+}
+
+void StudioStoryPage::_remove_layer_pressed() {
+	const Dictionary layer = _get_current_layer();
+	if (layer.is_empty()) {
+		return;
+	}
+	_popup_delete(DELETE_LAYER, vformat(TTR("Remove the layer \"%s\"? Its image file isn't deleted."), _layer_label(current_layer, layer)));
 }
 
 void StudioStoryPage::_remove_layer() {
@@ -952,7 +1263,7 @@ void StudioStoryPage::_remove_layer() {
 	_rebuild_layer_list();
 	_select_layer(MIN(current_layer, layers.size() - 1));
 	canvas->queue_redraw();
-	_set_dirty(true);
+	_scene_changed();
 }
 
 void StudioStoryPage::_move_layer(int p_direction) {
@@ -970,7 +1281,7 @@ void StudioStoryPage::_move_layer(int p_direction) {
 	_rebuild_layer_list();
 	_select_layer(target);
 	canvas->queue_redraw();
-	_set_dirty(true);
+	_scene_changed();
 }
 
 void StudioStoryPage::_layer_name_changed(const String &p_text) {
@@ -980,7 +1291,7 @@ void StudioStoryPage::_layer_name_changed(const String &p_text) {
 	}
 	layer["name"] = p_text.strip_edges();
 	layer_list->set_item_text(current_layer, _layer_label(current_layer, layer));
-	_set_dirty(true);
+	_scene_changed();
 }
 
 void StudioStoryPage::_layer_texture_changed(const String &p_text) {
@@ -991,7 +1302,7 @@ void StudioStoryPage::_layer_texture_changed(const String &p_text) {
 	layer["texture"] = p_text.strip_edges();
 	layer_textures.write[current_layer] = _load_texture(layer["texture"]);
 	canvas->queue_redraw();
-	_set_dirty(true);
+	_scene_changed();
 }
 
 void StudioStoryPage::_layer_value_changed(double p_value) {
@@ -1007,7 +1318,7 @@ void StudioStoryPage::_layer_value_changed(double p_value) {
 	layer["opacity"] = opacity_spin->get_value();
 	layer_list->set_item_text(current_layer, _layer_label(current_layer, layer));
 	canvas->queue_redraw();
-	_set_dirty(true);
+	_scene_changed();
 }
 
 void StudioStoryPage::_layer_front_toggled(bool p_pressed) {
@@ -1018,7 +1329,7 @@ void StudioStoryPage::_layer_front_toggled(bool p_pressed) {
 	layer["in_front"] = p_pressed;
 	layer_list->set_item_text(current_layer, _layer_label(current_layer, layer));
 	canvas->queue_redraw();
-	_set_dirty(true);
+	_scene_changed();
 }
 
 // ---------------------------------------------------------------------------
@@ -1031,7 +1342,7 @@ void StudioStoryPage::_mood_preset_selected(int p_index) {
 	scene["mood"] = _make_mood(p_index);
 	_fill_mood_fields();
 	canvas->queue_redraw();
-	_set_dirty(true);
+	_scene_changed();
 }
 
 void StudioStoryPage::_mood_effect_toggled(bool p_pressed, int p_effect) {
@@ -1040,7 +1351,7 @@ void StudioStoryPage::_mood_effect_toggled(bool p_pressed, int p_effect) {
 	}
 	Dictionary effect = Dictionary(scene["mood"])[MOOD_EFFECTS[p_effect]];
 	effect["enabled"] = p_pressed;
-	_set_dirty(true);
+	_scene_changed();
 }
 
 void StudioStoryPage::_mood_amount_changed(double p_value, int p_effect) {
@@ -1049,7 +1360,7 @@ void StudioStoryPage::_mood_amount_changed(double p_value, int p_effect) {
 	}
 	Dictionary effect = Dictionary(scene["mood"])[MOOD_EFFECTS[p_effect]];
 	effect["amount"] = p_value;
-	_set_dirty(true);
+	_scene_changed();
 }
 
 // ---------------------------------------------------------------------------
@@ -1065,8 +1376,8 @@ void StudioStoryPage::_entity_selected(int p_index, int p_kind) {
 }
 
 void StudioStoryPage::_add_entity(int p_kind) {
-	if (!scene_open) {
-		return;
+	if (!scene_open || p_kind == KIND_SPAWN) {
+		return; // The Player is the only spawn, so there's nothing to insert.
 	}
 	Array entities = _get_entities(p_kind);
 	Dictionary entity;
@@ -1078,10 +1389,16 @@ void StudioStoryPage::_add_entity(int p_kind) {
 	if (p_kind == KIND_CHARACTER) {
 		entity["character_id"] = character_ids.is_empty() ? String() : character_ids[0];
 	} else {
+		// Doors get <installment>_ch<NN>_door_<scene slug>_<n>, unique across every scene and map.
+		const String scene_id = _get_string(scene, "id");
+		const int slug_at = scene_id.find("_scene_");
+		const String slug = slug_at >= 0 ? scene_id.substr(slug_at + 7) : scene_id;
+		const String door_prefix = vformat("%s_ch%s_door_%s", installment_id.is_empty() ? String("story") : installment_id, String::num_int64(int(scene["chapter"])).pad_zeros(2), slug);
+		const Array areas = p_kind == KIND_EXIT ? StudioDoors::list_areas(loaded_path, "scene", scene) : Array();
 		String id;
 		for (int n = 1;; n++) {
-			id = vformat("%s_%d", KIND_ID_PREFIXES[p_kind], n);
-			bool used = false;
+			id = p_kind == KIND_EXIT ? vformat("%s_%d", door_prefix, n) : vformat("%s_%d", KIND_ID_PREFIXES[p_kind], n);
+			bool used = p_kind == KIND_EXIT && StudioDoors::find_area_of_door(areas, id) >= 0;
 			for (int i = 0; i < entities.size(); i++) {
 				used = used || _get_string(entities[i], "id") == id;
 			}
@@ -1093,21 +1410,42 @@ void StudioStoryPage::_add_entity(int p_kind) {
 	}
 
 	entities.push_back(entity);
+	if (p_kind == KIND_PROP) {
+		prop_textures.push_back(Ref<Texture2D>());
+	}
 	_rebuild_entity_list(p_kind);
 	_select_entity(p_kind, entities.size() - 1);
-	_set_dirty(true);
+	_scene_changed();
+}
+
+// Delete key, or Delete in the entry's popup: asks first. The Player can't be deleted.
+void StudioStoryPage::_request_remove_entity(int p_kind) {
+	if (p_kind == KIND_SPAWN) {
+		_set_status(TTR("The Player start can't be deleted. Click the preview to move it."));
+		return;
+	}
+	const int index = current_entity[p_kind];
+	if (_get_entity(p_kind, index).is_empty()) {
+		return;
+	}
+	delete_kind = p_kind;
+	_popup_delete(DELETE_ENTITY, vformat(TTR("Delete %s \"%s\"?"), TTRGET(KIND_TITLES[p_kind]), entity_lists[p_kind]->get_item_text(index)));
 }
 
 void StudioStoryPage::_remove_entity(int p_kind) {
 	Array entities = _get_entities(p_kind);
 	const int index = current_entity[p_kind];
-	if (index < 0 || index >= entities.size()) {
+	if (p_kind == KIND_SPAWN || index < 0 || index >= entities.size()) {
 		return;
 	}
 	entities.remove_at(index);
+	if (p_kind == KIND_PROP && index < prop_textures.size()) {
+		prop_textures.remove_at(index);
+	}
 	_rebuild_entity_list(p_kind);
 	_select_entity(p_kind, MIN(index, entities.size() - 1));
-	_set_dirty(true);
+	canvas->queue_redraw();
+	_scene_changed();
 }
 
 void StudioStoryPage::_set_entity_field(int p_kind, int p_field, const Variant &p_value) {
@@ -1115,10 +1453,14 @@ void StudioStoryPage::_set_entity_field(int p_kind, int p_field, const Variant &
 	if (updating_fields || entity.is_empty()) {
 		return;
 	}
-	entity[_get_fields(p_kind).fields[p_field].key] = p_value;
+	const String key = _get_fields(p_kind).fields[p_field].key;
+	entity[key] = p_value;
+	if (p_kind == KIND_PROP && key == "texture" && current_entity[p_kind] < prop_textures.size()) {
+		prop_textures.write[current_entity[p_kind]] = _load_texture(p_value);
+	}
 	entity_lists[p_kind]->set_item_text(current_entity[p_kind], _entity_label(entity, p_kind));
 	canvas->queue_redraw();
-	_set_dirty(true);
+	_scene_changed();
 }
 
 void StudioStoryPage::_entity_text_changed(const String &p_text, int p_kind, int p_field) {
@@ -1126,7 +1468,8 @@ void StudioStoryPage::_entity_text_changed(const String &p_text, int p_kind, int
 }
 
 void StudioStoryPage::_entity_value_changed(double p_value, int p_kind, int p_field) {
-	_set_entity_field(p_kind, p_field, int(p_value));
+	const bool is_float = _get_fields(p_kind).fields[p_field].type == FIELD_FLOAT;
+	_set_entity_field(p_kind, p_field, is_float ? Variant(p_value) : Variant(int(p_value)));
 }
 
 void StudioStoryPage::_entity_toggled(bool p_pressed, int p_kind, int p_field) {
@@ -1143,40 +1486,187 @@ void StudioStoryPage::_entity_option_selected(int p_index, int p_kind, int p_fie
 	}
 }
 
+// Double-click: edit that entry in a popup. Changes apply live; OK just closes.
+void StudioStoryPage::_entity_activated(int p_index, int p_kind) {
+	_select_entity(p_kind, p_index);
+	if (_get_entity(p_kind, p_index).is_empty()) {
+		return;
+	}
+	dialog_kind = p_kind;
+	if (p_kind == KIND_EXIT) {
+		door_areas = StudioDoors::list_areas(loaded_path, "scene", scene); // Fresh, for the Target pickers.
+		_fill_entity_fields(KIND_EXIT);
+	}
+	for (int kind = 0; kind < KIND_MAX; kind++) {
+		entity_field_boxes[kind]->set_visible(kind == p_kind);
+	}
+	entity_delete_button->set_visible(p_kind != KIND_SPAWN); // The Player can't be deleted.
+	entity_dialog->set_title(p_kind == KIND_SPAWN ? TTR("Edit Player") : vformat(TTR("Edit %s - %s"), TTRGET(KIND_TITLES[p_kind]), entity_lists[p_kind]->get_item_text(p_index)));
+	entity_dialog->reset_size();
+	entity_dialog->popup_centered(Size2(440, 0) * EDSCALE);
+}
+
+void StudioStoryPage::_entity_dialog_action(const StringName &p_action) {
+	if (p_action == SNAME("delete")) {
+		_request_remove_entity(dialog_kind);
+	}
+}
+
+// Delete asks before removing the selected entry. It does nothing on the Player.
+void StudioStoryPage::_entity_list_gui_input(const Ref<InputEvent> &p_event, int p_kind) {
+	const Ref<InputEventKey> key = p_event;
+	if (key.is_valid() && key->is_pressed() && !key->is_echo() && key->get_keycode() == Key::KEY_DELETE && current_entity[p_kind] >= 0 && p_kind != KIND_SPAWN) {
+		_request_remove_entity(p_kind);
+		entity_lists[p_kind]->accept_event();
+	}
+}
+
+// Shows the delete confirmation over whichever window is open, so it never fails to appear.
+void StudioStoryPage::_popup_delete(DeleteTarget p_target, const String &p_text) {
+	delete_target = p_target;
+	ConfirmationDialog *dialog = delete_dialog;
+	if (entity_dialog->is_visible()) {
+		dialog = entity_delete_dialog;
+	} else if (layers_dialog->is_visible()) {
+		dialog = layer_delete_dialog;
+	}
+	dialog->set_text(p_text);
+	dialog->popup_centered();
+}
+
+void StudioStoryPage::_delete_confirmed() {
+	const DeleteTarget target = delete_target;
+	delete_target = DELETE_NONE;
+	if (target == DELETE_ENTITY) {
+		entity_dialog->hide();
+		_remove_entity(delete_kind);
+	} else if (target == DELETE_LAYER) {
+		_remove_layer();
+	}
+}
+
+// Target Door picked in the Exit popup. Linking a door retires the exit's older target fields.
+void StudioStoryPage::_door_target_changed(const String &p_door_id) {
+	Dictionary exit = _get_entity(KIND_EXIT, current_entity[KIND_EXIT]);
+	if (exit.is_empty()) {
+		return;
+	}
+	exit["target_door"] = p_door_id;
+	if (!p_door_id.is_empty()) {
+		exit.erase("target_scene");
+		exit.erase("target_spawn");
+	}
+	entity_lists[KIND_EXIT]->set_item_text(current_entity[KIND_EXIT], _entity_label(exit, KIND_EXIT));
+	canvas->queue_redraw();
+	_scene_changed();
+}
+
+// Create Return Door: adds p_new_id to p_area at its Player start, leading back to this exit, links this
+// exit to it, and saves that area (or, for this same scene, adds it here as an unsaved edit).
+void StudioStoryPage::_create_return_door(const Dictionary &p_area, const String &p_new_id) {
+	Dictionary exit = _get_entity(KIND_EXIT, current_entity[KIND_EXIT]);
+	const String own_id = _get_string(exit, "id");
+	if (exit.is_empty() || !_is_valid_id(own_id)) {
+		EditorNode::get_singleton()->show_warning(TTR("Give this door a valid ID first."));
+		return;
+	}
+	if (!_is_valid_id(p_new_id)) {
+		EditorNode::get_singleton()->show_warning(vformat(TTR("\"%s\" isn't a valid Door ID. Use lowercase letters, digits and _, and don't start with a digit."), p_new_id));
+		return;
+	}
+	door_areas = StudioDoors::list_areas(loaded_path, "scene", scene);
+	if (StudioDoors::find_area_of_door(door_areas, p_new_id) >= 0) {
+		EditorNode::get_singleton()->show_warning(vformat(TTR("The Door ID \"%s\" is already used. Choose another."), p_new_id));
+		return;
+	}
+	const String area_path = p_area.get("path", String());
+	const bool same_scene = area_path == loaded_path && String(p_area.get("kind", "")) == "scene";
+	const Dictionary start = p_area.get("start", Dictionary());
+	Dictionary door;
+	door["id"] = p_new_id;
+	if (String(p_area.get("kind", "")) == "map") {
+		door["x"] = _get_int(start, "x", 0); // Tiles.
+		door["y"] = _get_int(start, "y", 0);
+		door["width"] = 1;
+		door["height"] = 1;
+	} else {
+		door["type"] = "door";
+		door["x"] = _get_int(start, "x", DEFAULT_START_X);
+		door["y"] = _get_int(start, "y", DEFAULT_FLOOR_Y);
+		door["width"] = 120;
+		door["height"] = 240;
+	}
+	door["target_door"] = own_id;
+	door["locked_message"] = "";
+	door["transition"] = "fade";
+	door["transition_video"] = "";
+
+	if (same_scene) {
+		Array exits = _get_entities(KIND_EXIT);
+		_normalize_entity(door, KIND_EXIT, _get_floor_y());
+		exits.push_back(door);
+	} else {
+		if (area_path.is_empty()) {
+			EditorNode::get_singleton()->show_warning(TTR("Save the target area first."));
+			return;
+		}
+		if (area_unsaved_callback.is_valid() && bool(area_unsaved_callback.call(area_path))) {
+			EditorNode::get_singleton()->show_warning(vformat(TTR("%s is open with unsaved edits on another tab. Save or discard them there first."), area_path), TTR("Return Door Not Created"));
+			return;
+		}
+		const String error = StudioDoors::add_door_to_file(area_path, door);
+		if (!error.is_empty()) {
+			EditorNode::get_singleton()->show_warning(error, TTR("Return Door Not Created"));
+			return;
+		}
+	}
+	exit["target_door"] = p_new_id;
+	exit.erase("target_scene");
+	exit.erase("target_spawn");
+	door_areas = StudioDoors::list_areas(loaded_path, "scene", scene);
+	const int exit_index = current_entity[KIND_EXIT];
+	_rebuild_entity_list(KIND_EXIT);
+	_select_entity(KIND_EXIT, exit_index);
+	_scene_changed();
+	_set_status(same_scene ? vformat(TTR("Added the return door %s to this scene and linked both doors. Save the scene to keep them."), p_new_id) : vformat(TTR("Created %s in %s and linked both doors. Save this scene to keep this door's link."), p_new_id, area_path));
+}
+
 // ---------------------------------------------------------------------------
 // Files.
 
-// Opens the trigger's dialogue in Dialogue Script, or prepares a new one. An empty dialogue_id
-// gets <installment>_ch<NN>_dlg_<trigger id>, which marks the scene unsaved.
-void StudioStoryPage::_edit_trigger_dialogue() {
+// Edit Event: shows the trigger's event on the Events tab, or prepares a new one. An empty event_id gets
+// <installment>_ch<NN>_evt_<scene slug>_<trigger id>, which marks the scene unsaved. An older trigger's
+// dialogue_id is passed along, so a new event starts with a Text command for it.
+void StudioStoryPage::_edit_trigger_event() {
 	Dictionary trigger = _get_entity(KIND_TRIGGER, current_entity[KIND_TRIGGER]);
 	if (!scene_open || trigger.is_empty()) {
 		return;
 	}
-	String dialogue_id = _get_string(trigger, "dialogue_id");
-	if (dialogue_id.is_empty()) {
+	entity_dialog->hide();
+	String event_id = _get_string(trigger, "event_id");
+	if (event_id.is_empty()) {
 		const String chapter = String::num_int64(int(scene["chapter"])).pad_zeros(2);
-		dialogue_id = vformat("%s_ch%s_dlg_%s", installment_id.is_empty() ? String("story") : installment_id, chapter, _get_string(trigger, "id"));
-		trigger["dialogue_id"] = dialogue_id;
+		const String scene_id = _get_string(scene, "id");
+		const int slug_at = scene_id.find("_scene_");
+		const String slug = slug_at >= 0 ? scene_id.substr(slug_at + 7) : scene_id;
+		event_id = vformat("%s_ch%s_evt_%s_%s", installment_id.is_empty() ? String("story") : installment_id, chapter, slug, _get_string(trigger, "id"));
+		trigger["event_id"] = event_id;
 		_fill_entity_fields(KIND_TRIGGER);
 		entity_lists[KIND_TRIGGER]->set_item_text(current_entity[KIND_TRIGGER], _entity_label(trigger, KIND_TRIGGER));
-		_set_dirty(true);
-		_set_status(vformat(TTR("Linked the trigger to %s. Save the scene to keep the link."), dialogue_id));
+		_scene_changed();
+		_set_status(vformat(TTR("Linked the trigger to the event %s. Save the scene to keep the link."), event_id));
 	}
-	edit_dialogue(dialogue_id, _get_string(scene, "id"));
+	if (edit_event_callback.is_valid()) {
+		edit_event_callback.call(event_id, _get_string(trigger, "dialogue_id"));
+	}
 }
 
-void StudioStoryPage::edit_dialogue(const String &p_dialogue_id, const String &p_owner_id) {
-	_set_mode(MODE_DIALOGUE_SCRIPT);
-	dialogue_editor->open_or_prepare(p_dialogue_id, p_owner_id);
+void StudioStoryPage::set_edit_event_callback(const Callable &p_callback) {
+	edit_event_callback = p_callback;
 }
 
-void StudioStoryPage::_set_mode(int p_mode) {
-	const bool dialogue_mode = p_mode == MODE_DIALOGUE_SCRIPT;
-	scene_mode_button->set_pressed_no_signal(!dialogue_mode);
-	dialogue_mode_button->set_pressed_no_signal(dialogue_mode);
-	scene_builder->set_visible(!dialogue_mode);
-	dialogue_editor->set_visible(dialogue_mode); // Its own visibility handler reloads its lists.
+void StudioStoryPage::set_area_unsaved_callback(const Callable &p_callback) {
+	area_unsaved_callback = p_callback;
 }
 
 void StudioStoryPage::_browse(int p_target) {
@@ -1188,9 +1678,15 @@ void StudioStoryPage::_browse(int p_target) {
 		current = music_edit->get_text().strip_edges();
 		file_dialog->set_current_dir("res://music");
 	} else {
-		file_dialog->add_filter("*.png", TTRC("PNG Images"));
-		current = layer_texture_edit->get_text().strip_edges();
-		file_dialog->set_current_dir("res://backgrounds");
+		// Layer and prop images are browsed from inside their popups, so each popup has its own file dialog.
+		EditorFileDialog *dialog = browse_target == BROWSE_LAYER_TEXTURE ? layer_file_dialog : prop_file_dialog;
+		current = browse_target == BROWSE_LAYER_TEXTURE ? layer_texture_edit->get_text().strip_edges() : _get_string(_get_entity(KIND_PROP, current_entity[KIND_PROP]), "texture");
+		dialog->set_current_dir("res://backgrounds");
+		if (!current.is_empty()) {
+			dialog->set_current_path(current);
+		}
+		dialog->popup_file_dialog();
+		return;
 	}
 	if (!current.is_empty()) {
 		file_dialog->set_current_path(current);
@@ -1202,9 +1698,17 @@ void StudioStoryPage::_file_selected(const String &p_path) {
 	if (browse_target == BROWSE_MUSIC) {
 		music_edit->set_text(p_path);
 		_music_changed(p_path);
-	} else {
+	} else if (browse_target == BROWSE_LAYER_TEXTURE) {
 		layer_texture_edit->set_text(p_path);
 		_layer_texture_changed(p_path);
+	} else {
+		const StoryFieldList list = _get_fields(KIND_PROP);
+		for (int i = 0; i < list.count; i++) {
+			if (list.fields[i].type == FIELD_TEXTURE) {
+				Object::cast_to<LineEdit>(entity_widgets[KIND_PROP][i])->set_text(p_path);
+				_set_entity_field(KIND_PROP, i, p_path);
+			}
+		}
 	}
 }
 
@@ -1244,6 +1748,31 @@ void StudioStoryPage::_draw_layers(bool p_in_front, real_t p_scale) {
 	}
 }
 
+// Where prop p_index is drawn, in scene pixels (camera applied): its image, scaled, standing on (x, y).
+Rect2 StudioStoryPage::_get_prop_rect(int p_index) const {
+	const Dictionary prop = Array(scene.get("props", Array())).get(p_index);
+	const Size2 size = (p_index < prop_textures.size() && prop_textures[p_index].is_valid()) ? prop_textures[p_index]->get_size() * real_t(_get_float(prop, "scale", 1.0)) : Size2(64, 64);
+	const Vector2 bottom_center(_get_int(prop, "x", 0) - camera_x, _get_int(prop, "y", 0));
+	return Rect2(bottom_center - Vector2(size.x * 0.5, size.y), size);
+}
+
+void StudioStoryPage::_draw_props(bool p_in_front, real_t p_scale) {
+	const Array props = scene.get("props", Array());
+	for (int i = 0; i < props.size(); i++) {
+		const Dictionary prop = props[i];
+		if (_get_bool(prop, "in_front", false) != p_in_front) {
+			continue;
+		}
+		const Rect2 rect = _get_prop_rect(i);
+		const Rect2 dest(rect.position * p_scale, rect.size * p_scale);
+		if (i < prop_textures.size() && prop_textures[i].is_valid()) {
+			canvas->draw_texture_rect(prop_textures[i], dest);
+		} else {
+			canvas->draw_rect(dest, KIND_COLORS[KIND_PROP], false, 2 * EDSCALE); // No image yet.
+		}
+	}
+}
+
 void StudioStoryPage::_canvas_draw() {
 	const Size2 size = canvas->get_size();
 	canvas->draw_rect(Rect2(Point2(), size), Color(0.08, 0.08, 0.1));
@@ -1260,22 +1789,39 @@ void StudioStoryPage::_canvas_draw() {
 		}
 	};
 	// Box whose bottom-center is (x, y), in canvas pixels.
-	const auto box = [&](const Dictionary &p_entity, int p_width, int p_height) {
+	const auto box = [&](const Dictionary &p_entity, real_t p_width, real_t p_height) {
 		const Vector2 bottom_center = (Vector2(_get_int(p_entity, "x", 0), _get_int(p_entity, "y", 0)) - camera) * scale;
 		return Rect2(bottom_center - Vector2(p_width * 0.5, p_height) * scale, Vector2(p_width, p_height) * scale);
 	};
 	const real_t outline = 2 * EDSCALE;
 
-	// 1. Layers behind the player, 2. placed characters, 3. layers in front of the player.
+	// 1. Layers and props behind the player, 2. placed characters and the Player, 3. layers and props in front.
 	_draw_layers(false, scale);
+	_draw_props(false, scale);
+	// Placed cast stand on their (x, y) at their own scale only; Player Size scales just the Player.
+	const auto cast_size = [&](const Dictionary &p_member) {
+		return Vector2(CAST_BOX_WIDTH, CAST_BOX_HEIGHT) * real_t(_get_float(p_member, "scale", 1.0));
+	};
+	const Vector2 player_box = Vector2(CAST_BOX_WIDTH, CAST_BOX_HEIGHT) * real_t(_get_float(scene, "player_scale", 1.0));
 	const Array cast = _get_entities(KIND_CHARACTER);
 	for (int i = 0; i < cast.size(); i++) {
-		const Rect2 rect = box(cast[i], CAST_BOX_WIDTH, CAST_BOX_HEIGHT);
+		const Vector2 cast_box = cast_size(cast[i]);
+		const Rect2 rect = box(cast[i], cast_box.x, cast_box.y);
 		canvas->draw_rect(rect, Color(KIND_COLORS[KIND_CHARACTER], 0.35));
 		canvas->draw_rect(rect, KIND_COLORS[KIND_CHARACTER], false, outline);
 		draw_label(rect.position + Vector2(0, -4 * EDSCALE), _get_string(cast[i], "character_id"), KIND_COLORS[KIND_CHARACTER]);
 	}
+	// The Player marker: a green box at Player Size on the start point.
+	const Dictionary start = scene.get("start", Dictionary());
+	if (!start.is_empty()) {
+		const Rect2 rect = box(start, player_box.x, player_box.y);
+		canvas->draw_rect(rect, Color(KIND_COLORS[KIND_SPAWN], 0.3));
+		canvas->draw_rect(rect, KIND_COLORS[KIND_SPAWN], false, outline);
+		canvas->draw_circle(Vector2(rect.get_center().x, rect.get_end().y), 6 * EDSCALE, KIND_COLORS[KIND_SPAWN]);
+		draw_label(rect.position + Vector2(0, -4 * EDSCALE), TTR("Player"), KIND_COLORS[KIND_SPAWN]);
+	}
 	_draw_layers(true, scale);
+	_draw_props(true, scale);
 
 	// 4. Guides and markers, always on top.
 	const real_t floor_y = _get_floor_y() * scale;
@@ -1292,12 +1838,6 @@ void StudioStoryPage::_canvas_draw() {
 		}
 	}
 
-	const Array spawns = _get_entities(KIND_SPAWN);
-	for (int i = 0; i < spawns.size(); i++) {
-		const Vector2 point = (Vector2(_get_int(spawns[i], "x", 0), _get_int(spawns[i], "y", 0)) - camera) * scale;
-		canvas->draw_circle(point, 7 * EDSCALE, KIND_COLORS[KIND_SPAWN]);
-		draw_label(point + Vector2(10 * EDSCALE, -6 * EDSCALE), _get_string(spawns[i], "id"), KIND_COLORS[KIND_SPAWN]);
-	}
 
 	// Subtle outline around the selected layer, unless it's a full background at (0, 0).
 	const Dictionary layer = _get_current_layer();
@@ -1315,10 +1855,13 @@ void StudioStoryPage::_canvas_draw() {
 	if (!selected.is_empty()) {
 		Rect2 rect;
 		if (active_kind == KIND_SPAWN) {
-			const Vector2 point = (Vector2(_get_int(selected, "x", 0), _get_int(selected, "y", 0)) - camera) * scale;
-			rect = Rect2(point - Vector2(12, 12) * EDSCALE, Vector2(24, 24) * EDSCALE);
+			rect = box(selected, player_box.x, player_box.y);
+		} else if (active_kind == KIND_PROP) {
+			const Rect2 prop_rect = _get_prop_rect(current_entity[KIND_PROP]);
+			rect = Rect2(prop_rect.position * scale, prop_rect.size * scale);
 		} else if (active_kind == KIND_CHARACTER) {
-			rect = box(selected, CAST_BOX_WIDTH, CAST_BOX_HEIGHT);
+			const Vector2 cast_box = cast_size(selected);
+			rect = box(selected, cast_box.x, cast_box.y);
 		} else {
 			rect = box(selected, _get_int(selected, "width", 120), _get_int(selected, "height", 240));
 		}
@@ -1328,6 +1871,18 @@ void StudioStoryPage::_canvas_draw() {
 
 void StudioStoryPage::_canvas_gui_input(const Ref<InputEvent> &p_event) {
 	if (!scene_open) {
+		return;
+	}
+	// Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo (the preview takes focus when clicked).
+	const Ref<InputEventKey> key = p_event;
+	if (key.is_valid() && key->is_pressed() && !key->is_echo() && key->is_command_or_control_pressed()) {
+		if (key->get_keycode() == Key::Z && !key->is_shift_pressed()) {
+			_undo();
+			canvas->accept_event();
+		} else if (key->get_keycode() == Key::Y || (key->get_keycode() == Key::Z && key->is_shift_pressed())) {
+			_redo();
+			canvas->accept_event();
+		}
 		return;
 	}
 	const Ref<InputEventMouse> mouse = p_event;
@@ -1343,11 +1898,12 @@ void StudioStoryPage::_canvas_gui_input(const Ref<InputEvent> &p_event) {
 		return;
 	}
 	canvas->accept_event();
+	canvas->grab_focus(); // So Ctrl+Z / Ctrl+Y reach the page before the editor's own shortcuts.
 
 	if (click_target == CLICK_LAYER) {
 		Dictionary layer = _get_current_layer();
 		if (layer.is_empty()) {
-			_set_status(TTR("Select a layer in Parallax Layers, then click the preview to place it."));
+			_set_status(TTR("Select a layer in the Layers popup, then click the preview to place it."));
 			return;
 		}
 		if (_is_full_screen_layer(current_layer)) {
@@ -1365,7 +1921,7 @@ void StudioStoryPage::_canvas_gui_input(const Ref<InputEvent> &p_event) {
 		layer["offset_y"] = CLAMP(int(Math::round(new_y)), LAYER_MIN_OFFSET_Y, LAYER_MAX_OFFSET_Y);
 		_fill_layer_fields();
 		canvas->queue_redraw();
-		_set_dirty(true);
+		_scene_changed();
 		return;
 	}
 
@@ -1380,7 +1936,7 @@ void StudioStoryPage::_canvas_gui_input(const Ref<InputEvent> &p_event) {
 	entity_lists[active_kind]->set_item_text(current_entity[active_kind], _entity_label(entity, active_kind));
 	_fill_entity_fields(active_kind);
 	canvas->queue_redraw();
-	_set_dirty(true);
+	_scene_changed();
 }
 
 void StudioStoryPage::_canvas_mouse_exited() {
@@ -1409,8 +1965,26 @@ void StudioStoryPage::_notification(int p_what) {
 	}
 }
 
+// Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, while the Story tab is shown. Text fields keep their own
+// text undo while they have focus; their edits are still undo steps here.
+void StudioStoryPage::shortcut_input(const Ref<InputEvent> &p_event) {
+	if (!scene_open || !is_visible_in_tree()) {
+		return;
+	}
+	const Ref<InputEventKey> key = p_event;
+	if (key.is_null() || !key->is_pressed() || key->is_echo() || !key->is_command_or_control_pressed()) {
+		return;
+	}
+	if (key->get_keycode() == Key::Z && !key->is_shift_pressed()) {
+		_undo();
+		get_viewport()->set_input_as_handled();
+	} else if (key->get_keycode() == Key::Y || (key->get_keycode() == Key::Z && key->is_shift_pressed())) {
+		_redo();
+		get_viewport()->set_input_as_handled();
+	}
+}
+
 void StudioStoryPage::set_installment_id(const String &p_installment_id) {
-	dialogue_editor->set_installment_id(p_installment_id); // Prefix for new dialogue IDs, for example rm_ch01_dlg_01.
 	if (installment_id == p_installment_id) {
 		return;
 	}
@@ -1421,33 +1995,15 @@ void StudioStoryPage::set_installment_id(const String &p_installment_id) {
 }
 
 StudioStoryPage::StudioStoryPage() {
-	// Mode bar: Scene Builder | Dialogue Script.
-	HBoxContainer *mode_bar = memnew(HBoxContainer);
-	add_child(mode_bar);
-	Ref<ButtonGroup> mode_group;
-	mode_group.instantiate();
-	scene_mode_button = memnew(Button);
-	scene_mode_button->set_text(TTRC("Scene Builder"));
-	scene_mode_button->set_toggle_mode(true);
-	scene_mode_button->set_button_group(mode_group);
-	scene_mode_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_set_mode).bind(int(MODE_SCENE_BUILDER)));
-	mode_bar->add_child(scene_mode_button);
-	dialogue_mode_button = memnew(Button);
-	dialogue_mode_button->set_text(TTRC("Dialogue Script"));
-	dialogue_mode_button->set_toggle_mode(true);
-	dialogue_mode_button->set_button_group(mode_group);
-	dialogue_mode_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_set_mode).bind(int(MODE_DIALOGUE_SCRIPT)));
-	mode_bar->add_child(dialogue_mode_button);
-
-	// Scene Builder: the three existing columns.
-	scene_builder = memnew(HBoxContainer);
-	scene_builder->set_v_size_flags(SIZE_EXPAND_FILL);
+	// Scene Builder: three framed columns with draggable splits, so the side panels can be narrowed to
+	// enlarge the preview.
+	scene_builder = StudioUI::make_columns();
 	add_child(scene_builder);
 
 	// Left column: scene browser.
 	VBoxContainer *left = memnew(VBoxContainer);
-	left->set_custom_minimum_size(Size2(220, 0) * EDSCALE);
-	scene_builder->add_child(left);
+	left->set_custom_minimum_size(Size2(180, 0) * EDSCALE);
+	scene_builder->add_child(StudioUI::frame(left));
 
 	Label *scenes_heading = memnew(Label);
 	scenes_heading->set_text(TTRC("Scenes"));
@@ -1455,7 +2011,9 @@ StudioStoryPage::StudioStoryPage() {
 
 	scene_list = memnew(ItemList);
 	scene_list->set_v_size_flags(SIZE_EXPAND_FILL);
+	scene_list->set_tooltip_text(TTRC("Double-click the open scene to edit its layers."));
 	scene_list->connect(SceneStringName(item_selected), callable_mp(this, &StudioStoryPage::_scene_list_selected));
+	scene_list->connect("item_activated", callable_mp(this, &StudioStoryPage::_scene_list_activated));
 	left->add_child(scene_list);
 
 	new_scene_button = memnew(Button);
@@ -1463,29 +2021,55 @@ StudioStoryPage::StudioStoryPage() {
 	new_scene_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_new_scene_pressed));
 	left->add_child(new_scene_button);
 
-	save_button = memnew(Button);
-	save_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_save_scene));
-	left->add_child(save_button);
 
 	status_label = memnew(Label);
 	status_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	left->add_child(status_label);
 
-	// Center column: 16:9 preview of one screen (1920 x 1080 scene pixels), camera slider and readout.
+	// Center column: tool bar, 16:9 preview of one screen (1920 x 1080 scene pixels), camera slider and readout.
 	VBoxContainer *center = memnew(VBoxContainer);
 	center->set_h_size_flags(SIZE_EXPAND_FILL);
 	center->set_stretch_ratio(2);
-	scene_builder->add_child(center);
+	scene_builder->add_child(StudioUI::frame(center));
+
+	HBoxContainer *tool_bar = memnew(HBoxContainer);
+	center->add_child(StudioUI::frame(tool_bar));
+	layers_button = memnew(Button);
+	layers_button->set_text(TTRC("Layers..."));
+	layers_button->set_tooltip_text(TTRC("Edit the parallax layers: add, remove, reorder and set each layer's image and position."));
+	layers_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_open_layers_popup));
+	tool_bar->add_child(layers_button);
+	tool_bar->add_child(memnew(VSeparator));
+	undo_button = memnew(Button);
+	undo_button->set_text(TTRC("Undo"));
+	undo_button->set_tooltip_text(TTRC("Undo the last change to this scene (Ctrl+Z)."));
+	undo_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_undo));
+	tool_bar->add_child(undo_button);
+	redo_button = memnew(Button);
+	redo_button->set_text(TTRC("Redo"));
+	redo_button->set_tooltip_text(TTRC("Redo (Ctrl+Y or Ctrl+Shift+Z)."));
+	redo_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_redo));
+	tool_bar->add_child(redo_button);
+	tool_bar->add_child(memnew(VSeparator));
+	Label *click_label = memnew(Label);
+	click_label->set_text(TTRC("Click Canvas Moves:"));
+	tool_bar->add_child(click_label);
+	click_target_option = memnew(OptionButton);
+	click_target_option->add_item(TTRC("Active Entity Tab"), CLICK_ENTITY);
+	click_target_option->add_item(TTRC("Selected Layer"), CLICK_LAYER);
+	click_target_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioStoryPage::_click_target_selected));
+	tool_bar->add_child(click_target_option);
 
 	AspectRatioContainer *viewport_frame = memnew(AspectRatioContainer);
 	viewport_frame->set_ratio(16.0 / 9.0);
 	viewport_frame->set_stretch_mode(AspectRatioContainer::STRETCH_FIT);
 	viewport_frame->set_v_size_flags(SIZE_EXPAND_FILL);
-	center->add_child(viewport_frame);
+	center->add_child(StudioUI::frame(viewport_frame)); // Canvas frame.
 
 	canvas = memnew(Control);
 	canvas->set_custom_minimum_size(Size2(480, 270) * EDSCALE);
 	canvas->set_clip_contents(true);
+	canvas->set_focus_mode(FOCUS_CLICK); // Receives Ctrl+Z / Ctrl+Y before the editor's own shortcuts.
 	canvas->set_default_cursor_shape(CURSOR_CROSS);
 	canvas->connect(SceneStringName(draw), callable_mp(this, &StudioStoryPage::_canvas_draw));
 	canvas->connect(SceneStringName(gui_input), callable_mp(this, &StudioStoryPage::_canvas_gui_input));
@@ -1505,27 +2089,16 @@ StudioStoryPage::StudioStoryPage() {
 	readout_label->set_text(TTRC("Cursor: outside the preview"));
 	center->add_child(readout_label);
 
-	HBoxContainer *click_row = memnew(HBoxContainer);
-	center->add_child(click_row);
-	Label *click_label = memnew(Label);
-	click_label->set_text(TTRC("Click Canvas Moves:"));
-	click_row->add_child(click_label);
-	click_target_option = memnew(OptionButton);
-	click_target_option->add_item(TTRC("Active Entity Tab"), CLICK_ENTITY);
-	click_target_option->add_item(TTRC("Selected Layer"), CLICK_LAYER);
-	click_target_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioStoryPage::_click_target_selected));
-	click_row->add_child(click_target_option);
-
 	Label *click_hint = memnew(Label);
 	click_hint->set_text(TTRC("Left-click the preview to place the selected item (or the selected layer). Positions are the bottom-center point. Full-screen backgrounds at (0, 0) only move with their X and Y fields."));
 	click_hint->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	center->add_child(click_hint);
 
-	// Right column: scrollable scene inspector.
+	// Right column: scrollable scene inspector, one framed section per group.
 	ScrollContainer *right_scroll = memnew(ScrollContainer);
 	right_scroll->set_h_size_flags(SIZE_EXPAND_FILL);
 	right_scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
-	scene_builder->add_child(right_scroll);
+	scene_builder->add_child(StudioUI::frame(right_scroll));
 
 	VBoxContainer *right = memnew(VBoxContainer);
 	right->set_h_size_flags(SIZE_EXPAND_FILL);
@@ -1533,10 +2106,8 @@ StudioStoryPage::StudioStoryPage() {
 	inspector = right;
 
 	// Scene and audio.
-	Label *scene_heading = memnew(Label);
-	scene_heading->set_text(TTRC("Scene & Audio"));
-	right->add_child(scene_heading);
-	GridContainer *scene_grid = _make_grid(right);
+	VBoxContainer *scene_section = _make_section(right, TTRC("Scene & Audio"));
+	GridContainer *scene_grid = _make_grid(scene_section);
 
 	id_edit = memnew(LineEdit);
 	id_edit->set_placeholder("rm_ch01_scene_dorm_room");
@@ -1554,12 +2125,30 @@ StudioStoryPage::StudioStoryPage() {
 	width_spin = _make_spin(VIEW_WIDTH, MAX_SCENE_WIDTH, 1);
 	width_spin->set_suffix("px");
 	width_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioStoryPage::_scene_value_changed));
-	_add_field_row(scene_grid, TTRC("Width"), width_spin);
+	_add_field_row(scene_grid, TTRC("Width"), _with_slider(width_spin));
 
 	floor_spin = _make_spin(0, VIEW_HEIGHT, 1);
 	floor_spin->set_suffix("px");
 	floor_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioStoryPage::_scene_value_changed));
-	_add_field_row(scene_grid, TTRC("Walkable Floor Y"), floor_spin);
+	_add_field_row(scene_grid, TTRC("Walkable Floor Y"), _with_slider(floor_spin));
+
+	player_size_spin = _make_spin(MIN_PLAYER_SCALE, MAX_PLAYER_SCALE, 0.05);
+	player_size_spin->set_suffix("x");
+	player_size_spin->set_tooltip_text(TTRC("The player's size in this scene, to match the background's perspective. Placed cast use only their own Scale."));
+	player_size_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioStoryPage::_scene_value_changed));
+	_add_field_row(scene_grid, TTRC("Player Size"), _with_slider(player_size_spin));
+
+	camera_zoom_spin = _make_spin(MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM, 0.05);
+	camera_zoom_spin->set_suffix("x");
+	camera_zoom_spin->set_tooltip_text(TTRC("Starting camera zoom in the Play tab. Camera Zoom commands multiply it."));
+	camera_zoom_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioStoryPage::_scene_value_changed));
+	_add_field_row(scene_grid, TTRC("Camera Zoom"), _with_slider(camera_zoom_spin));
+
+	camera_offset_y_spin = _make_spin(-VIEW_HEIGHT, VIEW_HEIGHT, 1);
+	camera_offset_y_spin->set_suffix("px");
+	camera_offset_y_spin->set_tooltip_text(TTRC("Moves the Play tab camera's vertical center (negative is up)."));
+	camera_offset_y_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioStoryPage::_scene_value_changed));
+	_add_field_row(scene_grid, TTRC("Camera Offset Y"), _with_slider(camera_offset_y_spin));
 
 	HBoxContainer *music_row = memnew(HBoxContainer);
 	music_edit = memnew(LineEdit);
@@ -1573,22 +2162,196 @@ StudioStoryPage::StudioStoryPage() {
 	music_row->add_child(music_browse);
 	_add_field_row(scene_grid, TTRC("Music"), music_row);
 
-	// Parallax layers.
-	_add_heading(right, TTRC("Parallax Layers"));
+	// Mood and shaders.
+	VBoxContainer *mood_section = _make_section(right, TTRC("Mood & Shaders"));
+	GridContainer *mood_grid = _make_grid(mood_section);
+	mood_option = memnew(OptionButton);
+	for (const MoodPreset &preset : MOOD_PRESETS) {
+		mood_option->add_item(preset.label);
+	}
+	mood_option->set_tooltip_text(TTRC("Choosing a preset sets every effect below. You can then adjust each one."));
+	mood_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioStoryPage::_mood_preset_selected));
+	_add_field_row(mood_grid, TTRC("Preset"), mood_option);
+
+	for (int i = 0; i < MOOD_EFFECT_COUNT; i++) {
+		effect_checks[i] = memnew(CheckBox);
+		effect_checks[i]->set_text(MOOD_EFFECT_LABELS[i]);
+		effect_checks[i]->connect(SceneStringName(toggled), callable_mp(this, &StudioStoryPage::_mood_effect_toggled).bind(i));
+		mood_grid->add_child(effect_checks[i]);
+
+		// Slider + SpinBox pair: the SpinBox shares the slider's 0-1 range.
+		HBoxContainer *amount_row = memnew(HBoxContainer);
+		amount_row->set_h_size_flags(SIZE_EXPAND_FILL);
+		effect_sliders[i] = memnew(HSlider);
+		effect_sliders[i]->set_min(0.0);
+		effect_sliders[i]->set_max(1.0);
+		effect_sliders[i]->set_step(0.01);
+		effect_sliders[i]->set_h_size_flags(SIZE_EXPAND_FILL);
+		effect_sliders[i]->set_v_size_flags(SIZE_SHRINK_CENTER);
+		effect_sliders[i]->connect(SceneStringName(value_changed), callable_mp(this, &StudioStoryPage::_mood_amount_changed).bind(i));
+		amount_row->add_child(effect_sliders[i]);
+		SpinBox *amount_spin = memnew(SpinBox);
+		amount_spin->set_custom_minimum_size(Size2(80, 0) * EDSCALE);
+		effect_sliders[i]->share(amount_spin); // The SpinBox takes the slider's range and value.
+		amount_row->add_child(amount_spin);
+		mood_grid->add_child(amount_row);
+	}
+
+	// Cast, props, the Player, doors and triggers: one tab each, built from the field specs.
+	VBoxContainer *entity_section = _make_section(right, TTRC("Cast, Props, Spawns, Exits & Triggers"));
+	entity_tabs = memnew(TabContainer);
+	entity_tabs->connect("tab_changed", callable_mp(this, &StudioStoryPage::_entity_tab_changed));
+	entity_section->add_child(entity_tabs);
+
+	// One popup holds every kind's fields; double-clicking an entry shows that kind's box.
+	entity_dialog = memnew(AcceptDialog);
+	entity_dialog->set_ok_button_text(TTRC("OK"));
+	entity_delete_button = entity_dialog->add_button(TTRC("Delete"), true, "delete");
+	StudioUI::style_delete_button(entity_delete_button);
+	entity_dialog->connect("custom_action", callable_mp(this, &StudioStoryPage::_entity_dialog_action));
+	add_child(entity_dialog);
+	VBoxContainer *dialog_body = memnew(VBoxContainer);
+	entity_dialog->add_child(dialog_body);
+
+	prop_file_dialog = memnew(EditorFileDialog);
+	prop_file_dialog->set_title(TTRC("Choose a Prop PNG"));
+	prop_file_dialog->set_file_mode(FileDialog::FILE_MODE_OPEN_FILE);
+	prop_file_dialog->set_access(FileDialog::ACCESS_RESOURCES);
+	prop_file_dialog->add_filter("*.png", TTRC("PNG Images"));
+	prop_file_dialog->connect("file_selected", callable_mp(this, &StudioStoryPage::_file_selected));
+	entity_dialog->add_child(prop_file_dialog); // Exclusive windows can't stack from the main window.
+
+	entity_delete_dialog = memnew(ConfirmationDialog);
+	entity_dialog->add_child(entity_delete_dialog);
+
+	for (int kind = 0; kind < KIND_MAX; kind++) {
+		VBoxContainer *tab = memnew(VBoxContainer);
+		entity_tabs->add_child(tab);
+		entity_tabs->set_tab_title(kind, KIND_TITLES[kind]);
+
+		entity_lists[kind] = memnew(ItemList);
+		entity_lists[kind]->set_custom_minimum_size(Size2(0, kind == KIND_SPAWN ? 40 : 100) * EDSCALE);
+		entity_lists[kind]->set_tooltip_text(kind == KIND_SPAWN ? TTRC("The Player's start in this scene. Double-click to edit it; it can't be deleted.") : TTRC("Double-click an entry to edit it. Delete removes the selected entry (after asking)."));
+		entity_lists[kind]->connect(SceneStringName(item_selected), callable_mp(this, &StudioStoryPage::_entity_selected).bind(kind));
+		entity_lists[kind]->connect("item_activated", callable_mp(this, &StudioStoryPage::_entity_activated).bind(kind));
+		entity_lists[kind]->connect(SceneStringName(gui_input), callable_mp(this, &StudioStoryPage::_entity_list_gui_input).bind(kind));
+		tab->add_child(entity_lists[kind]);
+
+		// A list-row style button right under the entries. The Spawns tab only ever holds the Player.
+		if (kind != KIND_SPAWN) {
+			Button *insert_button = memnew(Button);
+			insert_button->set_text(TTRC("Insert +"));
+			insert_button->set_flat(true);
+			insert_button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
+			insert_button->set_h_size_flags(SIZE_EXPAND_FILL);
+			insert_button->set_tooltip_text(vformat(TTR("Insert a new %s entry and select it."), TTRGET(KIND_TITLES[kind])));
+			insert_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_add_entity).bind(kind));
+			tab->add_child(insert_button);
+		}
+
+		VBoxContainer *field_box = memnew(VBoxContainer);
+		field_box->hide();
+		dialog_body->add_child(field_box);
+		entity_field_boxes[kind] = field_box;
+		if (kind == KIND_TRIGGER) {
+			edit_event_button = memnew(Button);
+			edit_event_button->set_text(TTRC("Edit Event"));
+			edit_event_button->set_tooltip_text(TTRC("Show this trigger's event on the Events tab, or start a new one."));
+			edit_event_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_edit_trigger_event));
+			field_box->add_child(edit_event_button);
+		}
+		GridContainer *grid = _make_grid(field_box);
+
+		const StoryFieldList list = _get_fields(kind);
+		for (int i = 0; i < list.count; i++) {
+			const StoryFieldSpec &field = list.fields[i];
+			Control *widget = nullptr;
+			Control *row = nullptr;
+			switch (field.type) {
+				case FIELD_TEXT:
+				case FIELD_TEXTURE: {
+					LineEdit *edit = memnew(LineEdit);
+					edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioStoryPage::_entity_text_changed).bind(kind, i));
+					widget = edit;
+					if (field.type == FIELD_TEXTURE) {
+						HBoxContainer *path_row = memnew(HBoxContainer);
+						edit->set_h_size_flags(SIZE_EXPAND_FILL);
+						edit->set_placeholder("res://backgrounds/desk_lamp.png");
+						path_row->add_child(edit);
+						Button *browse = memnew(Button);
+						browse->set_text(TTRC("Browse..."));
+						browse->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_browse).bind(int(BROWSE_PROP_TEXTURE)));
+						path_row->add_child(browse);
+						row = path_row;
+					}
+				} break;
+				case FIELD_DOOR: {
+					// Target Area + Target Door + Create Return Door, after the box's grid.
+					door_picker = memnew(StudioDoorPicker);
+					door_picker->set_callbacks(callable_mp(this, &StudioStoryPage::_door_target_changed), callable_mp(this, &StudioStoryPage::_create_return_door));
+				} break;
+				case FIELD_INT:
+				case FIELD_FLOAT: {
+					SpinBox *spin = _make_spin(field.min_value, field.max_value, field.type == FIELD_FLOAT ? 0.05 : 1.0);
+					spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioStoryPage::_entity_value_changed).bind(kind, i));
+					widget = spin;
+					row = _with_slider(spin);
+				} break;
+				case FIELD_BOOL: {
+					CheckBox *check = memnew(CheckBox);
+					check->connect(SceneStringName(toggled), callable_mp(this, &StudioStoryPage::_entity_toggled).bind(kind, i));
+					widget = check;
+				} break;
+				case FIELD_ENUM:
+				case FIELD_CHARACTER: {
+					OptionButton *option = memnew(OptionButton);
+					if (field.type == FIELD_ENUM) {
+						for (const String &item : String(field.options).split(",")) {
+							option->add_item(item);
+						}
+					}
+					option->connect(SceneStringName(item_selected), callable_mp(this, &StudioStoryPage::_entity_option_selected).bind(kind, i));
+					widget = option;
+				} break;
+			}
+			if (widget) {
+				_add_field_row(grid, field.label, row ? row : widget);
+			}
+			entity_widgets[kind].push_back(widget);
+		}
+		if (kind == KIND_EXIT && door_picker) {
+			field_box->add_child(StudioUI::frame(door_picker));
+		}
+	}
+
+	// Layers popup: the layer list with + Layer, Remove, Up and Down, then the selected layer's fields.
+	// Not exclusive, so the preview can still be clicked to place the selected layer.
+	layers_dialog = memnew(AcceptDialog);
+	layers_dialog->set_title(TTRC("Layers"));
+	layers_dialog->set_ok_button_text(TTRC("Close"));
+	layers_dialog->set_exclusive(false);
+	add_child(layers_dialog);
+	VBoxContainer *layers_body = memnew(VBoxContainer);
+	layers_dialog->add_child(layers_body);
+
+	Label *layers_hint = memnew(Label);
+	layers_hint->set_text(TTRC("Drawn top to bottom, so the first layer is furthest back."));
+	layers_body->add_child(layers_hint);
 	layer_list = memnew(ItemList);
-	layer_list->set_custom_minimum_size(Size2(0, 110) * EDSCALE);
+	layer_list->set_custom_minimum_size(Size2(0, 140) * EDSCALE);
 	layer_list->connect(SceneStringName(item_selected), callable_mp(this, &StudioStoryPage::_layer_selected));
-	right->add_child(layer_list);
+	layers_body->add_child(StudioUI::frame(layer_list));
 
 	HBoxContainer *layer_buttons = memnew(HBoxContainer);
-	right->add_child(layer_buttons);
+	layers_body->add_child(layer_buttons);
 	Button *add_layer_button = memnew(Button);
 	add_layer_button->set_text(TTRC("+ Layer"));
 	add_layer_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_add_layer));
 	layer_buttons->add_child(add_layer_button);
 	remove_layer_button = memnew(Button);
 	remove_layer_button->set_text(TTRC("Remove"));
-	remove_layer_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_remove_layer));
+	StudioUI::style_delete_button(remove_layer_button);
+	remove_layer_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_remove_layer_pressed));
 	layer_buttons->add_child(remove_layer_button);
 	layer_up_button = memnew(Button);
 	layer_up_button->set_text(TTRC("Up"));
@@ -1602,7 +2365,7 @@ StudioStoryPage::StudioStoryPage() {
 	layer_buttons->add_child(layer_down_button);
 
 	VBoxContainer *layer_box = memnew(VBoxContainer);
-	right->add_child(layer_box);
+	layers_body->add_child(StudioUI::frame(layer_box));
 	layer_fields = layer_box;
 	GridContainer *layer_grid = _make_grid(layer_box);
 
@@ -1625,139 +2388,46 @@ StudioStoryPage::StudioStoryPage() {
 	layer_x_spin = _make_spin(LAYER_MIN_OFFSET_X, MAX_SCENE_WIDTH, 1);
 	layer_x_spin->set_suffix("px");
 	layer_x_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioStoryPage::_layer_value_changed));
-	_add_field_row(layer_grid, TTRC("X"), layer_x_spin);
+	_add_field_row(layer_grid, TTRC("X"), _with_slider(layer_x_spin));
 
 	layer_y_spin = _make_spin(LAYER_MIN_OFFSET_Y, LAYER_MAX_OFFSET_Y, 1);
 	layer_y_spin->set_suffix("px");
 	layer_y_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioStoryPage::_layer_value_changed));
-	_add_field_row(layer_grid, TTRC("Y"), layer_y_spin);
+	_add_field_row(layer_grid, TTRC("Y"), _with_slider(layer_y_spin));
 
 	layer_scale_spin = _make_spin(LAYER_MIN_SCALE, LAYER_MAX_SCALE, 0.01);
 	layer_scale_spin->set_suffix("x");
 	layer_scale_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioStoryPage::_layer_value_changed));
-	_add_field_row(layer_grid, TTRC("Scale"), layer_scale_spin);
+	_add_field_row(layer_grid, TTRC("Scale"), _with_slider(layer_scale_spin));
 
 	parallax_x_spin = _make_spin(0.0, 2.0, 0.05);
 	parallax_x_spin->set_tooltip_text(TTRC("1.0 moves with the scene. 0.0 stays fixed to the screen (for example, a sky)."));
 	parallax_x_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioStoryPage::_layer_value_changed));
-	_add_field_row(layer_grid, TTRC("Parallax X"), parallax_x_spin);
+	_add_field_row(layer_grid, TTRC("Parallax X"), _with_slider(parallax_x_spin));
 
 	parallax_y_spin = _make_spin(0.0, 2.0, 0.05);
 	parallax_y_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioStoryPage::_layer_value_changed));
-	_add_field_row(layer_grid, TTRC("Parallax Y"), parallax_y_spin);
+	_add_field_row(layer_grid, TTRC("Parallax Y"), _with_slider(parallax_y_spin));
 
 	opacity_spin = _make_spin(0.0, 1.0, 0.05);
 	opacity_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioStoryPage::_layer_value_changed));
-	_add_field_row(layer_grid, TTRC("Opacity"), opacity_spin);
+	_add_field_row(layer_grid, TTRC("Opacity"), _with_slider(opacity_spin));
 
 	in_front_check = memnew(CheckBox);
 	in_front_check->set_text(TTRC("Drawn over the player"));
 	in_front_check->connect(SceneStringName(toggled), callable_mp(this, &StudioStoryPage::_layer_front_toggled));
 	_add_field_row(layer_grid, TTRC("In Front of Player"), in_front_check);
 
-	// Mood and shaders.
-	_add_heading(right, TTRC("Mood & Shaders"));
-	GridContainer *mood_grid = _make_grid(right);
-	mood_option = memnew(OptionButton);
-	for (const MoodPreset &preset : MOOD_PRESETS) {
-		mood_option->add_item(preset.label);
-	}
-	mood_option->set_tooltip_text(TTRC("Choosing a preset sets every effect below. You can then adjust each one."));
-	mood_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioStoryPage::_mood_preset_selected));
-	_add_field_row(mood_grid, TTRC("Preset"), mood_option);
+	layer_file_dialog = memnew(EditorFileDialog);
+	layer_file_dialog->set_title(TTRC("Choose a Layer PNG"));
+	layer_file_dialog->set_file_mode(FileDialog::FILE_MODE_OPEN_FILE);
+	layer_file_dialog->set_access(FileDialog::ACCESS_RESOURCES);
+	layer_file_dialog->add_filter("*.png", TTRC("PNG Images"));
+	layer_file_dialog->connect("file_selected", callable_mp(this, &StudioStoryPage::_file_selected));
+	layers_dialog->add_child(layer_file_dialog);
 
-	for (int i = 0; i < MOOD_EFFECT_COUNT; i++) {
-		effect_checks[i] = memnew(CheckBox);
-		effect_checks[i]->set_text(MOOD_EFFECT_LABELS[i]);
-		effect_checks[i]->connect(SceneStringName(toggled), callable_mp(this, &StudioStoryPage::_mood_effect_toggled).bind(i));
-		mood_grid->add_child(effect_checks[i]);
-
-		effect_sliders[i] = memnew(HSlider);
-		effect_sliders[i]->set_min(0.0);
-		effect_sliders[i]->set_max(1.0);
-		effect_sliders[i]->set_step(0.01);
-		effect_sliders[i]->set_h_size_flags(SIZE_EXPAND_FILL);
-		effect_sliders[i]->set_v_size_flags(SIZE_SHRINK_CENTER);
-		effect_sliders[i]->connect(SceneStringName(value_changed), callable_mp(this, &StudioStoryPage::_mood_amount_changed).bind(i));
-		mood_grid->add_child(effect_sliders[i]);
-	}
-
-	// Cast, spawns, exits and triggers: one tab each, built from the field specs.
-	_add_heading(right, TTRC("Cast, Spawns, Exits & Triggers"));
-	entity_tabs = memnew(TabContainer);
-	entity_tabs->connect("tab_changed", callable_mp(this, &StudioStoryPage::_entity_tab_changed));
-	right->add_child(entity_tabs);
-
-	for (int kind = 0; kind < KIND_MAX; kind++) {
-		VBoxContainer *tab = memnew(VBoxContainer);
-		entity_tabs->add_child(tab);
-		entity_tabs->set_tab_title(kind, KIND_TITLES[kind]);
-
-		entity_lists[kind] = memnew(ItemList);
-		entity_lists[kind]->set_custom_minimum_size(Size2(0, 100) * EDSCALE);
-		entity_lists[kind]->connect(SceneStringName(item_selected), callable_mp(this, &StudioStoryPage::_entity_selected).bind(kind));
-		tab->add_child(entity_lists[kind]);
-
-		HBoxContainer *buttons = memnew(HBoxContainer);
-		tab->add_child(buttons);
-		Button *add_button = memnew(Button);
-		add_button->set_text(TTRC("+ Add"));
-		add_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_add_entity).bind(kind));
-		buttons->add_child(add_button);
-		remove_entity_buttons[kind] = memnew(Button);
-		remove_entity_buttons[kind]->set_text(TTRC("Remove"));
-		remove_entity_buttons[kind]->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_remove_entity).bind(kind));
-		buttons->add_child(remove_entity_buttons[kind]);
-		if (kind == KIND_TRIGGER) {
-			edit_dialogue_button = memnew(Button);
-			edit_dialogue_button->set_text(TTRC("Edit Dialogue"));
-			edit_dialogue_button->set_tooltip_text(TTRC("Open this trigger's dialogue in Dialogue Script, or start a new one."));
-			edit_dialogue_button->set_disabled(true);
-			edit_dialogue_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_edit_trigger_dialogue));
-			buttons->add_child(edit_dialogue_button);
-		}
-
-		VBoxContainer *field_box = memnew(VBoxContainer);
-		tab->add_child(field_box);
-		entity_field_boxes[kind] = field_box;
-		GridContainer *grid = _make_grid(field_box);
-
-		const StoryFieldList list = _get_fields(kind);
-		for (int i = 0; i < list.count; i++) {
-			const StoryFieldSpec &field = list.fields[i];
-			Control *widget = nullptr;
-			switch (field.type) {
-				case FIELD_TEXT: {
-					LineEdit *edit = memnew(LineEdit);
-					edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioStoryPage::_entity_text_changed).bind(kind, i));
-					widget = edit;
-				} break;
-				case FIELD_INT: {
-					SpinBox *spin = _make_spin(field.min_value, field.max_value, 1);
-					spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioStoryPage::_entity_value_changed).bind(kind, i));
-					widget = spin;
-				} break;
-				case FIELD_BOOL: {
-					CheckBox *check = memnew(CheckBox);
-					check->connect(SceneStringName(toggled), callable_mp(this, &StudioStoryPage::_entity_toggled).bind(kind, i));
-					widget = check;
-				} break;
-				case FIELD_ENUM:
-				case FIELD_CHARACTER: {
-					OptionButton *option = memnew(OptionButton);
-					if (field.type == FIELD_ENUM) {
-						for (const String &item : String(field.options).split(",")) {
-							option->add_item(item);
-						}
-					}
-					option->connect(SceneStringName(item_selected), callable_mp(this, &StudioStoryPage::_entity_option_selected).bind(kind, i));
-					widget = option;
-				} break;
-			}
-			_add_field_row(grid, field.label, widget);
-			entity_widgets[kind].push_back(widget);
-		}
-	}
+	layer_delete_dialog = memnew(ConfirmationDialog);
+	layers_dialog->add_child(layer_delete_dialog);
 
 	file_dialog = memnew(EditorFileDialog);
 	file_dialog->set_title(TTRC("Choose a File"));
@@ -1773,12 +2443,16 @@ StudioStoryPage::StudioStoryPage() {
 	discard_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioStoryPage::_discard_confirmed));
 	add_child(discard_dialog);
 
-	// Dialogue Script: hidden until its mode is chosen.
-	dialogue_editor = memnew(StudioDialogueEditor);
-	dialogue_editor->set_v_size_flags(SIZE_EXPAND_FILL);
-	add_child(dialogue_editor);
-	_set_mode(MODE_SCENE_BUILDER);
+	delete_dialog = memnew(ConfirmationDialog);
+	add_child(delete_dialog);
+	for (ConfirmationDialog *dialog : { delete_dialog, entity_delete_dialog, layer_delete_dialog }) {
+		dialog->set_title(TTRC("Delete"));
+		dialog->set_ok_button_text(TTRC("Delete"));
+		StudioUI::style_delete_button(dialog->get_ok_button());
+		dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioStoryPage::_delete_confirmed));
+	}
 
+	set_process_shortcut_input(true);
 	_set_dirty(false);
 	_fill_all();
 }

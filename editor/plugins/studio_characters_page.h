@@ -73,12 +73,12 @@ class StudioCharactersPage : public HBoxContainer {
 	int current_animation = -1;
 	bool data_loaded = false;
 	bool dirty = false;
+	Callable dirty_callback; // Tells the Studio plugin to refresh this tab's " *" marker.
 	bool updating_fields = false; // Set while filling widgets from data, so change signals don't write back.
 
 	// Left column.
 	ItemList *character_list = nullptr;
 	Button *new_character_button = nullptr;
-	Button *save_button = nullptr;
 	Label *status_label = nullptr;
 
 	// Middle and right columns; hidden until a character is selected.
@@ -160,7 +160,7 @@ class StudioCharactersPage : public HBoxContainer {
 
 	void _character_selected(int p_index);
 	void _new_character();
-	void _save_characters();
+	bool _save_characters(); // False when saving was refused; the reason is already shown.
 	void _id_changed(const String &p_text);
 	void _name_changed(const String &p_text);
 	void _sprite_sheet_changed(const String &p_text);
@@ -207,6 +207,13 @@ protected:
 
 public:
 	void set_installment_id(const String &p_installment_id);
+
+	// Studio > Save All (Ctrl+S): saves this tab's open file(s) if they have unsaved edits. Returns false
+	// when saving was refused (the reason is already shown); r_summary gets the status line of what was saved.
+	bool save_if_dirty(String &r_summary);
+	bool has_unsaved_changes() const { return dirty; }
+	// Called with no arguments whenever the unsaved state changes.
+	void set_dirty_callback(const Callable &p_callback);
 
 	StudioCharactersPage();
 };

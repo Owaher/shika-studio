@@ -1,0 +1,2757 @@
+/**************************************************************************/
+/*  studio_play_page.cpp                                                  */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#include "studio_play_page.h"
+
+#include "core/input/input.h"
+#include "core/input/input_event.h"
+#include "core/io/dir_access.h"
+#include "core/io/file_access.h"
+#include "core/io/json.h"
+#include "core/io/resource_loader.h"
+#include "core/math/math_funcs.h"
+#include "core/object/callable_mp.h"
+#include "editor/plugins/studio_dialogue_editor.h"
+#include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioDoors.
+#include "editor/themes/editor_scale.h"
+#include "scene/audio/audio_stream_player.h"
+#include "scene/gui/aspect_ratio_container.h"
+#include "scene/gui/button.h"
+#include "scene/gui/check_box.h"
+#include "scene/gui/control.h"
+#include "scene/gui/label.h"
+#include "scene/gui/option_button.h"
+#include "scene/gui/panel_container.h"
+#include "scene/gui/scroll_container.h"
+#include "scene/gui/separator.h"
+#include "scene/gui/split_container.h"
+#include "scene/gui/texture_rect.h"
+#include "scene/gui/video_stream_player.h"
+#include "scene/main/timer.h"
+#include "scene/resources/style_box_flat.h"
+#include "scene/scene_string_names.h"
+#include "scene/resources/video_stream.h"
+#include "servers/audio/audio_stream.h"
+
+static constexpr const char *SCENES_DIR = "res://scenes";
+static constexpr const char *MAPS_DIR = "res://maps";
+static constexpr const char *MUSIC_DIR = "res://music";
+static constexpr const char *CHARACTERS_PATH = "res://data/characters.json";
+static constexpr const char *FLAGS_PATH = "res://data/flags.json";
+static constexpr const char *EVENTS_DIR = "res://events";
+static constexpr int MAX_EVENT_DEPTH = 16; // Common events calling common events.
+static constexpr int EVENT_COMMANDS_PER_FRAME = 500; // Guards against an event that never waits.
+static constexpr real_t EMOTE_TIME = 1.0;
+static constexpr real_t MOVE_SPEEDS[] = { 0.25, 0.5, 1.0, 1.5, 2.0, 3.0 }; // `move` speed 1-6, times walking speed.
+
+// Mood presets, as in the Story tab: amounts for vignette, fog, dust, rain, color_grade and glow.
+static constexpr const char *PLAY_MOOD_EFFECTS[] = { "vignette", "fog", "dust", "rain", "color_grade", "glow" };
+struct PlayMoodPreset {
+	const char *key;
+	float amounts[6];
+	Color tint;
+};
+static const PlayMoodPreset PLAY_MOOD_PRESETS[] = {
+	{ "neutral", { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, Color(1, 1, 1) },
+	{ "warm_evening", { 0.35f, 0.0f, 0.3f, 0.0f, 0.6f, 0.4f }, Color(1.0, 0.6, 0.3) },
+	{ "sterile_white", { 0.15f, 0.2f, 0.0f, 0.0f, 0.5f, 0.6f }, Color(0.85, 0.95, 1.0) },
+	{ "cold_blizzard", { 0.5f, 0.6f, 0.5f, 0.0f, 0.7f, 0.2f }, Color(0.6, 0.75, 1.0) },
+};
+
+static Color _preset_tint(const String &p_preset) {
+	for (const PlayMoodPreset &preset : PLAY_MOOD_PRESETS) {
+		if (p_preset == preset.key) {
+			return preset.tint;
+		}
+	}
+	return Color(1, 1, 1);
+}
+
+// Emote Balloon symbols (the Play tab's stand-ins for the balloon art).
+static String _balloon_symbol(const String &p_balloon) {
+	if (p_balloon == "exclamation") {
+		return "!";
+	} else if (p_balloon == "question") {
+		return "?";
+	} else if (p_balloon == "music") {
+		return String::utf8("♪");
+	} else if (p_balloon == "heart") {
+		return String::utf8("♥");
+	} else if (p_balloon == "anger") {
+		return "#";
+	} else if (p_balloon == "sweat") {
+		return ";";
+	} else if (p_balloon == "frustration") {
+		return "~";
+	} else if (p_balloon == "silence") {
+		return "...";
+	} else if (p_balloon == "light") {
+		return "*";
+	}
+	return "Zz";
+}
+
+static const Vector2 SCENE_VIEW = Vector2(1920, 1080); // One sidescroller screen, in scene pixels.
+static const Vector2 MAP_VIEW_TILES = Vector2(16, 9); // The top-down view shows 16 x 9 tiles.
+static constexpr real_t SCENE_SPEED = 420; // Pixels per second.
+static constexpr real_t MAP_SPEED_TILES = 4.5; // Tiles per second.
+static constexpr real_t FADE_TIME = 0.35; // Seconds for each half of an area change.
+static constexpr real_t SHAKE_TIME = 0.4;
+static constexpr real_t CAMERA_EASE = 8.0; // Higher is snappier.
+static constexpr real_t ZOOM_RATE = 1.5; // Zoom-factor change per second.
+static constexpr int PREVIEW_FPS = 60; // [WAITn] counts frames at this rate.
+static constexpr int AUTO_DELAY_FRAMES = 30;
+static constexpr int MAX_LOG_LINES = 12;
+static constexpr int PORTRAIT_COLUMNS = 4;
+static constexpr int PORTRAIT_ROWS = 2;
+static constexpr int PORTRAIT_CELL = 144;
+static constexpr int SPEED_FRAMES[] = { 8, 4, 2, 1, 1 }; // [TEXT_SPEED1] to [TEXT_SPEED5].
+static constexpr int SPEED_CHARS[] = { 1, 1, 1, 1, 2 };
+static constexpr int DEFAULT_SPEED = 3;
+static constexpr const char *FACING_ROWS[] = { "down", "left", "right", "up" }; // MZ row order.
+
+// Reading values from parsed JSON. The Play tab never writes files, so it reads leniently with defaults.
+static int _get_int(const Dictionary &p_dict, const String &p_key, int p_default) {
+	const Variant value = p_dict.get(p_key, p_default);
+	return (value.get_type() == Variant::INT || value.get_type() == Variant::FLOAT) ? int(value) : p_default;
+}
+
+static double _get_float(const Dictionary &p_dict, const String &p_key, double p_default) {
+	const Variant value = p_dict.get(p_key, p_default);
+	return (value.get_type() == Variant::INT || value.get_type() == Variant::FLOAT) ? double(value) : p_default;
+}
+
+static bool _get_bool(const Dictionary &p_dict, const String &p_key, bool p_default) {
+	const Variant value = p_dict.get(p_key, p_default);
+	return value.get_type() == Variant::BOOL ? bool(value) : p_default;
+}
+
+static String _get_string(const Dictionary &p_dict, const String &p_key) {
+	const Variant value = p_dict.get(p_key, String());
+	return value.get_type() == Variant::STRING ? String(value) : String();
+}
+
+static Array _get_array(const Dictionary &p_dict, const String &p_key) {
+	const Variant value = p_dict.get(p_key, Array());
+	return value.get_type() == Variant::ARRAY ? Array(value) : Array();
+}
+
+static Dictionary _get_dict(const Dictionary &p_dict, const String &p_key) {
+	const Variant value = p_dict.get(p_key, Dictionary());
+	return value.get_type() == Variant::DICTIONARY ? Dictionary(value) : Dictionary();
+}
+
+static bool _read_json_dict(const String &p_path, Dictionary &r_data) {
+	if (!FileAccess::exists(p_path)) {
+		return false;
+	}
+	Ref<JSON> json;
+	json.instantiate();
+	if (json->parse(FileAccess::get_file_as_string(p_path)) != OK || json->get_data().get_type() != Variant::DICTIONARY) {
+		return false;
+	}
+	r_data = json->get_data();
+	return true;
+}
+
+static Ref<Texture2D> _load_texture(const String &p_path) {
+	if (p_path.is_empty() || !ResourceLoader::exists(p_path, "Texture2D")) {
+		return Ref<Texture2D>();
+	}
+	return ResourceLoader::load(p_path, "Texture2D");
+}
+
+static Ref<AudioStream> _load_audio(const String &p_path) {
+	Ref<AudioStream> stream;
+	if (!p_path.is_empty() && ResourceLoader::exists(p_path, "AudioStream")) {
+		stream = ResourceLoader::load(p_path, "AudioStream");
+	}
+	return stream;
+}
+
+// "track.ogg" means res://music/track.ogg; a full res:// path is used as written.
+static String _res_path(const String &p_path, const String &p_dir) {
+	const String path = p_path.strip_edges();
+	return (path.is_empty() || path.begins_with("res://")) ? path : String(p_dir).path_join(path);
+}
+
+// Cells an animation plays: its `frames` list if set, otherwise `frame_count` cells from `row` and `start_frame`.
+static Vector<int> _get_animation_cells(const Dictionary &p_animation, int p_columns) {
+	Vector<int> cells;
+	const Array frames = _get_array(p_animation, "frames");
+	if (!frames.is_empty()) {
+		for (int i = 0; i < frames.size(); i++) {
+			cells.push_back(frames[i]);
+		}
+		return cells;
+	}
+	const int first = _get_int(p_animation, "row", 0) * p_columns + _get_int(p_animation, "start_frame", 0);
+	for (int i = 0; i < MAX(1, _get_int(p_animation, "frame_count", 1)); i++) {
+		cells.push_back(first + i);
+	}
+	return cells;
+}
+
+// A map's tile layers. Maps saved before Stage 3C.5 have a single "ground" grid instead.
+static Array _get_map_layers(const Dictionary &p_map) {
+	const Array layers = _get_array(p_map, "layers");
+	if (!layers.is_empty() || !p_map.has("ground")) {
+		return layers;
+	}
+	Dictionary ground;
+	ground["name"] = "Ground";
+	ground["visible"] = true;
+	ground["tiles"] = _get_array(p_map, "ground");
+	Array legacy;
+	legacy.push_back(ground);
+	return legacy;
+}
+
+static int _grid_value(const Array &p_grid, int p_x, int p_y, int p_default) {
+	if (p_y < 0 || p_y >= p_grid.size() || p_grid[p_y].get_type() != Variant::ARRAY) {
+		return p_default;
+	}
+	const Array row = p_grid[p_y];
+	if (p_x < 0 || p_x >= row.size()) {
+		return p_default;
+	}
+	const Variant cell = row[p_x];
+	return (cell.get_type() == Variant::INT || cell.get_type() == Variant::FLOAT) ? int(cell) : p_default;
+}
+
+// Event block structure: blocks are written flat (if ... else ... end, choice ... when ... end).
+static String _event_cmd(const Array &p_commands, int p_index) {
+	if (p_index < 0 || p_index >= p_commands.size() || p_commands[p_index].get_type() != Variant::DICTIONARY) {
+		return String();
+	}
+	return _get_string(p_commands[p_index], "cmd");
+}
+
+static bool _is_event_block_head(const String &p_cmd) {
+	return p_cmd == "if" || p_cmd == "choice";
+}
+
+// The "end" closing the block that starts at p_head, or the list's end if it's missing.
+static int _event_block_end(const Array &p_commands, int p_head) {
+	int depth = 0;
+	for (int i = p_head + 1; i < p_commands.size(); i++) {
+		const String cmd = _event_cmd(p_commands, i);
+		if (_is_event_block_head(cmd)) {
+			depth++;
+		} else if (cmd == "end") {
+			if (depth == 0) {
+				return i;
+			}
+			depth--;
+		}
+	}
+	return p_commands.size();
+}
+
+// The block head an else / when / end row belongs to, or -1.
+static int _event_find_head(const Array &p_commands, int p_branch) {
+	int depth = 0;
+	for (int i = p_branch - 1; i >= 0; i--) {
+		const String cmd = _event_cmd(p_commands, i);
+		if (cmd == "end") {
+			depth++;
+		} else if (_is_event_block_head(cmd)) {
+			if (depth == 0) {
+				return i;
+			}
+			depth--;
+		}
+	}
+	return -1;
+}
+
+// The top-level branch row of the block at p_head: its "else", or the "when" with p_when_index. -1 if none.
+static int _event_find_branch(const Array &p_commands, int p_head, const String &p_cmd, int p_when_index) {
+	const int end = _event_block_end(p_commands, p_head);
+	int depth = 0;
+	for (int i = p_head + 1; i < end; i++) {
+		const String cmd = _event_cmd(p_commands, i);
+		if (_is_event_block_head(cmd)) {
+			depth++;
+		} else if (cmd == "end") {
+			depth--;
+		} else if (depth == 0 && cmd == p_cmd && (p_cmd != "when" || _get_int(p_commands[i], "index", -1) == p_when_index)) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+// Dialogue script parsing (same rules as Story > Dialogue Script).
+static bool _is_section_header(const String &p_line) {
+	return p_line.begins_with("@ ");
+}
+
+static bool _parse_flag_assignment(const String &p_text, const String &p_operator, String &r_flag, bool &r_value) {
+	const int at = p_text.find(p_operator);
+	if (at <= 0) {
+		return false;
+	}
+	r_flag = p_text.substr(0, at).strip_edges();
+	const String value = p_text.substr(at + p_operator.length()).strip_edges().to_lower();
+	r_value = value == "true";
+	return (value == "true" || value == "false") && !r_flag.is_empty() && !r_flag.contains(" ");
+}
+
+static bool _parse_choice(const String &p_line, Dictionary &r_choice) {
+	const int open = p_line.find("\"");
+	const int close = open >= 0 ? p_line.find("\"", open + 1) : -1;
+	if (close < 0) {
+		return false;
+	}
+	r_choice["label"] = p_line.substr(open + 1, close - open - 1);
+	r_choice["flag"] = String();
+	r_choice["value"] = false;
+	const String rest = p_line.substr(close + 1).strip_edges();
+	if (rest.is_empty()) {
+		return true;
+	}
+	if (!rest.begins_with("->")) {
+		return false;
+	}
+	const String action = rest.substr(2).strip_edges();
+	String flag;
+	bool value = false;
+	if (!action.begins_with("set ") || !_parse_flag_assignment(action.substr(4), "=", flag, value)) {
+		return false;
+	}
+	r_choice["flag"] = flag;
+	r_choice["value"] = value;
+	return true;
+}
+
+static void _split_dialogue_line(const String &p_line, String &r_speaker, String &r_expression, String &r_text) {
+	r_speaker = String();
+	r_expression = String();
+	r_text = p_line;
+	int depth = 0;
+	for (int i = 0; i < p_line.length(); i++) {
+		const char32_t c = p_line[i];
+		if (c == '[') {
+			depth++;
+		} else if (c == ']') {
+			depth = MAX(0, depth - 1);
+		} else if (c == ':' && depth == 0) {
+			const String prefix = p_line.substr(0, i).strip_edges();
+			if (prefix.is_empty()) {
+				return;
+			}
+			r_text = p_line.substr(i + 1).strip_edges();
+			const int open = prefix.find("[");
+			const int close = prefix.find("]", open + 1);
+			if (open >= 0 && close > open) {
+				r_speaker = prefix.substr(0, open).strip_edges();
+				r_expression = prefix.substr(open + 1, close - open - 1).strip_edges();
+			} else {
+				r_speaker = prefix;
+			}
+			return;
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Project data and launch bar.
+
+void StudioPlayPage::_load_project_data(bool p_rebuild_ui) {
+	characters.clear();
+	character_ids.clear();
+	Dictionary data;
+	if (_read_json_dict(CHARACTERS_PATH, data)) {
+		const Array list = _get_array(data, "characters");
+		for (int i = 0; i < list.size(); i++) {
+			if (list[i].get_type() != Variant::DICTIONARY) {
+				continue;
+			}
+			CharacterVisual visual;
+			visual.record = list[i];
+			const String id = _get_string(visual.record, "id");
+			if (id.is_empty()) {
+				continue;
+			}
+			visual.sprite = _load_texture(_get_string(visual.record, "sprite_sheet"));
+			visual.rpg = _load_texture(_get_string(visual.record, "rpg_sprite_sheet"));
+			visual.portrait = _load_texture(_get_string(visual.record, "portrait_sheet"));
+			characters.insert(id, visual);
+			character_ids.push_back(id);
+		}
+	}
+	flag_defaults = Dictionary();
+	counter_defaults = Dictionary();
+	if (_read_json_dict(FLAGS_PATH, data)) {
+		flag_defaults = _get_dict(data, "flags");
+		counter_defaults = _get_dict(data, "counters");
+	}
+	if (!p_rebuild_ui) {
+		return;
+	}
+
+	// Keep the previous pick; otherwise default to rm_char_nova if it exists, else the first character.
+	const String previous_player = player_option->get_selected() >= 0 ? String(player_option->get_item_metadata(player_option->get_selected())) : String();
+	const String default_player = character_ids.has(previous_player) ? previous_player : String("rm_char_nova");
+	player_option->clear();
+	for (const String &id : character_ids) {
+		const String name = _get_string(characters[id].record, "display_name");
+		player_option->add_item(name.is_empty() ? id : vformat("%s (%s)", name, id));
+		player_option->set_item_metadata(-1, id);
+	}
+	const int default_index = character_ids.find(default_player);
+	if (!character_ids.is_empty()) {
+		player_option->select(default_index >= 0 ? default_index : 0);
+	}
+	if (character_ids.is_empty()) {
+		player_option->add_item(TTR("(no characters: a box is drawn)"));
+		player_option->set_item_metadata(-1, String());
+	}
+	_rebuild_targets();
+	_rebuild_flags();
+}
+
+void StudioPlayPage::_rebuild_targets() {
+	const int previous = target_option->get_selected();
+	const Dictionary previous_target = previous >= 0 && previous < start_targets.size() ? Dictionary(start_targets[previous]) : Dictionary();
+	target_option->clear();
+	start_targets = Array();
+	const char *dirs[] = { SCENES_DIR, MAPS_DIR };
+	const char *kinds[] = { "scene", "map" };
+	for (int k = 0; k < 2; k++) {
+		if (!DirAccess::dir_exists_absolute(dirs[k])) {
+			continue;
+		}
+		PackedStringArray files = DirAccess::get_files_at(dirs[k]);
+		files.sort();
+		for (const String &file : files) {
+			if (file.get_extension().to_lower() != "json") {
+				continue;
+			}
+			Dictionary target;
+			target["kind"] = kinds[k];
+			target["id"] = file.get_basename();
+			start_targets.push_back(target);
+			target_option->add_item(vformat(k == 0 ? TTR("Scene: %s") : TTR("Map: %s"), file.get_basename()));
+			if (String(previous_target.get("kind", String())) == kinds[k] && String(previous_target.get("id", String())) == file.get_basename()) {
+				target_option->select(start_targets.size() - 1);
+			}
+		}
+	}
+	play_button->set_disabled(start_targets.is_empty());
+	if (start_targets.is_empty()) {
+		target_option->add_item(TTR("(no scenes or maps yet)"));
+	}
+	_rebuild_spawns();
+}
+
+void StudioPlayPage::_rebuild_spawns() {
+	spawn_option->clear();
+	const int index = target_option->get_selected();
+	Dictionary data;
+	if (index >= 0 && index < start_targets.size()) {
+		const Dictionary target = start_targets[index];
+		const String dir = String(target["kind"]) == "map" ? MAPS_DIR : SCENES_DIR;
+		_read_json_dict(String(dir).path_join(String(target["id"]) + ".json"), data);
+	}
+	// Begin at the Player start, or at any of the area's doors (as if arriving through it).
+	spawn_option->add_item(TTR("Player start"));
+	spawn_option->set_item_metadata(-1, String());
+	const Array exits = _get_array(data, "exits");
+	for (int i = 0; i < exits.size(); i++) {
+		const String id = exits[i].get_type() == Variant::DICTIONARY ? _get_string(exits[i], "id") : String();
+		if (!id.is_empty()) {
+			spawn_option->add_item(vformat(TTR("Door: %s"), id));
+			spawn_option->set_item_metadata(-1, id);
+		}
+	}
+}
+
+void StudioPlayPage::_rebuild_flags() {
+	for (CheckBox *check : flag_checks) {
+		flag_box->remove_child(check);
+		check->queue_free();
+	}
+	flag_checks.clear();
+	const Array flags = flag_defaults.keys();
+	for (int i = 0; i < flags.size(); i++) {
+		CheckBox *check = memnew(CheckBox);
+		check->set_text(flags[i]);
+		check->set_pressed(bool(flag_defaults[flags[i]]));
+		check->set_tooltip_text(vformat(TTR("Default in flags.json: %s"), bool(flag_defaults[flags[i]]) ? "true" : "false"));
+		flag_box->add_child(check);
+		flag_checks.push_back(check);
+	}
+}
+
+void StudioPlayPage::_target_selected(int p_index) {
+	_rebuild_spawns();
+}
+
+void StudioPlayPage::_reset_flags() {
+	const Array flags = flag_defaults.keys();
+	for (int i = 0; i < flags.size() && i < flag_checks.size(); i++) {
+		flag_checks[i]->set_pressed(bool(flag_defaults[flags[i]]));
+	}
+}
+
+void StudioPlayPage::_log(const String &p_text) {
+	log_lines.push_back(p_text);
+	if (log_lines.size() > MAX_LOG_LINES) {
+		log_lines.remove_at(0);
+	}
+	log_label->set_text(String("\n").join(log_lines));
+	callable_mp((ScrollContainer *)log_scroll, &ScrollContainer::set_v_scroll).call_deferred(1 << 20); // Newest line in view.
+}
+
+// ---------------------------------------------------------------------------
+// Playtest.
+
+void StudioPlayPage::_play_pressed() {
+	const int index = target_option->get_selected();
+	if (index < 0 || index >= start_targets.size()) {
+		return;
+	}
+	_stop();
+	_load_project_data(false); // Pick up sprite, portrait and voice edits; keep the launch choices.
+	const Dictionary target = start_targets[index];
+	player_id = player_option->get_selected() >= 0 ? String(player_option->get_item_metadata(player_option->get_selected())) : String();
+	const String begin_door = spawn_option->get_selected() >= 0 ? String(spawn_option->get_item_metadata(spawn_option->get_selected())) : String();
+
+	// Flags start at flags.json, then the overrides ticked in the panel.
+	run_flags = flag_defaults.duplicate();
+	const Array flags = flag_defaults.keys();
+	PackedStringArray changed;
+	for (int i = 0; i < flags.size() && i < flag_checks.size(); i++) {
+		const bool value = flag_checks[i]->is_pressed();
+		if (value != bool(flag_defaults[flags[i]])) {
+			changed.push_back(vformat("%s = %s", String(flags[i]), value ? "true" : "false"));
+		}
+		run_flags[flags[i]] = value;
+	}
+	run_counters = counter_defaults.duplicate();
+	run_items = Dictionary();
+	run_quests = Dictionary();
+	fired_triggers.clear();
+	zones_inside.clear();
+	log_lines.clear();
+	_log(changed.is_empty() ? TTR("Playing with the flags.json defaults.") : vformat(TTR("Flag overrides: %s"), String(", ").join(changed)));
+
+	playing = true;
+	if (!_enter_area(target["kind"], target["id"], begin_door)) {
+		_stop();
+		return;
+	}
+	fade_alpha = 1;
+	fade_state = FADE_IN;
+	stop_button->set_disabled(false);
+	play_button->set_text(TTR("Restart"));
+	set_process(true);
+	canvas->grab_focus();
+}
+
+void StudioPlayPage::_stop_pressed() {
+	_stop();
+	_log(TTR("Stopped."));
+}
+
+void StudioPlayPage::_stop() {
+	playing = false;
+	set_process(false);
+	event_stack.clear();
+	event_wait = WAIT_NONE;
+	event_choice_active = false;
+	queued_triggers = Array();
+	actors.clear();
+	overheads.clear();
+	player_scripted = false;
+	player_visible = true;
+	arrived_door = String();
+	screen_tint = Color(0, 0, 0, 0);
+	screen_tint_target = screen_tint;
+	flash_time = 0;
+	music_fade_time = 0;
+	story_fade_color = Color(0, 0, 0);
+	cutscene_player->stop();
+	cutscene_player->hide();
+	_end_dialogue();
+	mode = MODE_NONE;
+	area = Dictionary();
+	area_id = String();
+	fade_state = FADE_NONE;
+	fade_alpha = 0;
+	story_fade = 0;
+	story_fade_target = 0;
+	shake_time = 0;
+	current_music = String();
+	music_player->stop();
+	music_player->set_volume_db(0);
+	sfx_player->stop();
+	voice_player->stop();
+	stop_button->set_disabled(true);
+	play_button->set_text(TTR("Play"));
+	status_label->set_text(TTR("Pick a start target, then press Play. Click the game view to control the player."));
+	canvas->queue_redraw();
+}
+
+// The area's Player start. Older files have spawns instead: the one named "start", else the first.
+Dictionary StudioPlayPage::_get_area_start() const {
+	const Dictionary start = _get_dict(area, "start");
+	if (!start.is_empty()) {
+		return start;
+	}
+	const Array spawns = _get_array(area, "spawns");
+	Dictionary found;
+	for (int i = 0; i < spawns.size(); i++) {
+		if (spawns[i].get_type() == Variant::DICTIONARY && (found.is_empty() || _get_string(spawns[i], "id") == "start")) {
+			found = spawns[i];
+		}
+	}
+	return found;
+}
+
+// An (x, y) in the area's units as world pixels at the feet: scene pixels as written, map tiles to
+// the bottom-center of that tile.
+Vector2 StudioPlayPage::_area_point(int p_x, int p_y) const {
+	if (mode == MODE_MAP) {
+		return Vector2(p_x + 0.5, p_y + 1) * MAX(1, _get_int(area, "tile_size", 48));
+	}
+	return Vector2(p_x, p_y);
+}
+
+// Loads a scene or map and places the player at door p_door, or at the area's Player start when
+// p_door is empty or not in the area (see STUDIO_SPEC.md, "Universal doors"). Returns false if the
+// file can't be read.
+bool StudioPlayPage::_enter_area(const String &p_kind, const String &p_id, const String &p_door) {
+	const bool is_map = p_kind == "map";
+	const String path = String(is_map ? MAPS_DIR : SCENES_DIR).path_join(p_id + ".json");
+	Dictionary data;
+	if (!_read_json_dict(path, data)) {
+		_log(vformat(TTR("Can't open %s."), path));
+		return false;
+	}
+	area = data;
+	area_id = p_id;
+	mode = is_map ? MODE_MAP : MODE_SCENE;
+	zones_inside.clear();
+
+	// Base framing from the area; dialogue zoom and focus start fresh in each area.
+	base_zoom = CLAMP(real_t(_get_float(area, "camera_zoom", 1.0)), real_t(0.5), real_t(2.5));
+	camera_offset = is_map ? Vector2(_get_int(area, "camera_offset_x", 0), _get_int(area, "camera_offset_y", 0)) : Vector2(0, _get_int(area, "camera_offset_y", 0));
+	script_zoom = 1;
+	script_zoom_target = 1;
+	zoom_speed = ZOOM_RATE;
+	camera_focus = "player";
+	snap_camera = true;
+	_init_mood(); // Event mood and shader changes last until the area changes.
+	screen_tint = Color(0, 0, 0, 0);
+	screen_tint_target = screen_tint;
+	flash_time = 0;
+	overheads.clear();
+	player_scripted = false;
+	player_visible = true;
+
+	// Placed cast become actors that events can move, hide and animate.
+	actors.clear();
+	const Array cast = _get_array(area, "characters");
+	for (int i = 0; i < cast.size(); i++) {
+		if (cast[i].get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		Actor actor;
+		actor.feet = _area_point(_get_int(cast[i], "x", 0), _get_int(cast[i], "y", 0));
+		actor.facing = _get_string(cast[i], "facing");
+		actor.scale = is_map ? real_t(1) : CLAMP(real_t(_get_float(cast[i], "scale", 1.0)), real_t(0.25), real_t(4.0));
+		actors.insert(_get_string(cast[i], "character_id"), actor);
+	}
+
+	layer_textures.clear();
+	prop_textures.clear();
+	tileset.unref();
+	if (is_map) {
+		tileset = _load_texture(_get_string(area, "tileset"));
+		const Array props = _get_array(area, "props");
+		for (int i = 0; i < props.size(); i++) {
+			prop_textures.push_back(props[i].get_type() == Variant::DICTIONARY ? _load_texture(_get_string(props[i], "texture")) : Ref<Texture2D>());
+		}
+	} else {
+		const Array layers = _get_array(area, "layers");
+		for (int i = 0; i < layers.size(); i++) {
+			layer_textures.push_back(layers[i].get_type() == Variant::DICTIONARY ? _load_texture(_get_string(layers[i], "texture")) : Ref<Texture2D>());
+		}
+	}
+
+	// Arrival priority: a linked door places the player at that door and ignores the Player start.
+	// The start is used when play begins here or the player comes through an unlinked transfer.
+	Dictionary door;
+	const Array exits = _get_array(area, "exits");
+	for (int i = 0; i < exits.size() && !p_door.is_empty(); i++) {
+		if (exits[i].get_type() == Variant::DICTIONARY && _get_string(exits[i], "id") == p_door) {
+			door = exits[i];
+			break;
+		}
+	}
+	if (!p_door.is_empty() && door.is_empty()) {
+		_log(vformat(TTR("%s has no door \"%s\"; using its Player start."), p_id, p_door));
+	}
+	const Dictionary start = _get_area_start();
+	const Dictionary arrival = door.is_empty() ? start : door;
+	arrived_door = door.is_empty() ? String() : p_door; // The door can't fire until the player steps out.
+	if (is_map) {
+		const Vector2i cell = arrival.is_empty() ? Vector2i(_get_int(area, "width", 50) / 2, _get_int(area, "height", 50) / 2) : Vector2i(_get_int(arrival, "x", 0), _get_int(arrival, "y", 0));
+		player_position = _area_point(cell.x, cell.y);
+		const String start_facing = _get_string(start, "facing");
+		facing = door.is_empty() ? (start_facing.is_empty() ? String("down") : start_facing) : (facing == "left" || facing == "right" || facing == "up" || facing == "down" ? facing : String("down"));
+	} else {
+		const int floor_y = _get_int(area, "floor_y", 860);
+		player_position = arrival.is_empty() ? Vector2(240, floor_y) : Vector2(_get_int(arrival, "x", 240), _get_int(arrival, "y", floor_y));
+		facing = facing == "left" ? String("left") : String("right");
+	}
+
+	// Music: an empty "music" keeps the previous area's track playing.
+	const String music = _get_string(area, "music");
+	if (!music.is_empty()) {
+		_play_music(_res_path(music, MUSIC_DIR));
+	}
+	status_label->set_text(vformat(TTR("Playing %s %s. Move: %s. Interact / advance: E, Enter or Space. Esc stops."), is_map ? TTR("map") : TTR("scene"), p_id, is_map ? TTR("WASD or arrows") : TTR("A / D or Left / Right")));
+	_log(vformat(TTR("Entered %s at %s."), p_id, door.is_empty() ? TTR("the Player start") : vformat(TTR("door %s"), p_door)));
+
+	// The first on_enter trigger that can run starts its event now. Entered from inside an event (a
+	// change_area command), they wait until that event finishes.
+	const Array triggers = _get_array(area, "triggers");
+	for (int i = 0; i < triggers.size(); i++) {
+		if (triggers[i].get_type() != Variant::DICTIONARY || _get_string(triggers[i], "type") != "on_enter") {
+			continue;
+		}
+		if (!event_stack.is_empty()) {
+			queued_triggers.push_back(triggers[i]);
+		} else if (!dialogue_active) {
+			_fire_trigger(triggers[i], false);
+		}
+	}
+	return true;
+}
+
+void StudioPlayPage::_request_area_change(const String &p_kind, const String &p_id, const String &p_door) {
+	if (fade_state != FADE_NONE) {
+		return;
+	}
+	pending_kind = p_kind;
+	pending_id = p_id;
+	pending_door = p_door;
+	fade_state = FADE_OUT;
+}
+
+// Moves the player to door p_door_id in whichever scene or map has it. False if no area has it.
+bool StudioPlayPage::_transfer_to_door(const String &p_door_id) {
+	const Array areas = StudioDoors::list_areas();
+	const int index = StudioDoors::find_area_of_door(areas, p_door_id);
+	if (index < 0) {
+		return false;
+	}
+	const Dictionary target = areas[index];
+	_request_area_change(target["kind"], target["id"], p_door_id);
+	return true;
+}
+
+void StudioPlayPage::_play_music(const String &p_path) {
+	if (p_path == current_music) {
+		return; // Same track keeps playing across areas.
+	}
+	const Ref<AudioStream> stream = _load_audio(p_path);
+	if (stream.is_null()) {
+		_log(vformat(TTR("Can't load the music %s."), p_path));
+		return;
+	}
+	current_music = p_path;
+	music_fade_time = 0;
+	music_player->set_volume_db(0);
+	music_player->set_stream(stream);
+	music_player->play();
+	_log(vformat(TTR("Music: %s"), p_path.get_file()));
+}
+
+void StudioPlayPage::_play_sfx(const String &p_path) {
+	const Ref<AudioStream> stream = _load_audio(p_path);
+	if (stream.is_null()) {
+		_log(vformat(TTR("Can't load the sound %s."), p_path));
+		return;
+	}
+	sfx_player->set_stream(stream);
+	sfx_player->play();
+}
+
+// The world area one screen shows: 1920 x 1080 for scenes, 16 x 9 tiles for maps, divided by the
+// effective zoom (the area's camera_zoom times the dialogue zoom factor).
+Vector2 StudioPlayPage::_get_view_size() const {
+	const Vector2 base = mode == MODE_MAP ? MAP_VIEW_TILES * MAX(1, _get_int(area, "tile_size", 48)) : SCENE_VIEW;
+	return base / MAX(real_t(0.05), base_zoom * script_zoom);
+}
+
+// A character ID from an ID or a display name (case-insensitive), like dialogue speaker names.
+String StudioPlayPage::_resolve_character(const String &p_name) const {
+	const String wanted = p_name.strip_edges().to_lower();
+	for (const String &id : character_ids) {
+		const CharacterVisual *visual = characters.getptr(id);
+		const String display = visual ? _get_string(visual->record, "display_name").to_lower() : String();
+		if (!wanted.is_empty() && (id.to_lower() == wanted || display == wanted || id.to_lower().ends_with("_char_" + wanted))) {
+			return id;
+		}
+	}
+	return p_name.strip_edges(); // Unknown to characters.json; may still match a placed character_id.
+}
+
+// The point the camera centers on: the player, or a placed cast member after [CAMERA: focus who].
+Vector2 StudioPlayPage::_get_focus_point() const {
+	if (camera_focus != "player") {
+		const Actor *actor = actors.getptr(camera_focus);
+		if (actor) {
+			return actor->feet;
+		}
+	}
+	return player_position;
+}
+
+void StudioPlayPage::_update(double p_delta) {
+	// Area change: fade out, swap the area at black, fade back in.
+	if (fade_state == FADE_OUT) {
+		fade_alpha = MIN(1.0, fade_alpha + p_delta / FADE_TIME);
+		if (fade_alpha >= 1.0) {
+			if (!_enter_area(pending_kind, pending_id, pending_door)) {
+				_log(TTR("The exit's target couldn't be opened, so you stay here."));
+			}
+			fade_state = FADE_IN;
+		}
+	} else if (fade_state == FADE_IN) {
+		fade_alpha = MAX(0.0, fade_alpha - p_delta / FADE_TIME);
+		if (fade_alpha <= 0.0) {
+			fade_state = FADE_NONE;
+		}
+	}
+	story_fade = Math::move_toward(story_fade, story_fade_target, real_t(p_delta * story_fade_speed));
+	shake_time = MAX(0.0, shake_time - p_delta);
+	script_zoom = Math::move_toward(script_zoom, script_zoom_target, real_t(p_delta * zoom_speed));
+	_update_screen_effects(p_delta);
+	_update_actors(p_delta);
+
+	// Events: finish what the running event waits for, then run its next commands.
+	_update_event_waits(p_delta);
+	if (!event_stack.is_empty() && event_wait == WAIT_NONE && fade_state == FADE_NONE) {
+		_run_event();
+	}
+
+	// Movement, only while the game view has focus, no locked dialogue is open and no event runs
+	// (an event's `move` of the player still moves it).
+	Vector2 input;
+	const bool can_move = fade_state == FADE_NONE && !(dialogue_active && lock_movement) && event_stack.is_empty() && !player_scripted && canvas->has_focus();
+	if (can_move) {
+		const Input *in = Input::get_singleton();
+		input.x = (in->is_key_pressed(Key::D) || in->is_key_pressed(Key::RIGHT) ? 1 : 0) - (in->is_key_pressed(Key::A) || in->is_key_pressed(Key::LEFT) ? 1 : 0);
+		if (mode == MODE_MAP) {
+			input.y = (in->is_key_pressed(Key::S) || in->is_key_pressed(Key::DOWN) ? 1 : 0) - (in->is_key_pressed(Key::W) || in->is_key_pressed(Key::UP) ? 1 : 0);
+		}
+	}
+	moving = input != Vector2() || player_scripted;
+	if (mode == MODE_SCENE) {
+		_move_scene_player(input, p_delta);
+	} else if (mode == MODE_MAP) {
+		_move_map_player(input, p_delta);
+	}
+	anim_time += p_delta;
+	if (fade_state == FADE_NONE && !dialogue_active && event_stack.is_empty()) {
+		_check_zones();
+	}
+
+	// Camera eases toward its target and stays inside the area (centered if the area is smaller).
+	// Scenes follow the focus horizontally and center vertically at 540 + camera_offset_y; maps
+	// follow the focus plus (camera_offset_x, camera_offset_y).
+	const Vector2 view = _get_view_size();
+	Vector2 world = SCENE_VIEW;
+	if (mode == MODE_SCENE) {
+		world = Vector2(MAX(SCENE_VIEW.x, real_t(_get_int(area, "width", 1920))), SCENE_VIEW.y);
+	} else if (mode == MODE_MAP) {
+		world = Vector2(_get_int(area, "width", 50), _get_int(area, "height", 50)) * MAX(1, _get_int(area, "tile_size", 48));
+	}
+	const Vector2 focus = _get_focus_point();
+	const Vector2 target = mode == MODE_SCENE ? Vector2(focus.x, SCENE_VIEW.y * 0.5 + camera_offset.y) : focus + camera_offset;
+	Vector2 desired;
+	for (int axis = 0; axis < 2; axis++) {
+		desired[axis] = world[axis] <= view[axis] ? (world[axis] - view[axis]) * 0.5 : CLAMP(target[axis] - view[axis] * 0.5, real_t(0), world[axis] - view[axis]);
+	}
+	camera = snap_camera ? desired : camera.lerp(desired, real_t(1.0 - Math::exp(-CAMERA_EASE * p_delta)));
+	snap_camera = false;
+	canvas->queue_redraw();
+}
+
+void StudioPlayPage::_move_scene_player(const Vector2 &p_input, double p_delta) {
+	if (p_input.x == 0) {
+		return;
+	}
+	facing = p_input.x < 0 ? "left" : "right";
+	const real_t width = MAX(SCENE_VIEW.x, real_t(_get_int(area, "width", 1920)));
+	player_position.x = CLAMP(player_position.x + p_input.x * SCENE_SPEED * real_t(p_delta), real_t(0), width);
+}
+
+void StudioPlayPage::_move_map_player(const Vector2 &p_input, double p_delta) {
+	if (p_input == Vector2()) {
+		return;
+	}
+	facing = Math::abs(p_input.x) > Math::abs(p_input.y) ? (p_input.x < 0 ? "left" : "right") : (p_input.y < 0 ? "up" : "down");
+	const real_t tile = MAX(1, _get_int(area, "tile_size", 48));
+	const Vector2 step = p_input.normalized() * MAP_SPEED_TILES * tile * real_t(p_delta);
+	// Move one axis at a time, so the player slides along walls instead of sticking.
+	const Vector2 along_x = player_position + Vector2(step.x, 0);
+	if (!_is_map_blocked(along_x)) {
+		player_position = along_x;
+	}
+	const Vector2 along_y = player_position + Vector2(0, step.y);
+	if (!_is_map_blocked(along_y)) {
+		player_position = along_y;
+	}
+}
+
+// The player's feet box (60% of a tile wide, 35% tall) against blocked cells and the map edge.
+bool StudioPlayPage::_is_map_blocked(const Vector2 &p_feet) const {
+	const real_t tile = MAX(1, _get_int(area, "tile_size", 48));
+	const Array collision = _get_array(area, "collision");
+	const int width = _get_int(area, "width", 50);
+	const int height = _get_int(area, "height", 50);
+	const Vector2 corners[] = {
+		p_feet + Vector2(-tile * 0.3, -1),
+		p_feet + Vector2(tile * 0.3, -1),
+		p_feet + Vector2(-tile * 0.3, -tile * 0.35),
+		p_feet + Vector2(tile * 0.3, -tile * 0.35),
+	};
+	for (const Vector2 &corner : corners) {
+		const int x = Math::floor(corner.x / tile);
+		const int y = Math::floor(corner.y / tile);
+		if (x < 0 || y < 0 || x >= width || y >= height || _grid_value(collision, x, y, 0) != 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Scenes: x, y is the bottom-center in pixels. Maps: x, y is the top-left tile, width / height in tiles.
+Rect2 StudioPlayPage::_get_zone_rect(const Dictionary &p_zone) const {
+	if (mode == MODE_MAP) {
+		const real_t tile = MAX(1, _get_int(area, "tile_size", 48));
+		return Rect2(Vector2(_get_int(p_zone, "x", 0), _get_int(p_zone, "y", 0)) * tile, Vector2(_get_int(p_zone, "width", 1), _get_int(p_zone, "height", 1)) * tile);
+	}
+	const Vector2 size(_get_int(p_zone, "width", 120), _get_int(p_zone, "height", 240));
+	return Rect2(Vector2(_get_int(p_zone, "x", 0) - size.x * 0.5, _get_int(p_zone, "y", 0) - size.y), size);
+}
+
+// Sidescrollers: the player only walks left and right along the floor, so its feet stay at the y it
+// started at (the Player start, or the door it arrived through). A zone therefore counts by x only: the
+// player is in it while its x is inside the zone's width. The zone's y and height only place the box.
+// Maps: the feet point must be inside the tile box.
+bool StudioPlayPage::_player_in_zone(const Dictionary &p_zone) const {
+	const Rect2 rect = _get_zone_rect(p_zone);
+	if (mode == MODE_SCENE) {
+		return player_position.x >= rect.position.x && player_position.x < rect.get_end().x;
+	}
+	return rect.has_point(player_position - Vector2(0, 1));
+}
+
+// Tripwires fire when the player walks in; screen-edge exits are taken by walking into them. The
+// door the player arrived at stays inactive until the player has stepped out of it.
+void StudioPlayPage::_check_zones() {
+	const Array exits = _get_array(area, "exits");
+	if (!arrived_door.is_empty()) {
+		bool inside = false;
+		for (int i = 0; i < exits.size(); i++) {
+			inside = inside || (exits[i].get_type() == Variant::DICTIONARY && _get_string(exits[i], "id") == arrived_door && _player_in_zone(exits[i]));
+		}
+		if (!inside) {
+			arrived_door = String();
+		}
+	}
+	const Array triggers = _get_array(area, "triggers");
+	for (int i = 0; i < triggers.size(); i++) {
+		if (triggers[i].get_type() != Variant::DICTIONARY || _get_string(triggers[i], "type") != "tripwire") {
+			continue;
+		}
+		const String key = area_id + ":" + _get_string(triggers[i], "id");
+		if (_player_in_zone(triggers[i])) {
+			if (!zones_inside.has(key)) {
+				zones_inside.insert(key);
+				_fire_trigger(triggers[i], false);
+				if (dialogue_active || !event_stack.is_empty()) {
+					return;
+				}
+			}
+		} else {
+			zones_inside.erase(key);
+		}
+	}
+	for (int i = 0; i < exits.size(); i++) {
+		if (exits[i].get_type() == Variant::DICTIONARY && _get_string(exits[i], "type") == "screen_edge" && _get_string(exits[i], "id") != arrived_door && _player_in_zone(exits[i])) {
+			_take_exit(exits[i]);
+			return;
+		}
+	}
+}
+
+// E / Enter / Space: doors and locked exits first, then interact triggers.
+void StudioPlayPage::_interact() {
+	if (fade_state != FADE_NONE || !event_stack.is_empty()) {
+		return;
+	}
+	const Array exits = _get_array(area, "exits");
+	for (int i = 0; i < exits.size(); i++) {
+		if (exits[i].get_type() == Variant::DICTIONARY && _get_string(exits[i], "type") != "screen_edge" && _get_string(exits[i], "id") != arrived_door && _player_in_zone(exits[i])) {
+			_take_exit(exits[i]);
+			return;
+		}
+	}
+	const Array triggers = _get_array(area, "triggers");
+	for (int i = 0; i < triggers.size(); i++) {
+		if (triggers[i].get_type() == Variant::DICTIONARY && _get_string(triggers[i], "type") == "interact" && _player_in_zone(triggers[i])) {
+			_fire_trigger(triggers[i], false);
+			return;
+		}
+	}
+}
+
+// Runs the trigger's event; an older trigger with only dialogue_id plays that dialogue instead.
+void StudioPlayPage::_fire_trigger(const Dictionary &p_trigger, bool p_force) {
+	const String key = area_id + ":" + _get_string(p_trigger, "id");
+	const bool once = _get_bool(p_trigger, "once", true);
+	if (!p_force && once && fired_triggers.has(key)) {
+		return;
+	}
+	if (!event_stack.is_empty()) {
+		return; // One event at a time.
+	}
+	const String event_id = _get_string(p_trigger, "event_id");
+	const String dialogue_id = _get_string(p_trigger, "dialogue_id");
+	if (event_id.is_empty() && dialogue_id.is_empty()) {
+		_log(vformat(TTR("Trigger %s has no event."), _get_string(p_trigger, "id")));
+		return;
+	}
+	if (once) {
+		fired_triggers.insert(key);
+	}
+	if (!event_id.is_empty()) {
+		_log(vformat(TTR("Trigger %s -> event %s"), _get_string(p_trigger, "id"), event_id));
+		if (_start_event(event_id, false)) {
+			_run_event();
+		}
+		return;
+	}
+	_log(vformat(TTR("Trigger %s -> dialogue %s (older trigger without an event)"), _get_string(p_trigger, "id"), dialogue_id));
+	_start_dialogue(dialogue_id);
+}
+
+void StudioPlayPage::_take_exit(const Dictionary &p_exit) {
+	if (_get_string(p_exit, "type") == "locked") {
+		const String message = _get_string(p_exit, "locked_message");
+		_show_message(message.is_empty() ? TTR("It's locked.") : message);
+		return;
+	}
+	if (_get_string(p_exit, "transition") == "video") {
+		_log(vformat(TTR("Exit %s uses a video transition; the Play tab fades instead."), _get_string(p_exit, "id")));
+	}
+	// A linked door: arrive at that door in whichever scene or map has it.
+	const String target_door = _get_string(p_exit, "target_door");
+	if (!target_door.is_empty()) {
+		if (_transfer_to_door(target_door)) {
+			return;
+		}
+		_log(vformat(TTR("Door %s leads to %s, which no scene or map has."), _get_string(p_exit, "id"), target_door));
+	}
+	// Unlinked: an older exit's target area, at its Player start.
+	String kind = "scene";
+	String id = _get_string(p_exit, "target_scene");
+	if (mode == MODE_MAP) {
+		kind = _get_string(p_exit, "target_type") == "scene" ? "scene" : "map";
+		id = _get_string(p_exit, "target_id");
+	}
+	if (id.is_empty()) {
+		_show_message(TTR("This door isn't linked yet."));
+		return;
+	}
+	_request_area_change(kind, id, String());
+}
+
+// ---------------------------------------------------------------------------
+// Drawing.
+
+void StudioPlayPage::_canvas_draw() {
+	const Size2 size = canvas->get_size();
+	canvas->draw_rect(Rect2(Point2(), size), Color(0, 0, 0));
+	if (!playing || mode == MODE_NONE) {
+		return;
+	}
+	const real_t scale = size.x / _get_view_size().x;
+	if (shake_time > 0) {
+		const real_t strength = shake_power * 2 * (shake_time / MAX(real_t(0.01), shake_duration));
+		canvas->draw_set_transform(Vector2(Math::sin(anim_time * 90.0), Math::cos(anim_time * 75.0)) * strength * EDSCALE);
+	}
+	if (mode == MODE_SCENE) {
+		_draw_scene(scale);
+	} else {
+		_draw_map(scale);
+	}
+	canvas->draw_set_transform(Vector2());
+
+	_draw_screen_effects();
+	if (story_fade > 0) {
+		canvas->draw_rect(Rect2(Point2(), size), Color(story_fade_color, story_fade * story_fade_color.a));
+	}
+	if (fade_alpha > 0) {
+		canvas->draw_rect(Rect2(Point2(), size), Color(0, 0, 0, fade_alpha));
+	}
+	if (!canvas->has_focus()) {
+		const Ref<Font> font = canvas->get_theme_font(SceneStringName(font), SNAME("Label"));
+		if (font.is_valid()) {
+			canvas->draw_string(font, Vector2(12, 24) * EDSCALE, TTR("Click here to control the player."), HORIZONTAL_ALIGNMENT_LEFT, -1, canvas->get_theme_font_size(SceneStringName(font_size), SNAME("Label")), Color(1, 1, 0.6));
+		}
+	}
+}
+
+void StudioPlayPage::_draw_scene(real_t p_scale) {
+	const Array layers = _get_array(area, "layers");
+	const auto draw_layers = [&](bool p_in_front) {
+		for (int i = 0; i < layers.size() && i < layer_textures.size(); i++) {
+			if (layer_textures[i].is_null() || layers[i].get_type() != Variant::DICTIONARY) {
+				continue;
+			}
+			const Dictionary layer = layers[i];
+			if (_get_bool(layer, "in_front", false) != p_in_front) {
+				continue;
+			}
+			// Same placement as the Scene Builder: (offset_x - camera_x * parallax_x, offset_y), size * scale.
+			const Vector2 position(_get_float(layer, "offset_x", 0) - camera.x * _get_float(layer, "parallax_x", 1.0), _get_float(layer, "offset_y", 0));
+			const Size2 layer_size = layer_textures[i]->get_size() * _get_float(layer, "scale", 1.0);
+			canvas->draw_texture_rect(layer_textures[i], Rect2(position * p_scale, layer_size * p_scale), false, Color(1, 1, 1, _get_float(layer, "opacity", 1.0)));
+		}
+	};
+
+	draw_layers(false);
+	// Player Size (player_scale; older files' character_scale) scales only the player. Placed cast use
+	// only their own scale.
+	const real_t player_scale = CLAMP(real_t(area.has("player_scale") ? _get_float(area, "player_scale", 1.0) : _get_float(area, "character_scale", 1.0)), real_t(0.25), real_t(4.0));
+	for (const KeyValue<String, Actor> &E : actors) {
+		if (E.value.visible) {
+			_draw_character(E.key, E.value.feet, E.value.facing, E.value.moving, p_scale, E.value.scale, E.value.anim_until > anim_time ? E.value.animation : String());
+		}
+	}
+	if (player_visible) {
+		_draw_character(player_id, player_position, facing, moving, p_scale, player_scale, player_anim_until > anim_time ? player_animation : String());
+	}
+	draw_layers(true);
+	_draw_overheads(p_scale);
+	_draw_mood(p_scale);
+
+	if (debug_check->is_pressed()) {
+		const real_t floor_y = (_get_int(area, "floor_y", 860) - camera.y) * p_scale;
+		canvas->draw_dashed_line(Vector2(0, floor_y), Vector2(canvas->get_size().x, floor_y), Color(1, 0.9, 0.3, 0.6), 1 * EDSCALE, 8 * EDSCALE);
+		const char *zone_keys[] = { "exits", "triggers" };
+		const Color zone_colors[] = { Color(1.0, 0.6, 0.2), Color(0.75, 0.45, 1.0) };
+		for (int k = 0; k < 2; k++) {
+			const Array zones = _get_array(area, zone_keys[k]);
+			for (int i = 0; i < zones.size(); i++) {
+				if (zones[i].get_type() == Variant::DICTIONARY) {
+					const Rect2 rect = _get_zone_rect(zones[i]);
+					canvas->draw_rect(Rect2((rect.position - camera) * p_scale, rect.size * p_scale), zone_colors[k], false, 1 * EDSCALE);
+				}
+			}
+		}
+	}
+}
+
+void StudioPlayPage::_draw_map(real_t p_scale) {
+	const int tile = MAX(1, _get_int(area, "tile_size", 48));
+	const int width = _get_int(area, "width", 50);
+	const int height = _get_int(area, "height", 50);
+	const real_t cell = tile * p_scale;
+	const Vector2 view = _get_view_size();
+	const int x0 = CLAMP(int(Math::floor(camera.x / tile)), 0, width);
+	const int y0 = CLAMP(int(Math::floor(camera.y / tile)), 0, height);
+	const int x1 = CLAMP(int((camera.x + view.x) / tile) + 1, 0, width);
+	const int y1 = CLAMP(int((camera.y + view.y) / tile) + 1, 0, height);
+	const auto to_screen = [&](const Vector2 &p_world) {
+		return (p_world - camera) * p_scale;
+	};
+
+	// Visible tile layers, bottom to top.
+	const int columns = tileset.is_valid() ? tileset->get_width() / tile : 0;
+	const int tile_count = columns > 0 ? columns * (tileset->get_height() / tile) : 0;
+	const Array layers = _get_map_layers(area);
+	for (int l = 0; l < layers.size(); l++) {
+		if (layers[l].get_type() != Variant::DICTIONARY || !_get_bool(layers[l], "visible", true) || tile_count == 0) {
+			continue;
+		}
+		const Array tiles = _get_array(layers[l], "tiles");
+		for (int y = y0; y < y1; y++) {
+			for (int x = x0; x < x1; x++) {
+				const int index = _grid_value(tiles, x, y, -1);
+				if (index >= 0 && index < tile_count) {
+					canvas->draw_texture_rect_region(tileset, Rect2(to_screen(Vector2(x, y) * tile), Vector2(cell, cell)), Rect2(Vector2(index % columns, index / columns) * tile, Vector2(tile, tile)));
+				}
+			}
+		}
+	}
+
+	// Props below the player, cast and the player, then props above the player ("walk behind").
+	const Array props = _get_array(area, "props");
+	const auto draw_props = [&](bool p_above) {
+		for (int i = 0; i < props.size() && i < prop_textures.size(); i++) {
+			if (prop_textures[i].is_null() || props[i].get_type() != Variant::DICTIONARY || _get_bool(props[i], "above_player", false) != p_above) {
+				continue;
+			}
+			const Size2 prop_size = prop_textures[i]->get_size() * _get_float(props[i], "scale", 1.0);
+			const Vector2 bottom_center(_get_int(props[i], "x", 0), _get_int(props[i], "y", 0));
+			canvas->draw_texture_rect(prop_textures[i], Rect2(to_screen(bottom_center - Vector2(prop_size.x * 0.5, prop_size.y)), prop_size * p_scale));
+		}
+	};
+	draw_props(false);
+	for (const KeyValue<String, Actor> &E : actors) {
+		if (E.value.visible) {
+			_draw_character(E.key, E.value.feet, E.value.facing, E.value.moving, p_scale);
+		}
+	}
+	if (player_visible) {
+		_draw_character(player_id, player_position, facing, moving, p_scale);
+	}
+	draw_props(true);
+	_draw_overheads(p_scale);
+	_draw_mood(p_scale); // Events can blend mood and shader effects on maps too.
+
+	if (debug_check->is_pressed()) {
+		const Array collision = _get_array(area, "collision");
+		for (int y = y0; y < y1; y++) {
+			for (int x = x0; x < x1; x++) {
+				if (_grid_value(collision, x, y, 0) != 0) {
+					canvas->draw_rect(Rect2(to_screen(Vector2(x, y) * tile), Vector2(cell, cell)), Color(1.0, 0.15, 0.15, 0.3));
+				}
+			}
+		}
+		const char *zone_keys[] = { "exits", "triggers" };
+		const Color zone_colors[] = { Color(1.0, 0.6, 0.2), Color(0.75, 0.45, 1.0) };
+		for (int k = 0; k < 2; k++) {
+			const Array zones = _get_array(area, zone_keys[k]);
+			for (int i = 0; i < zones.size(); i++) {
+				if (zones[i].get_type() == Variant::DICTIONARY) {
+					const Rect2 rect = _get_zone_rect(zones[i]);
+					canvas->draw_rect(Rect2(to_screen(rect.position), rect.size * p_scale), zone_colors[k], false, 1 * EDSCALE);
+				}
+			}
+		}
+	}
+}
+
+// Draws a character standing at p_feet (world pixels, bottom-center). Maps use the RPG sheet by
+// facing (walk cycle 0-1-2-1, idle on the middle frame); scenes use the story sheet's walk / idle
+// animation. Characters without a usable sheet are drawn as a box.
+void StudioPlayPage::_draw_character(const String &p_character_id, const Vector2 &p_feet, const String &p_facing, bool p_moving, real_t p_scale, real_t p_character_scale, const String &p_animation) {
+	const CharacterVisual *visual = characters.getptr(p_character_id);
+	const Vector2 feet = (p_feet - camera) * p_scale;
+	const Size2 box_size = (mode == MODE_MAP ? Size2(1, 1.3) * _get_int(area, "tile_size", 48) : Size2(96, 192) * p_character_scale) * p_scale;
+	const Rect2 box(feet - Vector2(box_size.x * 0.5, box_size.y), box_size);
+	const Color box_color = p_character_id == player_id ? Color(0.4, 1.0, 0.6, 0.6) : Color(0.35, 0.6, 1.0, 0.6);
+
+	if (mode == MODE_MAP) {
+		if (!visual || visual->rpg.is_null()) {
+			canvas->draw_rect(box, box_color);
+			return;
+		}
+		const int columns = CLAMP(_get_int(visual->record, "rpg_columns", 3), 1, 64);
+		const int rows = CLAMP(_get_int(visual->record, "rpg_rows", 4), 1, 64);
+		const Size2 frame(visual->rpg->get_width() / columns, visual->rpg->get_height() / rows);
+		int row = 0;
+		for (int r = 0; r < int(std_size(FACING_ROWS)); r++) {
+			if (p_facing == FACING_ROWS[r]) {
+				row = MIN(r, rows - 1);
+			}
+		}
+		static constexpr int WALK_CYCLE[] = { 0, 1, 2, 1 };
+		const int column = p_moving ? MIN(WALK_CYCLE[int(anim_time * 6.0) % 4], columns - 1) : (columns >= 3 ? 1 : 0);
+		const Size2 size = frame * p_scale;
+		canvas->draw_texture_rect_region(visual->rpg, Rect2(feet - Vector2(size.x * 0.5, size.y), size), Rect2(Vector2(column, row) * frame, frame));
+		return;
+	}
+
+	if (!visual || visual->sprite.is_null()) {
+		canvas->draw_rect(box, box_color);
+		return;
+	}
+	const int columns = MAX(1, _get_int(visual->record, "columns", 13));
+	const int rows = MAX(1, _get_int(visual->record, "rows", 4));
+	const Size2 frame(visual->sprite->get_width() / columns, visual->sprite->get_height() / rows);
+	const bool facing_left = p_facing == "left";
+	const bool mirror = facing_left && _get_bool(visual->record, "flip_left", true);
+
+	// "walk" / "idle" (or an event's `animation`); characters with separately drawn left frames can name
+	// them "walk_left" / "idle_left".
+	const Array animations = _get_array(visual->record, "animations");
+	const String wanted = !p_animation.is_empty() ? p_animation : (p_moving ? "walk" : "idle");
+	Dictionary animation;
+	for (int pass = 0; pass < 2 && animation.is_empty(); pass++) {
+		const String name = (pass == 0 && facing_left && !mirror) ? wanted + "_left" : wanted;
+		for (int i = 0; i < animations.size(); i++) {
+			if (animations[i].get_type() == Variant::DICTIONARY && _get_string(animations[i], "name") == name) {
+				animation = animations[i];
+				break;
+			}
+		}
+	}
+	if (animation.is_empty() && !animations.is_empty() && animations[0].get_type() == Variant::DICTIONARY) {
+		animation = animations[0];
+	}
+	const Vector<int> cells = _get_animation_cells(animation, columns);
+	const int fps = MAX(1, _get_int(animation, "fps", _get_int(visual->record, "fps", 8)));
+	const int index = cells.is_empty() ? 0 : cells[int(anim_time * fps) % cells.size()];
+	const Size2 size = frame * p_scale * p_character_scale;
+	Rect2 dest(feet - Vector2(size.x * 0.5, size.y), size);
+	if (mirror) {
+		dest.position.x += dest.size.x; // A negative width draws the frame mirrored.
+		dest.size.x = -dest.size.x;
+	}
+	canvas->draw_texture_rect_region(visual->sprite, dest, Rect2(Vector2(index % columns, index / columns) * frame, frame));
+}
+
+// A simple stand-in for the area's mood: tint, fog, vignette, glow, and light dust and rain. Starts
+// from the area's `mood`; `mood_preset` and `shader` commands blend it (see _init_mood).
+void StudioPlayPage::_draw_mood(real_t p_scale) {
+	const Size2 size = canvas->get_size();
+	const auto amount = [&](const char *p_effect) {
+		for (int i = 0; i < int(std_size(PLAY_MOOD_EFFECTS)); i++) {
+			if (String(p_effect) == PLAY_MOOD_EFFECTS[i]) {
+				return mood_amounts[i];
+			}
+		}
+		return real_t(0);
+	};
+	const Color tint = mood_tint;
+	if (amount("color_grade") > 0) {
+		canvas->draw_rect(Rect2(Point2(), size), Color(tint, amount("color_grade") * 0.3));
+	}
+	if (amount("fog") > 0) {
+		canvas->draw_rect(Rect2(Point2(), size), Color(1, 1, 1, amount("fog") * 0.35));
+	}
+	if (amount("glow") > 0) {
+		canvas->draw_rect(Rect2(Point2(), size), Color(1, 1, 0.9, amount("glow") * 0.12));
+	}
+	if (amount("dust") > 0) {
+		for (int i = 0; i < 40; i++) {
+			const Vector2 p(Math::fmod(double(i * 197.0 + anim_time * 12.0), double(size.x)), Math::fmod(double(i * 131.0 + anim_time * 6.0), double(size.y)));
+			canvas->draw_circle(p, 1.5 * EDSCALE, Color(1, 1, 1, amount("dust") * 0.6));
+		}
+	}
+	if (amount("rain") > 0) {
+		for (int i = 0; i < 80; i++) {
+			const Vector2 p(Math::fmod(double(i * 157.0 + anim_time * 60.0), double(size.x)), Math::fmod(double(i * 89.0 + anim_time * 900.0 * p_scale), double(size.y)));
+			canvas->draw_line(p, p + Vector2(-4, 18) * p_scale * 2, Color(0.75, 0.8, 1.0, amount("rain") * 0.5));
+		}
+	}
+	if (amount("vignette") > 0) {
+		// Eight darkening bands toward the edges.
+		const real_t band = MIN(size.x, size.y) * 0.03;
+		for (int i = 0; i < 8; i++) {
+			canvas->draw_rect(Rect2(Vector2(i, i) * band, size - Vector2(i, i) * band * 2), Color(0, 0, 0, amount("vignette") * 0.08), false, band);
+		}
+	}
+}
+
+void StudioPlayPage::_canvas_gui_input(const Ref<InputEvent> &p_event) {
+	const Ref<InputEventMouseButton> mb = p_event;
+	if (mb.is_valid() && mb->is_pressed()) {
+		canvas->grab_focus();
+		return;
+	}
+	const Ref<InputEventKey> key = p_event;
+	if (!playing || key.is_null() || !key->is_pressed() || key->is_echo()) {
+		return;
+	}
+	const Key code = key->get_keycode();
+	if (event_wait == WAIT_CUTSCENE && (code == Key::E || code == Key::ENTER || code == Key::KP_ENTER || code == Key::SPACE)) {
+		if (cutscene_skippable) {
+			cutscene_player->stop(); // _update_event_waits() hides it and resumes the event.
+			_log(TTR("Cutscene skipped."));
+		}
+	} else if (code == Key::ESCAPE && event_choice_active && event_choice_cancel >= 0) {
+		_choice_pressed(event_choice_cancel); // Esc picks the choice's cancel option instead of stopping.
+	} else if (code == Key::ESCAPE) {
+		_stop_pressed();
+	} else if (code == Key::E || code == Key::ENTER || code == Key::KP_ENTER || code == Key::SPACE) {
+		if (dialogue_active) {
+			_advance();
+		} else {
+			_interact();
+		}
+	} else if (awaiting_choice && code >= Key::KEY_1 && code <= Key::KEY_9) {
+		_choice_pressed(int(code) - int(Key::KEY_1)); // 1-9 pick a choice.
+	} else {
+		return;
+	}
+	canvas->accept_event();
+}
+
+// ---------------------------------------------------------------------------
+// Dialogue (same script rules as the Dialogue tab's preview; @set changes stay for the playtest).
+
+// p_dialogue_id is a Title or an older dialogue ID (a trigger's dialogue_id); see STUDIO_SPEC.md.
+void StudioPlayPage::_start_dialogue(const String &p_dialogue_id) {
+	Dictionary data;
+	const String path = StudioDialogueEditor::find_dialogue_path(p_dialogue_id);
+	if (path.is_empty() || !_read_json_dict(path, data)) {
+		_log(path.is_empty() ? vformat(TTR("No dialogue has the title or ID \"%s\"."), p_dialogue_id) : vformat(TTR("Can't open the dialogue %s."), path));
+		_show_message(vformat(TTR("(Missing dialogue: %s)"), p_dialogue_id));
+		return;
+	}
+	run_lines.clear();
+	const Array script = _get_array(data, "script");
+	for (int i = 0; i < script.size(); i++) {
+		run_lines.push_back(script[i].get_type() == Variant::STRING ? String(script[i]) : String());
+	}
+	run_dialogue_id = p_dialogue_id;
+	run_pc = 0;
+	lock_movement = _get_bool(data, "lock_movement", true);
+	dialogue_active = true;
+	dialogue_panel->show();
+	_run_until_pause();
+}
+
+// A one-off box with plain text, for locked exits and missing dialogue.
+void StudioPlayPage::_show_message(const String &p_text) {
+	run_lines.clear();
+	run_pc = 0;
+	run_dialogue_id = String();
+	lock_movement = true;
+	dialogue_active = true;
+	dialogue_panel->show();
+	_clear_choices();
+	run_speaker_id = String();
+	speaker_label->set_text(String());
+	portrait_rect->hide();
+	line_text = p_text;
+	line_events.clear();
+	_begin_typing();
+}
+
+void StudioPlayPage::_end_dialogue() {
+	dialogue_active = false;
+	typing = false;
+	awaiting_choice = false;
+	auto_wait_ticks = 0;
+	type_timer->stop();
+	_clear_choices();
+	dialogue_panel->hide();
+}
+
+void StudioPlayPage::_advance() {
+	if (awaiting_choice) {
+		return; // Click a choice, or press 1-9.
+	}
+	if (typing) {
+		if (!unskippable) {
+			_finish_line();
+		}
+		return;
+	}
+	auto_wait_ticks = 0;
+	_run_until_pause();
+}
+
+void StudioPlayPage::_run_until_pause() {
+	while (run_pc < run_lines.size()) {
+		const int line_number = run_pc + 1;
+		const String line = run_lines[run_pc].strip_edges();
+		run_pc++;
+		if (line.is_empty() || line.begins_with("#") || _is_section_header(line)) {
+			continue; // Notes and section headers are for authors only.
+		}
+		if (line.begins_with("@set ")) {
+			String flag;
+			bool value = false;
+			if (_parse_flag_assignment(line.substr(5), "=", flag, value)) {
+				run_flags[flag] = value;
+				_log(vformat(TTR("@set %s = %s"), flag, value ? "true" : "false"));
+			} else {
+				_log(vformat(TTR("%s line %d: can't read \"%s\"."), run_dialogue_id, line_number, line));
+			}
+			continue;
+		}
+		if (line.begins_with("@if ")) {
+			String flag;
+			bool value = false;
+			if (!_parse_flag_assignment(line.substr(4), "==", flag, value)) {
+				_log(vformat(TTR("%s line %d: can't read \"%s\"."), run_dialogue_id, line_number, line));
+				continue;
+			}
+			if (bool(run_flags.get(flag, false)) != value) {
+				_skip_to_endif();
+			}
+			continue;
+		}
+		if (line == "@endif") {
+			continue;
+		}
+		if (line.begins_with("@choice")) {
+			run_pc--;
+			_show_choices();
+			return;
+		}
+		if (line.begins_with("@")) {
+			_log(vformat(TTR("%s line %d: unknown command \"%s\"."), run_dialogue_id, line_number, line));
+			continue;
+		}
+		run_line_number = line_number;
+		_start_line(line);
+		return;
+	}
+	_end_dialogue();
+}
+
+void StudioPlayPage::_skip_to_endif() {
+	int depth = 1;
+	while (run_pc < run_lines.size()) {
+		const String line = run_lines[run_pc].strip_edges();
+		run_pc++;
+		if (line.begins_with("@if ")) {
+			depth++;
+		} else if (line == "@endif" && --depth == 0) {
+			return;
+		}
+	}
+}
+
+void StudioPlayPage::_show_choices() {
+	pending_choices = Array();
+	while (run_pc < run_lines.size()) {
+		const String line = run_lines[run_pc].strip_edges();
+		if (!line.begins_with("@choice")) {
+			break;
+		}
+		Dictionary choice;
+		if (_parse_choice(line, choice)) {
+			pending_choices.push_back(choice);
+		}
+		run_pc++;
+	}
+	if (pending_choices.is_empty()) {
+		_run_until_pause();
+		return;
+	}
+	_clear_choices();
+	for (int i = 0; i < pending_choices.size(); i++) {
+		Button *button = memnew(Button);
+		button->set_text(vformat("%d. %s", i + 1, String(Dictionary(pending_choices[i])["label"])));
+		button->set_h_size_flags(SIZE_EXPAND_FILL);
+		button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
+		button->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART); // Long choices wrap instead of widening the box.
+		button->set_focus_mode(FOCUS_NONE); // Keep keyboard focus on the game view.
+		button->connect(SceneStringName(pressed), callable_mp(this, &StudioPlayPage::_choice_pressed).bind(i));
+		choice_box->add_child(button);
+	}
+	awaiting_choice = true;
+}
+
+void StudioPlayPage::_choice_pressed(int p_index) {
+	if (!awaiting_choice || p_index < 0 || p_index >= pending_choices.size()) {
+		return;
+	}
+	if (event_choice_active) {
+		_event_choice_picked(p_index);
+		return;
+	}
+	const Dictionary choice = pending_choices[p_index];
+	const String flag = choice["flag"];
+	if (!flag.is_empty()) {
+		run_flags[flag] = choice["value"];
+		_log(vformat(TTR("Choice \"%s\": %s = %s"), String(choice["label"]), flag, bool(choice["value"]) ? "true" : "false"));
+	}
+	_clear_choices();
+	awaiting_choice = false;
+	canvas->grab_focus();
+	_run_until_pause();
+}
+
+void StudioPlayPage::_clear_choices() {
+	for (int i = choice_box->get_child_count() - 1; i >= 0; i--) {
+		Node *child = choice_box->get_child(i);
+		choice_box->remove_child(child);
+		child->queue_free();
+	}
+}
+
+void StudioPlayPage::_start_line(const String &p_line) {
+	String speaker;
+	String expression;
+	String text;
+	_split_dialogue_line(p_line, speaker, expression, text);
+
+	// The speaker matches a character's ID, display name, or the <name> in <installment>_char_<name>.
+	run_speaker_id = String();
+	const String wanted = speaker.to_lower();
+	for (const String &id : character_ids) {
+		const String display = _get_string(characters[id].record, "display_name").to_lower();
+		if (!wanted.is_empty() && (id.to_lower() == wanted || display == wanted || id.to_lower().ends_with("_char_" + wanted))) {
+			run_speaker_id = id;
+		}
+	}
+	const String display_name = run_speaker_id.is_empty() ? speaker : _get_string(characters[run_speaker_id].record, "display_name");
+	speaker_label->set_text(display_name.is_empty() ? speaker : display_name);
+
+	line_text = String();
+	line_events.clear();
+	for (int i = 0; i < text.length(); i++) {
+		if (text[i] == ':') {
+			const int end = text.find(":", i + 1);
+			const String tag = end > i + 1 ? text.substr(i + 1, end - i - 1) : String();
+			if (tag.is_valid_ascii_identifier()) {
+				TextEvent voice;
+				voice.at = line_text.length();
+				voice.type = EVENT_VOICE;
+				voice.value = tag;
+				line_events.push_back(voice);
+				i = end;
+				continue;
+			}
+		}
+		const int close = text[i] == '[' ? text.find("]", i + 1) : -1;
+		if (close < 0) {
+			line_text += String::chr(text[i]);
+			continue;
+		}
+		const String tag = text.substr(i + 1, close - i - 1).strip_edges();
+		const String upper = tag.to_upper();
+		TextEvent event;
+		event.at = line_text.length();
+		if (upper.begins_with("WAIT") && upper.substr(4).is_valid_int()) {
+			event.type = EVENT_WAIT;
+			event.value = upper.substr(4);
+		} else if (upper.begins_with("TEXT_SPEED") && upper.substr(10).is_valid_int()) {
+			event.type = EVENT_SPEED;
+			event.value = upper.substr(10);
+		} else if (upper == "UNSKIPPABLE") {
+			event.type = EVENT_UNSKIPPABLE;
+		} else if (upper == "AUTO") {
+			event.type = EVENT_AUTO;
+		} else if (upper == "THOUGHT") {
+			event.type = EVENT_THOUGHT;
+		} else if (upper.begins_with("MUSIC:")) {
+			event.type = EVENT_MUSIC;
+			event.value = tag.substr(6).strip_edges();
+		} else if (upper == "FADE_OUT") {
+			event.type = EVENT_FADE_OUT;
+		} else if (upper == "FADE_IN") {
+			event.type = EVENT_FADE_IN;
+		} else if (upper.begins_with("SFX:")) {
+			event.type = EVENT_SFX;
+			event.value = tag.substr(4).strip_edges();
+		} else if (upper.begins_with("CAMERA:")) {
+			event.type = EVENT_CAMERA;
+			event.value = tag.substr(7).strip_edges();
+		} else {
+			event.type = EVENT_EXPRESSION;
+			event.value = tag;
+		}
+		line_events.push_back(event);
+		i = close;
+	}
+
+	// First face; a face tag at character 0 replaces it, so neutral never flashes.
+	bool leading_expression = false;
+	for (const TextEvent &event : line_events) {
+		if (event.at > 0) {
+			break;
+		}
+		leading_expression = leading_expression || event.type == EVENT_EXPRESSION;
+	}
+	portrait_rect->set_visible(!run_speaker_id.is_empty());
+	if (!run_speaker_id.is_empty() && (!leading_expression || !expression.is_empty())) {
+		_show_portrait(expression);
+	}
+	_begin_typing();
+}
+
+void StudioPlayPage::_begin_typing() {
+	bool thought = false;
+	for (const TextEvent &event : line_events) {
+		thought = thought || event.type == EVENT_THOUGHT;
+	}
+	_set_thought_style(thought);
+	next_event = 0;
+	revealed = 0;
+	ticks_per_char = SPEED_FRAMES[DEFAULT_SPEED - 1];
+	chars_per_tick = SPEED_CHARS[DEFAULT_SPEED - 1];
+	tick_counter = 0;
+	wait_ticks = 0;
+	unskippable = false;
+	auto_advance = false;
+	auto_wait_ticks = 0;
+	typing = true;
+	text_label->set_text(line_text);
+	text_label->set_visible_characters(0);
+	_apply_due_events(); // Tags at character 0 apply before the first frame.
+	type_timer->start();
+}
+
+void StudioPlayPage::_apply_event(const TextEvent &p_event) {
+	switch (p_event.type) {
+		case EVENT_WAIT:
+			wait_ticks = MAX(0, p_event.value.to_int());
+			break;
+		case EVENT_SPEED: {
+			const int level = CLAMP(p_event.value.to_int(), 1, 5);
+			ticks_per_char = SPEED_FRAMES[level - 1];
+			chars_per_tick = SPEED_CHARS[level - 1];
+			tick_counter = 0;
+		} break;
+		case EVENT_UNSKIPPABLE:
+			unskippable = true;
+			break;
+		case EVENT_AUTO:
+			auto_advance = true;
+			break;
+		case EVENT_THOUGHT:
+			break; // Styled for the whole line in _begin_typing().
+		case EVENT_EXPRESSION:
+			if (!run_speaker_id.is_empty()) {
+				_show_portrait(p_event.value);
+			}
+			break;
+		case EVENT_VOICE:
+			_play_voice(p_event.value);
+			break;
+		case EVENT_SFX:
+			_play_sfx(_res_path(p_event.value, MUSIC_DIR));
+			break;
+		case EVENT_MUSIC:
+			_play_music(_res_path(p_event.value, MUSIC_DIR));
+			break;
+		case EVENT_CAMERA:
+			_apply_camera_command(p_event.value);
+			break;
+		case EVENT_FADE_OUT:
+			story_fade_color = Color(0, 0, 0);
+			story_fade_speed = 1.0 / FADE_TIME;
+			story_fade_target = 1;
+			break;
+		case EVENT_FADE_IN:
+			story_fade_speed = 1.0 / FADE_TIME;
+			story_fade_target = 0;
+			break;
+	}
+}
+
+// [CAMERA: shake | zoom <factor> | focus <who> | reset], in scenes and maps. The zoom factor
+// multiplies the area's camera_zoom; <who> is "player", a character_id or a display name.
+void StudioPlayPage::_apply_camera_command(const String &p_command) {
+	const String command = p_command.strip_edges();
+	const String lower = command.to_lower();
+	if (lower == "shake") {
+		shake_duration = SHAKE_TIME;
+		shake_power = 4;
+		shake_time = SHAKE_TIME;
+	} else if (lower.begins_with("zoom ")) {
+		const String factor = command.substr(5).strip_edges();
+		if (!factor.is_valid_float()) {
+			_log(vformat(TTR("%s line %d: [CAMERA: zoom %s] needs a number, such as 1.3."), run_dialogue_id, run_line_number, factor));
+			return;
+		}
+		script_zoom_target = CLAMP(real_t(factor.to_float()), real_t(0.25), real_t(4.0));
+		zoom_speed = ZOOM_RATE;
+	} else if (lower.begins_with("focus ")) {
+		const String who = command.substr(6).strip_edges();
+		if (who.to_lower() == "player") {
+			camera_focus = "player";
+			return;
+		}
+		const String id = _resolve_character(who);
+		if (actors.has(id)) {
+			camera_focus = id;
+			return;
+		}
+		_log(vformat(TTR("%s line %d: %s isn't placed in %s, so the camera keeps its focus."), run_dialogue_id, run_line_number, who, area_id));
+	} else if (lower == "reset") {
+		zoom_speed = ZOOM_RATE;
+		script_zoom_target = 1; // Back to the area's base zoom...
+		camera_focus = "player"; // ...centered on the player with the area's base offsets.
+	} else {
+		_log(vformat(TTR("%s line %d: unknown camera command \"%s\"."), run_dialogue_id, run_line_number, command));
+	}
+}
+
+bool StudioPlayPage::_apply_due_events() {
+	while (next_event < line_events.size() && line_events[next_event].at <= revealed) {
+		const TextEvent event = line_events[next_event];
+		next_event++;
+		_apply_event(event);
+		if (event.type == EVENT_WAIT && wait_ticks > 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void StudioPlayPage::_finish_line() {
+	// Skipping applies the remaining tags at once, except pauses and voice snippets.
+	for (; next_event < line_events.size(); next_event++) {
+		const TextEventType type = line_events[next_event].type;
+		if (type != EVENT_WAIT && type != EVENT_VOICE) {
+			_apply_event(line_events[next_event]);
+		}
+	}
+	revealed = line_text.length();
+	text_label->set_visible_characters(-1);
+	typing = false;
+	if (auto_advance) {
+		auto_wait_ticks = AUTO_DELAY_FRAMES;
+		type_timer->start();
+	} else {
+		type_timer->stop();
+	}
+}
+
+void StudioPlayPage::_type_tick() {
+	if (!typing) {
+		if (auto_wait_ticks > 0) {
+			auto_wait_ticks--;
+			if (auto_wait_ticks == 0) {
+				_run_until_pause(); // [AUTO]
+			}
+		} else {
+			type_timer->stop();
+		}
+		return;
+	}
+	if (wait_ticks > 0) {
+		wait_ticks--;
+		return;
+	}
+	if (_apply_due_events()) {
+		return;
+	}
+	if (revealed >= line_text.length()) {
+		_finish_line();
+		return;
+	}
+	tick_counter++;
+	if (tick_counter < ticks_per_char) {
+		return;
+	}
+	tick_counter = 0;
+	for (int i = 0; i < chars_per_tick && revealed < line_text.length(); i++) {
+		revealed++;
+		if (_apply_due_events()) {
+			break;
+		}
+	}
+	text_label->set_visible_characters(revealed);
+}
+
+void StudioPlayPage::_show_portrait(const String &p_expression) {
+	const CharacterVisual *visual = characters.getptr(run_speaker_id);
+	if (!visual || visual->portrait.is_null()) {
+		portrait_rect->hide();
+		return;
+	}
+	const Dictionary expressions = _get_dict(visual->record, "expressions");
+	const String wanted = p_expression.is_empty() ? String("neutral") : p_expression.to_lower();
+	int slot = -1;
+	const Array names = expressions.keys();
+	for (int i = 0; i < names.size(); i++) {
+		if (String(names[i]).to_lower() == wanted) {
+			slot = expressions[names[i]];
+		}
+	}
+	if (slot < 0) {
+		if (!p_expression.is_empty()) {
+			return; // Unknown face: keep the current one.
+		}
+		slot = 0;
+	}
+	const Size2 cell(visual->portrait->get_width() / PORTRAIT_COLUMNS, visual->portrait->get_height() / PORTRAIT_ROWS);
+	portrait_atlas->set_atlas(visual->portrait);
+	portrait_atlas->set_region(Rect2(Vector2(slot % PORTRAIT_COLUMNS, slot / PORTRAIT_COLUMNS) * cell, cell));
+	portrait_rect->set_texture(portrait_atlas);
+	portrait_rect->show();
+}
+
+void StudioPlayPage::_play_voice(const String &p_tag) {
+	const CharacterVisual *visual = characters.getptr(run_speaker_id);
+	if (!visual) {
+		return;
+	}
+	const Dictionary voices = _get_dict(visual->record, "voices");
+	String path;
+	const Array tags = voices.keys();
+	for (int i = 0; i < tags.size(); i++) {
+		if (String(tags[i]).to_lower() == p_tag.to_lower()) {
+			path = _get_string(voices, tags[i]);
+		}
+	}
+	const Ref<AudioStream> stream = _load_audio(path);
+	if (stream.is_null()) {
+		_log(vformat(TTR("%s line %d: no playable \"%s\" voice."), run_dialogue_id, run_line_number, p_tag));
+		return;
+	}
+	voice_player->stop(); // One voice channel: a new snippet replaces the last.
+	voice_player->set_stream(stream);
+	voice_player->play();
+}
+
+void StudioPlayPage::_set_thought_style(bool p_thought) {
+	text_label->remove_theme_font_override(SceneStringName(font));
+	if (!p_thought) {
+		text_label->add_theme_color_override(SceneStringName(font_color), Color(1, 1, 1));
+		return;
+	}
+	if (thought_font.is_null()) {
+		thought_font.instantiate();
+		thought_font->set_variation_transform(Transform2D(1.0, 0.2, 0.0, 1.0, 0.0, 0.0));
+	}
+	thought_font->set_base_font(text_label->get_theme_font(SceneStringName(font)));
+	text_label->add_theme_font_override(SceneStringName(font), thought_font);
+	text_label->add_theme_color_override(SceneStringName(font_color), Color(0.75, 0.8, 0.95, 0.75));
+}
+
+// ---------------------------------------------------------------------------
+// Events: res://events/<event_id>.json, run one command at a time (see STUDIO_SPEC.md, "Event format
+// decisions"). Commands that wait pause the event until _update_event_waits() sees them finish.
+
+// Pushes an event (p_common: a Run Common Event) onto the stack. False if it can't run.
+bool StudioPlayPage::_start_event(const String &p_event_id, bool p_common) {
+	if (p_common) {
+		for (const EventFrame &frame : event_stack) {
+			if (frame.event_id == p_event_id) {
+				_log(vformat(TTR("Event %s can't run itself (even through another event); skipped."), p_event_id));
+				return false;
+			}
+		}
+		if (event_stack.size() >= MAX_EVENT_DEPTH) {
+			_log(vformat(TTR("Too many common events inside each other; %s skipped."), p_event_id));
+			return false;
+		}
+	}
+	Dictionary data;
+	const String path = String(EVENTS_DIR).path_join(p_event_id + ".json");
+	if (!_read_json_dict(path, data)) {
+		_log(vformat(TTR("Can't open the event %s."), path));
+		return false;
+	}
+	EventFrame frame;
+	frame.event_id = p_event_id;
+	frame.commands = _get_array(data, "commands");
+	event_stack.push_back(frame);
+	if (p_common) {
+		_log(vformat(TTR("Common event %s"), p_event_id));
+	}
+	return true;
+}
+
+// Runs commands until one waits or the event ends.
+void StudioPlayPage::_run_event() {
+	int budget = EVENT_COMMANDS_PER_FRAME;
+	while (!event_stack.is_empty() && event_wait == WAIT_NONE && fade_state == FADE_NONE && playing) {
+		if (budget-- <= 0) {
+			return; // Carry on next frame, so an event that never waits can't freeze the editor.
+		}
+		const int top = event_stack.size() - 1;
+		if (event_stack[top].pc >= event_stack[top].commands.size()) {
+			event_stack.remove_at(top); // A finished common event returns to its caller.
+			if (event_stack.is_empty()) {
+				_event_finished();
+			}
+			continue;
+		}
+		const int index = event_stack[top].pc;
+		event_stack.write[top].pc++;
+		const Variant entry = event_stack[top].commands[index];
+		_exec_command(entry.get_type() == Variant::DICTIONARY ? Dictionary(entry) : Dictionary(), index);
+	}
+}
+
+void StudioPlayPage::_event_finished() {
+	event_wait = WAIT_NONE;
+	player_scripted = false;
+	// on_enter triggers of an area a change_area brought us to.
+	const Array queued = queued_triggers;
+	queued_triggers = Array();
+	for (int i = 0; i < queued.size() && event_stack.is_empty() && !dialogue_active; i++) {
+		_fire_trigger(queued[i], false);
+	}
+}
+
+// "player", a placed character's ID, or empty (with a log line) if p_who isn't in this area.
+String StudioPlayPage::_who_key(const String &p_who) const {
+	const String who = p_who.strip_edges();
+	if (who.is_empty() || who.to_lower() == "player") {
+		return "player";
+	}
+	const String id = _resolve_character(who);
+	if (id == player_id) {
+		return "player";
+	}
+	return actors.has(id) ? id : String();
+}
+
+bool StudioPlayPage::_evaluate_condition(const Dictionary &p_command) const {
+	const String kind = _get_string(p_command, "kind");
+	const String key = _get_string(p_command, "key");
+	const String op = _get_string(p_command, "op");
+	const String value = String(p_command.get("value", "")).strip_edges();
+	if (kind == "flag" || kind == "quest") {
+		// Flags compare true / false; quests compare their state ("started", "complete", "failed", ...).
+		const String current = kind == "flag" ? (bool(run_flags.get(key, false)) ? String("true") : String("false")) : String(run_quests.get(key, "")).get_slicec(':', 0);
+		const bool equal = current == value.to_lower();
+		return op == "!=" ? !equal : equal;
+	}
+	const int current = kind == "item" ? int(run_items.get(key, 0)) : int(run_counters.get(key, 0));
+	const int wanted = value.to_int();
+	if (op == "!=") {
+		return current != wanted;
+	} else if (op == ">=") {
+		return current >= wanted;
+	} else if (op == "<=") {
+		return current <= wanted;
+	} else if (op == ">") {
+		return current > wanted;
+	} else if (op == "<") {
+		return current < wanted;
+	}
+	return current == wanted;
+}
+
+void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
+	const int top = event_stack.size() - 1;
+	const Array commands = event_stack[top].commands;
+	const String cmd = _get_string(p_command, "cmd");
+	const real_t frames_time = MAX(0, _get_int(p_command, "frames", 0)) / real_t(PREVIEW_FPS);
+
+	// Flow control.
+	if (cmd == "if") {
+		if (!_evaluate_condition(p_command)) {
+			const int else_row = _event_find_branch(commands, p_index, "else", -1);
+			event_stack.write[top].pc = else_row >= 0 ? else_row + 1 : _event_block_end(commands, p_index) + 1;
+		}
+	} else if (cmd == "else" || cmd == "when") {
+		// Reached by finishing the branch above it: skip the rest of the block.
+		const int head = _event_find_head(commands, p_index);
+		event_stack.write[top].pc = head >= 0 ? _event_block_end(commands, head) + 1 : p_index + 1;
+	} else if (cmd == "end" || cmd == "comment") {
+		// Nothing to do.
+	} else if (cmd == "stop") {
+		event_stack.remove_at(top); // Ends this event; a common event returns to its caller.
+		if (event_stack.is_empty()) {
+			_event_finished();
+		}
+	} else if (cmd == "common_event") {
+		_start_event(_get_string(p_command, "event_id"), true);
+	} else if (cmd == "wait") {
+		event_wait_time = MAX(1, _get_int(p_command, "frames", 60)) / real_t(PREVIEW_FPS);
+		event_wait = WAIT_TIME;
+
+		// Dialogue & Text.
+	} else if (cmd == "dialogue") {
+		const String title = _get_string(p_command, "title");
+		if (title.is_empty()) {
+			_log(TTR("A Text command has no dialogue Title; skipped."));
+			return;
+		}
+		_start_dialogue(title);
+		if (dialogue_active) {
+			event_wait = WAIT_DIALOGUE;
+		}
+	} else if (cmd == "choice") {
+		const Array options = _get_array(p_command, "options");
+		if (options.is_empty()) {
+			event_stack.write[top].pc = _event_block_end(commands, p_index) + 1;
+			return;
+		}
+		event_choice_head = p_index;
+		_show_event_choice(options, _get_int(p_command, "cancel", -1));
+		event_wait = WAIT_CHOICE;
+	} else if (cmd == "bubble") {
+		const String who = _who_key(_get_string(p_command, "who"));
+		if (who.is_empty()) {
+			_log(vformat(TTR("Quick Bubble: %s isn't in %s."), _get_string(p_command, "who"), area_id));
+			return;
+		}
+		Overhead bubble;
+		bubble.text = _get_string(p_command, "text");
+		bubble.time = MAX(1, _get_int(p_command, "frames", 120)) / real_t(PREVIEW_FPS);
+		overheads.insert(who, bubble);
+
+		// Progression & Flags.
+	} else if (cmd == "set_flag") {
+		const String flag = _get_string(p_command, "flag");
+		run_flags[flag] = _get_bool(p_command, "value", true);
+		_log(vformat(TTR("Set Flag %s = %s"), flag, bool(run_flags[flag]) ? "true" : "false"));
+	} else if (cmd == "set_counter") {
+		const String counter = _get_string(p_command, "counter");
+		const String op = _get_string(p_command, "op");
+		const int value = _get_int(p_command, "value", 0);
+		const int current = run_counters.get(counter, 0);
+		run_counters[counter] = op == "add" ? current + value : (op == "sub" ? current - value : value);
+		_log(vformat(TTR("Counter %s = %d"), counter, int(run_counters[counter])));
+	} else if (cmd == "quest") {
+		const String quest = _get_string(p_command, "quest_id");
+		const String action = _get_string(p_command, "action");
+		const String state = action == "start" ? String("started") : (action == "advance" ? String("advanced:") + _get_string(p_command, "step") : (action == "complete" ? String("complete") : String("failed")));
+		run_quests[quest] = state;
+		_log(vformat(TTR("Quest %s: %s"), quest, state));
+	} else if (cmd == "item") {
+		const String item = _get_string(p_command, "item_id");
+		const int count = MAX(1, _get_int(p_command, "count", 1));
+		const int current = run_items.get(item, 0);
+		run_items[item] = _get_string(p_command, "action") == "take" ? MAX(0, current - count) : current + count;
+		_log(vformat(TTR("Item %s: %d"), item, int(run_items[item])));
+
+		// Camera, Mood & Shaders.
+	} else if (cmd == "camera_zoom" || cmd == "camera_reset") {
+		const real_t target = cmd == "camera_zoom" ? CLAMP(real_t(_get_float(p_command, "factor", 1.0)), real_t(0.25), real_t(4.0)) : real_t(1);
+		zoom_speed = frames_time > 0 ? Math::abs(target - script_zoom) / frames_time : real_t(1000);
+		script_zoom_target = target;
+		if (cmd == "camera_reset") {
+			camera_focus = "player";
+		}
+	} else if (cmd == "camera_focus") {
+		const String who = _who_key(_get_string(p_command, "who"));
+		if (who.is_empty()) {
+			_log(vformat(TTR("Camera Focus: %s isn't placed in %s, so the camera keeps its focus."), _get_string(p_command, "who"), area_id));
+			return;
+		}
+		camera_focus = who;
+	} else if (cmd == "camera_shake") {
+		shake_power = CLAMP(_get_int(p_command, "power", 5), 1, 9);
+		shake_duration = MAX(real_t(1.0 / PREVIEW_FPS), frames_time);
+		shake_time = shake_duration;
+	} else if (cmd == "mood_preset") {
+		const String preset = _get_string(p_command, "preset");
+		for (const PlayMoodPreset &entry : PLAY_MOOD_PRESETS) {
+			if (preset == entry.key) {
+				for (int i = 0; i < 6; i++) {
+					_set_mood_target(i, entry.amounts[i], _get_int(p_command, "frames", 0));
+				}
+				mood_tint_target = entry.tint;
+				mood_tint_rate = frames_time > 0 ? 1.0 / frames_time : real_t(1000);
+			}
+		}
+	} else if (cmd == "shader") {
+		const String effect = _get_string(p_command, "effect");
+		for (int i = 0; i < 6; i++) {
+			if (effect == PLAY_MOOD_EFFECTS[i]) {
+				_set_mood_target(i, _get_bool(p_command, "enabled", true) ? CLAMP(real_t(_get_float(p_command, "amount", 0.5)), real_t(0), real_t(1)) : real_t(0), _get_int(p_command, "frames", 0));
+			}
+		}
+	} else if (cmd == "fade") {
+		const bool out = _get_string(p_command, "direction") != "in";
+		if (out) {
+			story_fade_color = Color::html(_get_string(p_command, "color").is_empty() ? String("#000000") : _get_string(p_command, "color"));
+		}
+		story_fade_speed = frames_time > 0 ? 1.0 / frames_time : real_t(1000);
+		story_fade_target = out ? 1 : 0;
+		event_wait = WAIT_FADE;
+	} else if (cmd == "tint") {
+		const String color_text = _get_string(p_command, "color");
+		const Color color = Color::html(color_text.is_empty() ? String("#ffffff") : color_text);
+		if (_get_string(p_command, "mode") == "flash") {
+			flash_color = color;
+			flash_duration = MAX(real_t(1.0 / PREVIEW_FPS), frames_time);
+			flash_time = flash_duration;
+		} else {
+			// A tint stays until the area changes; an opaque color tints at 40% so the scene still shows.
+			screen_tint_target = Color(color, color.a >= 1.0 ? 0.4 : color.a);
+			screen_tint_rate = frames_time > 0 ? 1.0 / frames_time : real_t(1000);
+		}
+		if (_get_bool(p_command, "wait", true) && frames_time > 0) {
+			event_wait_time = frames_time;
+			event_wait = WAIT_TIME;
+		}
+
+		// Characters & Movement.
+	} else if (cmd == "move" || cmd == "set_position") {
+		const String who = _who_key(_get_string(p_command, "who"));
+		if (who.is_empty()) {
+			_log(vformat(TTR("%s: %s isn't in %s."), cmd, _get_string(p_command, "who"), area_id));
+			return;
+		}
+		Vector2 point = _area_point(_get_int(p_command, "x", 0), _get_int(p_command, "y", 0));
+		if (mode == MODE_SCENE) {
+			point.x = CLAMP(point.x, real_t(0), MAX(SCENE_VIEW.x, real_t(_get_int(area, "width", 1920))));
+		}
+		if (cmd == "set_position") {
+			String new_facing = _get_string(p_command, "facing");
+			if (mode == MODE_SCENE && new_facing != "left" && new_facing != "right") {
+				new_facing = String(); // Sidescrollers only face left or right; keep the current facing.
+			}
+			if (who == "player") {
+				player_position = point;
+				player_scripted = false;
+				facing = new_facing.is_empty() ? facing : new_facing;
+				snap_camera = camera_focus == "player";
+			} else {
+				Actor &actor = actors[who];
+				actor.feet = point;
+				actor.moving = false;
+				actor.facing = new_facing.is_empty() ? actor.facing : new_facing;
+			}
+			return;
+		}
+		const int speed_index = CLAMP(_get_int(p_command, "speed", 3), 1, 6) - 1;
+		const real_t walk = mode == MODE_MAP ? MAP_SPEED_TILES * MAX(1, _get_int(area, "tile_size", 48)) : SCENE_SPEED;
+		const real_t speed = walk * MOVE_SPEEDS[speed_index];
+		if (who == "player") {
+			player_target = point;
+			player_speed = speed;
+			player_scripted = true;
+		} else {
+			Actor &actor = actors[who];
+			actor.target = point;
+			actor.speed = speed;
+			actor.moving = true;
+		}
+		if (_get_bool(p_command, "wait", true)) {
+			event_wait_who = who;
+			event_wait = WAIT_MOVE;
+		}
+	} else if (cmd == "animation") {
+		const String who = _who_key(_get_string(p_command, "who"));
+		const String name = _get_string(p_command, "animation");
+		if (who.is_empty()) {
+			_log(vformat(TTR("Animation: %s isn't in %s."), _get_string(p_command, "who"), area_id));
+			return;
+		}
+		if (mode == MODE_MAP) {
+			_log(TTR("Animation commands play on sidescroller sprites; maps show the walk cycle only."));
+			return;
+		}
+		// One pass of the animation: its cell count at its fps.
+		const String character_id = who == "player" ? player_id : who;
+		const CharacterVisual *visual = characters.getptr(character_id);
+		real_t duration = 1.0;
+		if (visual) {
+			const Array animations = _get_array(visual->record, "animations");
+			for (int i = 0; i < animations.size(); i++) {
+				if (animations[i].get_type() == Variant::DICTIONARY && _get_string(animations[i], "name") == name) {
+					const int cells = _get_animation_cells(animations[i], MAX(1, _get_int(visual->record, "columns", 13))).size();
+					duration = real_t(MAX(1, cells)) / MAX(1, _get_int(animations[i], "fps", _get_int(visual->record, "fps", 8)));
+				}
+			}
+		}
+		if (who == "player") {
+			player_animation = name;
+			player_anim_until = anim_time + duration;
+		} else {
+			actors[who].animation = name;
+			actors[who].anim_until = anim_time + duration;
+		}
+		if (_get_bool(p_command, "wait", false)) {
+			event_wait_time = duration;
+			event_wait = WAIT_TIME;
+		}
+	} else if (cmd == "emote") {
+		const String who = _who_key(_get_string(p_command, "who"));
+		if (who.is_empty()) {
+			_log(vformat(TTR("Emote Balloon: %s isn't in %s."), _get_string(p_command, "who"), area_id));
+			return;
+		}
+		Overhead balloon;
+		balloon.text = _balloon_symbol(_get_string(p_command, "balloon"));
+		balloon.time = EMOTE_TIME;
+		balloon.balloon = true;
+		overheads.insert(who, balloon);
+		if (_get_bool(p_command, "wait", true)) {
+			event_wait_time = EMOTE_TIME;
+			event_wait = WAIT_TIME;
+		}
+	} else if (cmd == "visibility") {
+		const String who = _who_key(_get_string(p_command, "who"));
+		if (who == "player") {
+			player_visible = _get_bool(p_command, "visible", true);
+		} else if (!who.is_empty()) {
+			actors[who].visible = _get_bool(p_command, "visible", true);
+		}
+
+		// Audio, Cutscenes & Transitions.
+	} else if (cmd == "change_area") {
+		const String door = _get_string(p_command, "door_id");
+		if (door.is_empty() || !_transfer_to_door(door)) {
+			_log(vformat(TTR("Change Area: no scene or map has the door \"%s\"."), door));
+			return;
+		}
+		event_wait = WAIT_TRANSFER;
+	} else if (cmd == "music") {
+		if (_get_string(p_command, "action") == "fade_out") {
+			music_fade_duration = frames_time;
+			music_fade_time = frames_time;
+			if (frames_time <= 0) {
+				music_player->stop();
+				current_music = String();
+			}
+		} else {
+			_play_music(_res_path(_get_string(p_command, "path"), MUSIC_DIR));
+		}
+	} else if (cmd == "sfx") {
+		sfx_player->set_volume_db(Math::linear_to_db(MAX(0.0001, _get_float(p_command, "volume", 1.0))));
+		_play_sfx(_res_path(_get_string(p_command, "path"), MUSIC_DIR));
+	} else if (cmd == "cutscene") {
+		const String path = _get_string(p_command, "path");
+		Ref<VideoStream> video;
+		if (!path.is_empty() && ResourceLoader::exists(path, "VideoStream")) {
+			video = ResourceLoader::load(path, "VideoStream");
+		}
+		if (video.is_null()) {
+			_log(vformat(TTR("Can't load the cutscene %s; skipped."), path));
+			return;
+		}
+		cutscene_skippable = _get_bool(p_command, "skippable", true);
+		cutscene_player->set_stream(video);
+		cutscene_player->show();
+		cutscene_player->play();
+		event_wait = WAIT_CUTSCENE;
+		_log(vformat(TTR("Cutscene %s%s"), path.get_file(), cutscene_skippable ? TTR(" (E / Enter / Space skips)") : String()));
+	} else if (cmd == "minigame" || cmd == "save_screen" || cmd == "title_screen") {
+		_log(vformat(TTR("%s: logged only until minigames, saves and menus exist."), cmd));
+	} else {
+		_log(vformat(TTR("Unknown command \"%s\" in %s; skipped."), cmd, event_stack[top].event_id));
+	}
+}
+
+// Ends each wait once what it waits for is done.
+void StudioPlayPage::_update_event_waits(double p_delta) {
+	switch (event_wait) {
+		case WAIT_NONE:
+		case WAIT_CHOICE: // _event_choice_picked() resumes it.
+			break;
+		case WAIT_DIALOGUE:
+			if (!dialogue_active) {
+				event_wait = WAIT_NONE;
+			}
+			break;
+		case WAIT_TIME:
+			event_wait_time -= p_delta;
+			if (event_wait_time <= 0) {
+				event_wait = WAIT_NONE;
+			}
+			break;
+		case WAIT_MOVE: {
+			const Actor *actor = actors.getptr(event_wait_who);
+			if (event_wait_who == "player" ? !player_scripted : (!actor || !actor->moving)) {
+				event_wait = WAIT_NONE;
+			}
+		} break;
+		case WAIT_FADE:
+			if (story_fade == story_fade_target) {
+				event_wait = WAIT_NONE;
+			}
+			break;
+		case WAIT_TRANSFER:
+			if (fade_state == FADE_NONE) {
+				event_wait = WAIT_NONE;
+			}
+			break;
+		case WAIT_CUTSCENE:
+			if (!cutscene_player->is_playing()) {
+				cutscene_player->hide();
+				cutscene_player->set_stream(Ref<VideoStream>());
+				event_wait = WAIT_NONE;
+			}
+			break;
+	}
+}
+
+// Scripted movement in a straight line (events don't path-find), and overhead timers.
+void StudioPlayPage::_update_actors(double p_delta) {
+	const auto step_toward = [&](Vector2 &r_feet, const Vector2 &p_target, real_t p_speed, String &r_facing) {
+		const Vector2 offset = p_target - r_feet;
+		if (offset.length() > 0.5) {
+			if (mode == MODE_MAP) {
+				r_facing = Math::abs(offset.x) > Math::abs(offset.y) ? (offset.x < 0 ? "left" : "right") : (offset.y < 0 ? "up" : "down");
+			} else if (Math::abs(offset.x) > 0.5) {
+				r_facing = offset.x < 0 ? "left" : "right";
+			}
+		}
+		r_feet = r_feet.move_toward(p_target, p_speed * real_t(p_delta));
+		return r_feet.distance_to(p_target) < 0.5;
+	};
+	if (player_scripted && step_toward(player_position, player_target, player_speed, facing)) {
+		player_position = player_target;
+		player_scripted = false;
+	}
+	for (KeyValue<String, Actor> &E : actors) {
+		if (E.value.moving && step_toward(E.value.feet, E.value.target, E.value.speed, E.value.facing)) {
+			E.value.feet = E.value.target;
+			E.value.moving = false;
+		}
+	}
+	Vector<String> expired;
+	for (KeyValue<String, Overhead> &E : overheads) {
+		E.value.time -= p_delta;
+		if (E.value.time <= 0) {
+			expired.push_back(E.key);
+		}
+	}
+	for (const String &key : expired) {
+		overheads.erase(key);
+	}
+}
+
+// Mood and shader blends, the screen tint and flash, and the music fade-out.
+void StudioPlayPage::_update_screen_effects(double p_delta) {
+	for (int i = 0; i < 6; i++) {
+		mood_amounts[i] = Math::move_toward(mood_amounts[i], mood_targets[i], real_t(mood_rates[i] * p_delta));
+	}
+	const real_t tint_step = MIN(real_t(1), real_t(mood_tint_rate * p_delta));
+	mood_tint = mood_tint_rate >= 1000 ? mood_tint_target : mood_tint.lerp(mood_tint_target, tint_step);
+	const real_t screen_step = MIN(real_t(1), real_t(screen_tint_rate * p_delta));
+	screen_tint = screen_tint_rate >= 1000 ? screen_tint_target : screen_tint.lerp(screen_tint_target, screen_step);
+	flash_time = MAX(real_t(0), flash_time - real_t(p_delta));
+	if (music_fade_time > 0) {
+		music_fade_time -= p_delta;
+		if (music_fade_time <= 0) {
+			music_player->stop();
+			music_player->set_volume_db(0);
+			current_music = String();
+		} else {
+			music_player->set_volume_db(Math::linear_to_db(MAX(real_t(0.0001), music_fade_time / MAX(real_t(0.0001), music_fade_duration))));
+		}
+	}
+}
+
+// Starts the mood from the area's own `mood`, as the Story tab saved it (maps have none: neutral).
+void StudioPlayPage::_init_mood() {
+	const Dictionary mood = _get_dict(area, "mood");
+	for (int i = 0; i < 6; i++) {
+		const Dictionary effect = _get_dict(mood, PLAY_MOOD_EFFECTS[i]);
+		mood_amounts[i] = _get_bool(effect, "enabled", false) ? real_t(_get_float(effect, "amount", 0)) : real_t(0);
+		mood_targets[i] = mood_amounts[i];
+		mood_rates[i] = 0;
+	}
+	mood_tint = _preset_tint(_get_string(mood, "preset"));
+	mood_tint_target = mood_tint;
+	mood_tint_rate = 0;
+}
+
+void StudioPlayPage::_set_mood_target(int p_effect, real_t p_amount, int p_frames) {
+	mood_targets[p_effect] = p_amount;
+	const real_t time = MAX(0, p_frames) / real_t(PREVIEW_FPS);
+	mood_rates[p_effect] = time > 0 ? Math::abs(p_amount - mood_amounts[p_effect]) / time : real_t(1000);
+}
+
+void StudioPlayPage::_show_event_choice(const Array &p_options, int p_cancel) {
+	dialogue_active = true;
+	lock_movement = true;
+	typing = false;
+	type_timer->stop();
+	dialogue_panel->show();
+	run_speaker_id = String();
+	speaker_label->set_text(String());
+	portrait_rect->hide();
+	text_label->set_text(String());
+	_clear_choices();
+	pending_choices = Array();
+	for (int i = 0; i < p_options.size(); i++) {
+		Dictionary choice;
+		choice["label"] = String(p_options[i]);
+		choice["flag"] = String();
+		choice["value"] = false;
+		pending_choices.push_back(choice);
+		Button *button = memnew(Button);
+		button->set_text(vformat("%d. %s", i + 1, String(p_options[i])));
+		button->set_h_size_flags(SIZE_EXPAND_FILL);
+		button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
+		button->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+		button->set_focus_mode(FOCUS_NONE); // Keep keyboard focus on the game view.
+		button->connect(SceneStringName(pressed), callable_mp(this, &StudioPlayPage::_choice_pressed).bind(i));
+		choice_box->add_child(button);
+	}
+	event_choice_cancel = p_cancel >= 0 && p_cancel < p_options.size() ? p_cancel : -1;
+	awaiting_choice = true;
+	event_choice_active = true;
+}
+
+// Continues the event in the picked option's When branch.
+void StudioPlayPage::_event_choice_picked(int p_index) {
+	awaiting_choice = false;
+	event_choice_active = false;
+	_end_dialogue();
+	canvas->grab_focus();
+	_log(vformat(TTR("Choice: %s"), String(Dictionary(pending_choices[p_index])["label"])));
+	if (event_stack.is_empty() || event_wait != WAIT_CHOICE) {
+		return;
+	}
+	const int top = event_stack.size() - 1;
+	const Array commands = event_stack[top].commands;
+	const int when_row = _event_find_branch(commands, event_choice_head, "when", p_index);
+	event_stack.write[top].pc = when_row >= 0 ? when_row + 1 : _event_block_end(commands, event_choice_head) + 1;
+	event_wait = WAIT_NONE;
+}
+
+// Quick Bubbles and Emote Balloons over characters' heads.
+void StudioPlayPage::_draw_overheads(real_t p_scale) {
+	if (overheads.is_empty()) {
+		return;
+	}
+	const Ref<Font> font = canvas->get_theme_font(SceneStringName(font), SNAME("Label"));
+	const int font_size = canvas->get_theme_font_size(SceneStringName(font_size), SNAME("Label"));
+	if (font.is_null()) {
+		return;
+	}
+	const real_t player_scale = CLAMP(real_t(area.has("player_scale") ? _get_float(area, "player_scale", 1.0) : _get_float(area, "character_scale", 1.0)), real_t(0.25), real_t(4.0));
+	for (const KeyValue<String, Overhead> &E : overheads) {
+		Vector2 feet;
+		real_t height = 0;
+		if (E.key == "player") {
+			feet = player_position;
+			height = mode == MODE_MAP ? 1.4 * _get_int(area, "tile_size", 48) : 200 * player_scale;
+		} else {
+			const Actor *actor = actors.getptr(E.key);
+			if (!actor || !actor->visible) {
+				continue;
+			}
+			feet = actor->feet;
+			height = mode == MODE_MAP ? 1.4 * _get_int(area, "tile_size", 48) : 200 * actor->scale;
+		}
+		const Vector2 head = (feet - camera - Vector2(0, height)) * p_scale;
+		const int size = E.value.balloon ? font_size * 2 : font_size;
+		const Size2 text_size = font->get_multiline_string_size(E.value.text, HORIZONTAL_ALIGNMENT_CENTER, 320 * EDSCALE, size);
+		const Vector2 padding = Vector2(8, 4) * EDSCALE;
+		const Rect2 box(head - Vector2(text_size.x * 0.5 + padding.x, text_size.y + padding.y * 2), text_size + padding * 2);
+		canvas->draw_rect(box, Color(1, 1, 1, 0.92));
+		canvas->draw_rect(box, Color(0.1, 0.1, 0.15), false, 2 * EDSCALE);
+		canvas->draw_multiline_string(font, box.position + padding + Vector2(0, font->get_ascent(size)), E.value.text, HORIZONTAL_ALIGNMENT_CENTER, text_size.x, size, -1, Color(0.1, 0.1, 0.15));
+	}
+}
+
+// `tint` (stays) and its flash mode (fades out), over the whole view.
+void StudioPlayPage::_draw_screen_effects() {
+	const Rect2 view(Point2(), canvas->get_size());
+	if (screen_tint.a > 0) {
+		canvas->draw_rect(view, screen_tint);
+	}
+	if (flash_time > 0 && flash_duration > 0) {
+		canvas->draw_rect(view, Color(flash_color, flash_color.a * (flash_time / flash_duration)));
+	}
+}
+
+// ---------------------------------------------------------------------------
+
+void StudioPlayPage::_notification(int p_what) {
+	switch (p_what) {
+		case NOTIFICATION_VISIBILITY_CHANGED: {
+			if (is_visible_in_tree()) {
+				if (!playing) {
+					_load_project_data(true); // Refresh the start targets, players and flags.
+				}
+			} else if (playing) {
+				_stop(); // Leaving the Play tab stops the playtest and its sound.
+			}
+		} break;
+		case NOTIFICATION_PROCESS: {
+			if (playing) {
+				_update(get_process_delta_time());
+			}
+		} break;
+	}
+}
+
+StudioPlayPage::StudioPlayPage() {
+	// Two framed columns with a draggable split: the launch bar and the game view.
+	HSplitContainer *columns = StudioUI::make_columns();
+	add_child(columns);
+
+	// Left column: launch and test bar. It scrolls, so its height can never exceed the page: an
+	// autowrapped label's minimum height grows with its text, and a taller left column used to stretch
+	// the whole page, which made the 16:9 game view grow (the camera seemed to zoom in line by line).
+	ScrollContainer *left_scroll = memnew(ScrollContainer);
+	left_scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
+	left_scroll->set_custom_minimum_size(Size2(220, 0) * EDSCALE);
+	columns->add_child(StudioUI::frame(left_scroll));
+	VBoxContainer *left = memnew(VBoxContainer);
+	left->set_h_size_flags(SIZE_EXPAND_FILL);
+	left_scroll->add_child(left);
+
+	const auto add_label = [&](const String &p_text) {
+		Label *label = memnew(Label);
+		label->set_text(p_text);
+		left->add_child(label);
+	};
+
+	add_label(TTRC("Start Target"));
+	target_option = memnew(OptionButton);
+	target_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioPlayPage::_target_selected));
+	left->add_child(target_option);
+
+	add_label(TTRC("Begin At"));
+	spawn_option = memnew(OptionButton);
+	spawn_option->set_tooltip_text(TTRC("The Player start, or one of the area's doors (as if arriving through it)."));
+	left->add_child(spawn_option);
+
+	add_label(TTRC("Player Character"));
+	player_option = memnew(OptionButton);
+	left->add_child(player_option);
+
+	HBoxContainer *buttons = memnew(HBoxContainer);
+	left->add_child(buttons);
+	play_button = memnew(Button);
+	play_button->set_text(TTRC("Play"));
+	play_button->set_h_size_flags(SIZE_EXPAND_FILL);
+	play_button->connect(SceneStringName(pressed), callable_mp(this, &StudioPlayPage::_play_pressed));
+	buttons->add_child(play_button);
+	stop_button = memnew(Button);
+	stop_button->set_text(TTRC("Stop"));
+	stop_button->set_h_size_flags(SIZE_EXPAND_FILL);
+	stop_button->set_disabled(true);
+	stop_button->connect(SceneStringName(pressed), callable_mp(this, &StudioPlayPage::_stop_pressed));
+	buttons->add_child(stop_button);
+
+	debug_check = memnew(CheckBox);
+	debug_check->set_text(TTRC("Show zones, floor and collision"));
+	debug_check->set_pressed(true);
+	left->add_child(debug_check);
+
+	left->add_child(memnew(HSeparator));
+	HBoxContainer *flags_header = memnew(HBoxContainer);
+	left->add_child(flags_header);
+	Label *flags_label = memnew(Label);
+	flags_label->set_text(TTRC("Flag Overrides"));
+	flags_label->set_h_size_flags(SIZE_EXPAND_FILL);
+	flags_header->add_child(flags_label);
+	Button *reset_flags = memnew(Button);
+	reset_flags->set_text(TTRC("Reset"));
+	reset_flags->set_tooltip_text(TTRC("Set every flag back to its flags.json default."));
+	reset_flags->connect(SceneStringName(pressed), callable_mp(this, &StudioPlayPage::_reset_flags));
+	flags_header->add_child(reset_flags);
+	ScrollContainer *flag_scroll = memnew(ScrollContainer);
+	flag_scroll->set_custom_minimum_size(Size2(0, 140) * EDSCALE);
+	flag_scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
+	left->add_child(StudioUI::frame(flag_scroll));
+	flag_box = memnew(VBoxContainer);
+	flag_box->set_h_size_flags(SIZE_EXPAND_FILL);
+	flag_scroll->add_child(flag_box);
+
+	left->add_child(memnew(HSeparator));
+	status_label = memnew(Label);
+	status_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	left->add_child(status_label);
+	add_label(TTRC("Playtest Log"));
+	log_scroll = memnew(ScrollContainer);
+	log_scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
+	log_scroll->set_custom_minimum_size(Size2(0, 180) * EDSCALE);
+	left->add_child(StudioUI::frame(log_scroll));
+	log_label = memnew(Label);
+	log_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	log_label->set_h_size_flags(SIZE_EXPAND_FILL);
+	log_label->set_vertical_alignment(VERTICAL_ALIGNMENT_TOP);
+	log_scroll->add_child(log_label);
+
+	// Main runtime viewport: 16:9, with the dialogue box over its lower part.
+	AspectRatioContainer *frame = memnew(AspectRatioContainer);
+	frame->set_ratio(16.0 / 9.0);
+	frame->set_stretch_mode(AspectRatioContainer::STRETCH_FIT);
+	frame->set_h_size_flags(SIZE_EXPAND_FILL);
+	frame->set_v_size_flags(SIZE_EXPAND_FILL);
+	columns->add_child(StudioUI::frame(frame)); // Canvas frame.
+
+	canvas = memnew(Control);
+	canvas->set_custom_minimum_size(Size2(480, 270) * EDSCALE);
+	canvas->set_clip_contents(true);
+	canvas->set_focus_mode(FOCUS_ALL); // Keys go to the game while it has focus.
+	canvas->set_texture_filter(TEXTURE_FILTER_NEAREST);
+	canvas->connect(SceneStringName(draw), callable_mp(this, &StudioPlayPage::_canvas_draw));
+	canvas->connect(SceneStringName(gui_input), callable_mp(this, &StudioPlayPage::_canvas_gui_input));
+	canvas->connect(SceneStringName(focus_entered), callable_mp((CanvasItem *)canvas, &CanvasItem::queue_redraw));
+	canvas->connect(SceneStringName(focus_exited), callable_mp((CanvasItem *)canvas, &CanvasItem::queue_redraw));
+	frame->add_child(canvas);
+
+	Ref<StyleBoxFlat> box_style;
+	box_style.instantiate();
+	box_style->set_bg_color(Color(0.05, 0.05, 0.12, 0.92));
+	box_style->set_border_color(Color(0.85, 0.85, 0.95));
+	box_style->set_border_width_all(2 * EDSCALE);
+	box_style->set_corner_radius_all(6 * EDSCALE);
+	box_style->set_content_margin_all(12 * EDSCALE);
+	dialogue_panel = memnew(PanelContainer);
+	dialogue_panel->add_theme_style_override(SceneStringName(panel), box_style);
+	dialogue_panel->set_mouse_filter(MOUSE_FILTER_PASS);
+	canvas->add_child(dialogue_panel);
+	dialogue_panel->set_anchors_and_offsets_preset(PRESET_BOTTOM_WIDE);
+	dialogue_panel->set_offset(SIDE_LEFT, 16 * EDSCALE);
+	dialogue_panel->set_offset(SIDE_RIGHT, -16 * EDSCALE);
+	dialogue_panel->set_offset(SIDE_TOP, -190 * EDSCALE);
+	dialogue_panel->set_offset(SIDE_BOTTOM, -16 * EDSCALE);
+	dialogue_panel->set_v_grow_direction(GROW_DIRECTION_BEGIN); // Extra choices make the box taller upward, not off-screen.
+	dialogue_panel->hide();
+
+	HBoxContainer *box_row = memnew(HBoxContainer);
+	dialogue_panel->add_child(box_row);
+	portrait_atlas.instantiate();
+	portrait_rect = memnew(TextureRect);
+	portrait_rect->set_custom_minimum_size(Size2(PORTRAIT_CELL, PORTRAIT_CELL) * EDSCALE);
+	portrait_rect->set_expand_mode(TextureRect::EXPAND_IGNORE_SIZE);
+	portrait_rect->set_stretch_mode(TextureRect::STRETCH_KEEP_ASPECT_CENTERED);
+	box_row->add_child(portrait_rect);
+	VBoxContainer *box_text = memnew(VBoxContainer);
+	box_text->set_h_size_flags(SIZE_EXPAND_FILL);
+	box_row->add_child(box_text);
+	speaker_label = memnew(Label);
+	speaker_label->add_theme_color_override(SceneStringName(font_color), Color(1.0, 0.85, 0.4));
+	box_text->add_child(speaker_label);
+	text_label = memnew(Label);
+	text_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	text_label->set_v_size_flags(SIZE_EXPAND_FILL);
+	text_label->set_vertical_alignment(VERTICAL_ALIGNMENT_TOP);
+	text_label->add_theme_color_override(SceneStringName(font_color), Color(1, 1, 1));
+	box_text->add_child(text_label);
+	// Choices stack vertically so 3-4 long options never squeeze side by side.
+	choice_box = memnew(VBoxContainer);
+	box_text->add_child(choice_box);
+
+	// Cutscene videos play over the whole game view.
+	cutscene_player = memnew(VideoStreamPlayer);
+	cutscene_player->set_expand(true);
+	cutscene_player->set_mouse_filter(MOUSE_FILTER_IGNORE);
+	canvas->add_child(cutscene_player);
+	cutscene_player->set_anchors_and_offsets_preset(PRESET_FULL_RECT);
+	cutscene_player->hide();
+
+	type_timer = memnew(Timer);
+	type_timer->set_wait_time(1.0 / PREVIEW_FPS);
+	type_timer->connect("timeout", callable_mp(this, &StudioPlayPage::_type_tick));
+	add_child(type_timer);
+
+	music_player = memnew(AudioStreamPlayer);
+	add_child(music_player);
+	sfx_player = memnew(AudioStreamPlayer);
+	add_child(sfx_player);
+	voice_player = memnew(AudioStreamPlayer);
+	add_child(voice_player);
+
+	set_process(false);
+	_stop();
+}

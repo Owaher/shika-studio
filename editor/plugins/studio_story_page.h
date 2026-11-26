@@ -33,6 +33,7 @@
 #include "scene/gui/box_container.h" // HBoxContainer and VBoxContainer.
 #include "scene/resources/texture.h"
 
+class AcceptDialog;
 class AspectRatioContainer;
 class Button;
 class CheckBox;
@@ -40,24 +41,26 @@ class ConfirmationDialog;
 class EditorFileDialog;
 class GridContainer;
 class HSlider;
+class HSplitContainer;
 class ItemList;
 class Label;
 class LineEdit;
 class OptionButton;
 class SpinBox;
-class StudioDialogueEditor;
+class StudioDoorPicker;
 class TabContainer;
 
-// Studio > Story. "Scene Builder" edits res://scenes/<scene_id>.json (scene settings, parallax
-// layers, mood, placed characters, spawns, exits and triggers) with a 16:9 preview that places
-// the selected item where you click. "Dialogue Script" shows the StudioDialogueEditor.
+// Studio > Story: the Scene Builder. Edits res://scenes/<scene_id>.json (scene settings, parallax
+// layers, mood, props, placed characters, the Player start, doors and triggers) with a 16:9 preview
+// that places the selected item where you click. Layers are edited in the Layers popup.
 class StudioStoryPage : public VBoxContainer {
 	GDCLASS(StudioStoryPage, VBoxContainer);
 
 public:
 	enum EntityKind {
 		KIND_CHARACTER,
-		KIND_SPAWN,
+		KIND_PROP,
+		KIND_SPAWN, // Always exactly one entry, the Player, which edits scene["start"].
 		KIND_EXIT,
 		KIND_TRIGGER,
 		KIND_MAX,
@@ -65,25 +68,34 @@ public:
 
 	static constexpr int MOOD_EFFECT_COUNT = 6;
 
-private:
-	enum Mode {
-		MODE_SCENE_BUILDER,
-		MODE_DIALOGUE_SCRIPT,
-	};
+	// Normalizes p_scene (as the Story tab does on load) and writes it to p_path, tab-indented. Used by
+	// Create Return Door to add a door to a scene that isn't open.
+	static Error write_scene_file(const String &p_path, const Dictionary &p_scene);
 
+private:
 	enum BrowseTarget {
 		BROWSE_MUSIC,
 		BROWSE_LAYER_TEXTURE,
+		BROWSE_PROP_TEXTURE,
 	};
 
 	// What a left-click on the preview moves (a page setting, not saved).
 	enum ClickTarget {
-		CLICK_ENTITY, // The selected item of the active Cast / Spawns / Exits / Triggers tab.
+		CLICK_ENTITY, // The selected item of the active Cast / Props / Spawns / Exits / Triggers tab.
 		CLICK_LAYER, // The selected layer's offset_x / offset_y.
+	};
+
+	// What the delete confirmation removes.
+	enum DeleteTarget {
+		DELETE_NONE,
+		DELETE_ENTITY,
+		DELETE_LAYER,
 	};
 
 	static constexpr int PENDING_NONE = -1;
 	static constexpr int PENDING_NEW_SCENE = -2;
+	static constexpr int MAX_UNDO = 30;
+	static constexpr uint64_t UNDO_MERGE_MSEC = 1000; // Edits to the same field this close together are one undo step.
 
 	// Data. `scene` is the whole scene file, so unknown keys survive a save. Arrays and
 	// Dictionaries are shared, so editing an entry of scene["layers"] edits `scene` too.
@@ -91,31 +103,43 @@ private:
 	String loaded_path; // Empty for a new scene that hasn't been saved yet.
 	bool scene_open = false;
 	bool dirty = false;
+	Callable dirty_callback; // Tells the Studio plugin to refresh this tab's " *" marker.
 	bool updating_fields = false; // Set while filling widgets from data, so change signals don't write back.
 	String installment_id;
 	PackedStringArray character_ids; // From res://data/characters.json, for the Cast picker.
 	PackedStringArray scene_files; // res://scenes/*.json, in list order.
 	Vector<Ref<Texture2D>> layer_textures; // Parallel to scene["layers"].
+	Vector<Ref<Texture2D>> prop_textures; // Parallel to scene["props"].
 	int current_layer = -1;
-	int current_entity[KIND_MAX] = { -1, -1, -1, -1 };
+	int current_entity[KIND_MAX] = { -1, -1, -1, -1, -1 };
 	int active_kind = KIND_CHARACTER;
 	real_t camera_x = 0;
 	int click_target = CLICK_ENTITY;
 	int pending_action = PENDING_NONE; // What to do after "Discard unsaved changes?" is confirmed.
+	DeleteTarget delete_target = DELETE_NONE;
+	int delete_kind = KIND_CHARACTER;
+	Array door_areas; // StudioDoors::list_areas(), refreshed when an Exit popup opens.
 
-	// Mode bar and the two modes.
-	Button *scene_mode_button = nullptr;
-	Button *dialogue_mode_button = nullptr;
-	HBoxContainer *scene_builder = nullptr;
-	StudioDialogueEditor *dialogue_editor = nullptr;
+	// Undo / redo: whole-scene snapshots. `committed` is the scene as of the last recorded change.
+	Vector<Dictionary> undo_stack;
+	Vector<Dictionary> redo_stack;
+	Dictionary committed;
+	uint64_t last_change_msec = 0;
+	ObjectID last_change_source; // The focused control of the last change, for merging typing and drags.
+
+	HSplitContainer *scene_builder = nullptr; // The three columns.
+	Callable edit_event_callback; // (event_id, legacy dialogue_id): shows the Events tab.
+	Callable area_unsaved_callback; // (path) -> bool: another tab has unsaved edits to that file.
 
 	// Left column: scene browser.
 	ItemList *scene_list = nullptr;
 	Button *new_scene_button = nullptr;
-	Button *save_button = nullptr;
 	Label *status_label = nullptr;
 
-	// Center column: 16:9 preview.
+	// Center column: tool bar and 16:9 preview.
+	Button *layers_button = nullptr;
+	Button *undo_button = nullptr;
+	Button *redo_button = nullptr;
 	Control *canvas = nullptr;
 	HSlider *camera_slider = nullptr;
 	Label *camera_label = nullptr;
@@ -129,8 +153,13 @@ private:
 	SpinBox *chapter_spin = nullptr;
 	SpinBox *width_spin = nullptr;
 	SpinBox *floor_spin = nullptr;
+	SpinBox *player_size_spin = nullptr;
+	SpinBox *camera_zoom_spin = nullptr;
+	SpinBox *camera_offset_y_spin = nullptr;
 	LineEdit *music_edit = nullptr;
 
+	// Layers popup.
+	AcceptDialog *layers_dialog = nullptr;
 	ItemList *layer_list = nullptr;
 	Button *remove_layer_button = nullptr;
 	Button *layer_up_button = nullptr;
@@ -152,14 +181,24 @@ private:
 
 	TabContainer *entity_tabs = nullptr;
 	ItemList *entity_lists[KIND_MAX] = {};
-	Button *remove_entity_buttons[KIND_MAX] = {};
-	Control *entity_field_boxes[KIND_MAX] = {};
-	Vector<Control *> entity_widgets[KIND_MAX]; // One widget per field, in field-spec order.
-	Button *edit_dialogue_button = nullptr; // On the Triggers tab.
+	Control *entity_field_boxes[KIND_MAX] = {}; // Inside entity_dialog; only the open kind's box is shown.
+	Vector<Control *> entity_widgets[KIND_MAX]; // One widget per field, in field-spec order (nullptr for the door picker).
+	Button *edit_event_button = nullptr; // In the trigger popup.
+	StudioDoorPicker *door_picker = nullptr; // In the exit popup.
+	AcceptDialog *entity_dialog = nullptr; // Double-click editor for one entry.
+	Button *entity_delete_button = nullptr; // Red; hidden for the Player.
+	EditorFileDialog *prop_file_dialog = nullptr; // Child of entity_dialog, so it can open over the popup.
+	EditorFileDialog *layer_file_dialog = nullptr; // Child of layers_dialog.
+	int dialog_kind = KIND_CHARACTER;
 
 	EditorFileDialog *file_dialog = nullptr;
 	BrowseTarget browse_target = BROWSE_MUSIC;
 	ConfirmationDialog *discard_dialog = nullptr;
+	// Delete confirmations (red OK). Each popup has its own, since a popup can't open over another
+	// window's exclusive child: the page's (Delete key), the entity popup's and the Layers popup's.
+	ConfirmationDialog *delete_dialog = nullptr;
+	ConfirmationDialog *entity_delete_dialog = nullptr;
+	ConfirmationDialog *layer_delete_dialog = nullptr;
 
 	// Helpers.
 	Array _get_entities(int p_kind) const;
@@ -168,6 +207,7 @@ private:
 	int _get_width() const;
 	int _get_floor_y() const;
 	void _set_dirty(bool p_dirty);
+	void _scene_changed(); // Marks the scene edited and records an undo step.
 	void _set_status(const String &p_text);
 	void _load_character_ids();
 	Vector2 _canvas_to_scene(const Vector2 &p_point) const;
@@ -179,22 +219,31 @@ private:
 	void _create_new_scene();
 	void _close_scene();
 	void _scene_list_selected(int p_index);
+	void _scene_list_activated(int p_index);
 	void _new_scene_pressed();
 	void _discard_confirmed();
-	void _save_scene();
+	bool _save_scene(); // False when saving was refused; the reason is already shown.
 
 	// Filling widgets from data.
 	void _fill_all();
+	void _refill_keeping_selection();
 	void _fill_scene_fields();
 	void _update_camera_range();
 	void _rebuild_layer_list();
 	void _select_layer(int p_index);
 	void _fill_layer_fields();
 	void _reload_layer_textures();
+	void _reload_prop_textures();
 	void _fill_mood_fields();
 	void _rebuild_entity_list(int p_kind);
 	void _select_entity(int p_kind, int p_index);
 	void _fill_entity_fields(int p_kind);
+
+	// Undo / redo.
+	void _reset_undo();
+	void _undo();
+	void _redo();
+	void _update_undo_buttons();
 
 	// Scene and audio fields.
 	void _id_changed(const String &p_text);
@@ -203,9 +252,11 @@ private:
 	void _scene_value_changed(double p_value);
 	void _camera_changed(double p_value);
 
-	// Layers.
+	// Layers popup.
+	void _open_layers_popup();
 	void _layer_selected(int p_index);
 	void _add_layer();
+	void _remove_layer_pressed();
 	void _remove_layer();
 	void _move_layer(int p_direction);
 	void _layer_name_changed(const String &p_text);
@@ -218,20 +269,26 @@ private:
 	void _mood_effect_toggled(bool p_pressed, int p_effect);
 	void _mood_amount_changed(double p_value, int p_effect);
 
-	// Cast, spawns, exits and triggers.
+	// Cast, props, the Player, doors and triggers.
 	void _entity_tab_changed(int p_tab);
 	void _entity_selected(int p_index, int p_kind);
 	void _add_entity(int p_kind);
+	void _request_remove_entity(int p_kind);
 	void _remove_entity(int p_kind);
 	void _set_entity_field(int p_kind, int p_field, const Variant &p_value);
 	void _entity_text_changed(const String &p_text, int p_kind, int p_field);
 	void _entity_value_changed(double p_value, int p_kind, int p_field);
 	void _entity_toggled(bool p_pressed, int p_kind, int p_field);
 	void _entity_option_selected(int p_index, int p_kind, int p_field);
-	void _edit_trigger_dialogue();
-
-	// Modes.
-	void _set_mode(int p_mode);
+	void _entity_activated(int p_index, int p_kind);
+	void _entity_dialog_action(const StringName &p_action);
+	void _entity_list_gui_input(const Ref<InputEvent> &p_event, int p_kind);
+	void _popup_delete(DeleteTarget p_target, const String &p_text);
+	void _delete_confirmed();
+	ObjectID _get_focus_source() const;
+	void _edit_trigger_event();
+	void _door_target_changed(const String &p_door_id);
+	void _create_return_door(const Dictionary &p_area, const String &p_new_id);
 
 	// Files.
 	void _browse(int p_target);
@@ -240,19 +297,33 @@ private:
 	// Preview.
 	Rect2 _get_layer_rect(int p_index) const;
 	bool _is_full_screen_layer(int p_index) const;
+	Rect2 _get_prop_rect(int p_index) const;
 	void _canvas_draw();
 	void _draw_layers(bool p_in_front, real_t p_scale);
+	void _draw_props(bool p_in_front, real_t p_scale);
 	void _canvas_gui_input(const Ref<InputEvent> &p_event);
 	void _canvas_mouse_exited();
 	void _click_target_selected(int p_index);
 
 protected:
 	void _notification(int p_what);
+	virtual void shortcut_input(const Ref<InputEvent> &p_event) override;
 
 public:
 	void set_installment_id(const String &p_installment_id);
-	// Switches to Dialogue Script and opens (or prepares) p_dialogue_id, owned by a scene or map ID.
-	void edit_dialogue(const String &p_dialogue_id, const String &p_owner_id);
+	// Called with (event_id, legacy dialogue_id) when a trigger's "Edit Event" is pressed.
+	void set_edit_event_callback(const Callable &p_callback);
+	// Called with (path); returns true when another tab has unsaved edits to that file.
+	void set_area_unsaved_callback(const Callable &p_callback);
+	// True when this tab has res://scenes/... p_path open with unsaved edits.
+	bool has_unsaved_edits_to(const String &p_path) const { return scene_open && dirty && loaded_path == p_path; }
+
+	// Studio > Save All (Ctrl+S): saves this tab's open file(s) if they have unsaved edits. Returns false
+	// when saving was refused (the reason is already shown); r_summary gets the status line of what was saved.
+	bool save_if_dirty(String &r_summary);
+	bool has_unsaved_changes() const { return dirty; }
+	// Called with no arguments whenever the unsaved state changes.
+	void set_dirty_callback(const Callable &p_callback);
 
 	StudioStoryPage();
 };

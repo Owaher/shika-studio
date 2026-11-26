@@ -31,6 +31,7 @@
 #include "studio_editor_plugin.h"
 
 #include "core/config/project_settings.h"
+#include "core/input/input_event.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/json.h"
@@ -40,16 +41,332 @@
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/plugins/studio_characters_page.h"
+#include "editor/plugins/studio_dialogue_editor.h"
+#include "editor/plugins/studio_events_page.h"
 #include "editor/plugins/studio_maps_page.h"
+#include "editor/plugins/studio_play_page.h"
 #include "editor/plugins/studio_story_page.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/box_container.h"
 #include "scene/gui/button.h"
 #include "scene/gui/control.h"
+#include "scene/gui/dialogs.h"
+#include "scene/gui/grid_container.h"
 #include "scene/gui/label.h"
 #include "scene/gui/line_edit.h"
+#include "scene/gui/option_button.h"
+#include "scene/gui/panel_container.h"
+#include "scene/gui/split_container.h"
 #include "scene/gui/tab_bar.h"
+#include "scene/resources/style_box_flat.h"
 #include "scene/scene_string_names.h"
+
+// ---------------------------------------------------------------------------
+// StudioUI: the shared Studio look.
+
+Ref<StyleBoxFlat> StudioUI::make_frame_style() {
+	Ref<StyleBoxFlat> style;
+	style.instantiate();
+	style->set_bg_color(Color(0.11, 0.12, 0.14, 0.6));
+	style->set_border_color(Color(1, 1, 1, 0.16)); // Subtle contrast against the editor's dark panels.
+	style->set_border_width_all(MAX(1, int(Math::round(1 * EDSCALE))));
+	style->set_corner_radius_all(3 * EDSCALE);
+	style->set_content_margin_all(6 * EDSCALE);
+	return style;
+}
+
+PanelContainer *StudioUI::frame(Control *p_content) {
+	PanelContainer *panel = memnew(PanelContainer);
+	panel->add_theme_style_override(SceneStringName(panel), make_frame_style());
+	panel->set_h_size_flags(p_content->get_h_size_flags());
+	panel->set_v_size_flags(p_content->get_v_size_flags());
+	panel->set_stretch_ratio(p_content->get_stretch_ratio());
+	p_content->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+	p_content->set_v_size_flags(Control::SIZE_EXPAND_FILL);
+	panel->add_child(p_content);
+	return panel;
+}
+
+HSplitContainer *StudioUI::make_columns() {
+	HSplitContainer *split = memnew(HSplitContainer);
+	split->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+	split->set_v_size_flags(Control::SIZE_EXPAND_FILL);
+	return split;
+}
+
+void StudioUI::style_delete_button(Button *p_button) {
+	const Color red = Color(1.0, 0.42, 0.42);
+	p_button->add_theme_color_override(SceneStringName(font_color), red);
+	p_button->add_theme_color_override(SNAME("font_hover_color"), red.lightened(0.2));
+	p_button->add_theme_color_override(SNAME("font_pressed_color"), red.darkened(0.15));
+	p_button->add_theme_color_override(SNAME("font_focus_color"), red);
+}
+
+// ---------------------------------------------------------------------------
+// StudioDoors: universal doors across every scene and map.
+
+static constexpr const char *DOOR_AREA_DIRS[] = { "res://scenes", "res://maps" };
+static constexpr const char *DOOR_AREA_KINDS[] = { "scene", "map" };
+
+static Dictionary _read_area_file(const String &p_path) {
+	Ref<JSON> json;
+	json.instantiate();
+	if (json->parse(FileAccess::get_file_as_string(p_path)) != OK || json->get_data().get_type() != Variant::DICTIONARY) {
+		return Dictionary();
+	}
+	return json->get_data();
+}
+
+static Dictionary _make_area_entry(const String &p_kind, const String &p_path, const Dictionary &p_data) {
+	Dictionary entry;
+	entry["kind"] = p_kind;
+	entry["path"] = p_path;
+	const String id = p_data.get("id", p_path.get_file().get_basename());
+	entry["id"] = id;
+	entry["title"] = p_data.get("title", id);
+	PackedStringArray doors;
+	const Variant exits = p_data.get("exits", Array());
+	if (exits.get_type() == Variant::ARRAY) {
+		const Array list = exits;
+		for (int i = 0; i < list.size(); i++) {
+			if (list[i].get_type() == Variant::DICTIONARY) {
+				const String door_id = Dictionary(list[i]).get("id", String());
+				if (!door_id.is_empty()) {
+					doors.push_back(door_id);
+				}
+			}
+		}
+	}
+	entry["doors"] = doors;
+	// Older files keep their spawns; the one named "start" (else the first) is the start point.
+	Dictionary start;
+	const Variant start_value = p_data.get("start", Variant());
+	if (start_value.get_type() == Variant::DICTIONARY) {
+		start = start_value;
+	} else if (p_data.get("spawns", Variant()).get_type() == Variant::ARRAY) {
+		const Array spawns = p_data["spawns"];
+		for (int i = 0; i < spawns.size(); i++) {
+			if (spawns[i].get_type() == Variant::DICTIONARY && (start.is_empty() || String(Dictionary(spawns[i]).get("id", "")) == "start")) {
+				start = spawns[i];
+			}
+		}
+	}
+	entry["start"] = start;
+	return entry;
+}
+
+Array StudioDoors::list_areas(const String &p_open_path, const String &p_open_kind, const Dictionary &p_open_data) {
+	Array areas;
+	bool open_listed = false;
+	for (int k = 0; k < int(std_size(DOOR_AREA_DIRS)); k++) {
+		if (!DirAccess::dir_exists_absolute(DOOR_AREA_DIRS[k])) {
+			continue;
+		}
+		PackedStringArray files = DirAccess::get_files_at(DOOR_AREA_DIRS[k]);
+		files.sort();
+		for (const String &file : files) {
+			if (file.get_extension().to_lower() != "json") {
+				continue;
+			}
+			const String path = String(DOOR_AREA_DIRS[k]).path_join(file);
+			const bool is_open = !p_open_path.is_empty() && path == p_open_path;
+			open_listed = open_listed || is_open;
+			areas.push_back(_make_area_entry(DOOR_AREA_KINDS[k], path, is_open ? p_open_data : _read_area_file(path)));
+		}
+	}
+	if (!open_listed && !p_open_kind.is_empty() && !p_open_data.is_empty()) {
+		areas.push_back(_make_area_entry(p_open_kind, p_open_path, p_open_data)); // A new area that isn't saved yet.
+	}
+	return areas;
+}
+
+int StudioDoors::find_area_of_door(const Array &p_areas, const String &p_door_id) {
+	if (p_door_id.is_empty()) {
+		return -1;
+	}
+	for (int i = 0; i < p_areas.size(); i++) {
+		if (PackedStringArray(Dictionary(p_areas[i])["doors"]).has(p_door_id)) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+PackedStringArray StudioDoors::find_door_conflicts(const Array &p_exits, const PackedStringArray &p_skip_paths) {
+	PackedStringArray problems;
+	const Array areas = list_areas();
+	for (int i = 0; i < p_exits.size(); i++) {
+		const String door_id = Dictionary(p_exits[i]).get("id", String());
+		for (int a = 0; a < areas.size(); a++) {
+			const Dictionary area = areas[a];
+			if (!p_skip_paths.has(String(area["path"])) && PackedStringArray(area["doors"]).has(door_id)) {
+				problems.push_back(vformat(TTR("Door ID \"%s\" is already used in %s. Door IDs must be unique across every scene and map."), door_id, String(area["path"])));
+			}
+		}
+	}
+	return problems;
+}
+
+String StudioDoors::add_door_to_file(const String &p_area_path, const Dictionary &p_door) {
+	Dictionary data = _read_area_file(p_area_path);
+	if (data.is_empty()) {
+		return vformat(TTR("%s can't be read."), p_area_path);
+	}
+	Array exits = data.get("exits", Array());
+	exits.push_back(p_door);
+	data["exits"] = exits;
+	// Each tab's own writer, so a map keeps its one-row-per-line grids.
+	const Error err = p_area_path.begins_with("res://maps/") ? StudioMapsPage::write_map_file(p_area_path, data) : StudioStoryPage::write_scene_file(p_area_path, data);
+	return err == OK ? String() : vformat(TTR("Couldn't write %s (error %d)."), p_area_path, err);
+}
+
+// ---------------------------------------------------------------------------
+// StudioDoorPicker: Target Area, Target Door and Create Return Door in an Exit popup.
+
+Dictionary StudioDoorPicker::_get_selected_area() const {
+	const int index = area_option->get_selected() >= 0 ? int(area_option->get_item_metadata(area_option->get_selected())) : -1;
+	return (index >= 0 && index < areas.size()) ? Dictionary(areas[index]) : Dictionary();
+}
+
+void StudioDoorPicker::_fill_doors(const String &p_select) {
+	door_option->clear();
+	door_option->add_item(TTR("(not linked)"));
+	door_option->set_item_metadata(-1, String());
+	const Dictionary area = _get_selected_area();
+	const PackedStringArray doors = area.get("doors", PackedStringArray());
+	for (const String &door : doors) {
+		if (door == own_door_id && String(area.get("path", "")) == own_area_path) {
+			continue; // A door can't lead to itself.
+		}
+		door_option->add_item(door);
+		door_option->set_item_metadata(-1, door);
+		if (door == p_select) {
+			door_option->select(door_option->get_item_count() - 1);
+		}
+	}
+	if (!p_select.is_empty() && String(door_option->get_item_metadata(door_option->get_selected())) != p_select) {
+		door_option->add_item(vformat(TTR("%s (not found)"), p_select)); // Keep an unknown target visible.
+		door_option->set_item_metadata(-1, p_select);
+		door_option->select(door_option->get_item_count() - 1);
+	}
+	return_button->set_disabled(area.is_empty());
+	if (area.is_empty()) {
+		hint_label->set_text(TTR("Pick the area this door leads to, then the door to arrive at."));
+	} else if (doors.is_empty()) {
+		hint_label->set_text(TTR("That area has no doors yet. Create Return Door adds one at its Player start and links both ways."));
+	} else {
+		hint_label->set_text(TTR("The player arrives at the Target Door. Not linked: the area's Player start."));
+	}
+}
+
+void StudioDoorPicker::_area_selected(int p_index) {
+	_fill_doors(String()); // The old target belongs to another area; pick a door here to link it.
+}
+
+void StudioDoorPicker::_door_selected(int p_index) {
+	if (door_changed_callback.is_valid()) {
+		door_changed_callback.call(String(door_option->get_item_metadata(p_index)));
+	}
+}
+
+void StudioDoorPicker::_return_pressed() {
+	const Dictionary area = _get_selected_area();
+	if (area.is_empty()) {
+		return;
+	}
+	if (own_door_id.is_empty()) {
+		EditorNode::get_singleton()->show_warning(TTR("Give this door an ID first."));
+		return;
+	}
+	return_id_edit->set_text(own_door_id + "_return");
+	return_dialog->set_text(vformat(TTR("Add a door to %s at its Player start that leads back here, and link this door to it."), String(area["title"])));
+	return_dialog->popup_centered(Size2(420, 0) * EDSCALE);
+	return_id_edit->grab_focus();
+	return_id_edit->select_all();
+}
+
+void StudioDoorPicker::_return_confirmed() {
+	const Dictionary area = _get_selected_area();
+	const String new_id = return_id_edit->get_text().strip_edges();
+	if (!area.is_empty() && !new_id.is_empty() && create_return_callback.is_valid()) {
+		create_return_callback.call(area, new_id);
+	}
+}
+
+void StudioDoorPicker::set_callbacks(const Callable &p_door_changed, const Callable &p_create_return) {
+	door_changed_callback = p_door_changed;
+	create_return_callback = p_create_return;
+}
+
+void StudioDoorPicker::set_target(const Array &p_areas, const String &p_target_door, const String &p_own_door_id, const String &p_own_area_path, const String &p_legacy_area_id) {
+	areas = p_areas;
+	own_door_id = p_own_door_id;
+	own_area_path = p_own_area_path;
+	int select_area = StudioDoors::find_area_of_door(areas, p_target_door);
+	area_option->clear();
+	area_option->add_item(TTR("(choose an area)"));
+	area_option->set_item_metadata(-1, -1);
+	for (int i = 0; i < areas.size(); i++) {
+		const Dictionary area = areas[i];
+		const String own = String(area["path"]) == own_area_path ? TTR(" (this area)") : String();
+		area_option->add_item(vformat("%s: %s%s", String(area["kind"]) == "map" ? TTR("Map") : TTR("Scene"), String(area["id"]), own));
+		area_option->set_item_metadata(-1, i);
+		if (select_area < 0 && !p_legacy_area_id.is_empty() && String(area["id"]) == p_legacy_area_id) {
+			select_area = i;
+		}
+	}
+	area_option->select(select_area + 1);
+	_fill_doors(p_target_door);
+}
+
+StudioDoorPicker::StudioDoorPicker() {
+	GridContainer *grid = memnew(GridContainer);
+	grid->set_columns(2);
+	add_child(grid);
+	Label *area_label = memnew(Label);
+	area_label->set_text(TTRC("Target Area"));
+	grid->add_child(area_label);
+	area_option = memnew(OptionButton);
+	area_option->set_h_size_flags(SIZE_EXPAND_FILL);
+	area_option->set_tooltip_text(TTRC("Every scene and map in the installment."));
+	area_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioDoorPicker::_area_selected));
+	grid->add_child(area_option);
+	Label *door_label = memnew(Label);
+	door_label->set_text(TTRC("Target Door"));
+	grid->add_child(door_label);
+	door_option = memnew(OptionButton);
+	door_option->set_h_size_flags(SIZE_EXPAND_FILL);
+	door_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioDoorPicker::_door_selected));
+	grid->add_child(door_option);
+
+	return_button = memnew(Button);
+	return_button->set_text(TTRC("Create Return Door"));
+	return_button->set_tooltip_text(TTRC("Add a door back to here in the Target Area (at its Player start), link both doors, and save that area."));
+	return_button->connect(SceneStringName(pressed), callable_mp(this, &StudioDoorPicker::_return_pressed));
+	add_child(return_button);
+
+	hint_label = memnew(Label);
+	hint_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	hint_label->set_custom_minimum_size(Size2(320, 0) * EDSCALE);
+	hint_label->add_theme_color_override(SceneStringName(font_color), Color(0.7, 0.7, 0.7));
+	add_child(hint_label);
+
+	return_dialog = memnew(ConfirmationDialog);
+	return_dialog->set_title(TTRC("Create Return Door"));
+	return_dialog->set_ok_button_text(TTRC("Create"));
+	return_dialog->get_label()->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	return_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioDoorPicker::_return_confirmed));
+	add_child(return_dialog); // A child of the Exit popup, so it opens over it.
+	VBoxContainer *return_body = memnew(VBoxContainer);
+	return_dialog->add_child(return_body);
+	Label *id_label = memnew(Label);
+	id_label->set_text(TTRC("New door's ID"));
+	return_body->add_child(id_label);
+	return_id_edit = memnew(LineEdit);
+	return_id_edit->set_custom_minimum_size(Size2(360, 0) * EDSCALE);
+	return_body->add_child(return_id_edit);
+	return_dialog->register_text_enter(return_id_edit);
+}
 
 static constexpr const char *STUDIO_PROJECT_PATH = "res://data/studio_project.json";
 static constexpr int STUDIO_SCHEMA_VERSION = 1;
@@ -59,6 +376,7 @@ static constexpr const char *INSTALLMENT_FOLDERS[] = {
 	"res://backgrounds",
 	"res://characters",
 	"res://dialogue",
+	"res://events",
 	"res://music",
 	"res://cutscenes",
 	"res://scenes",
@@ -85,6 +403,87 @@ static Error _write_json_if_missing(const String &p_path, const Dictionary &p_da
 		return ERR_FILE_CANT_WRITE;
 	}
 	return OK;
+}
+
+// " *" on every top tab that has unsaved edits. Each saving page calls this when its state changes.
+bool StudioEditorPlugin::_is_page_unsaved(int p_page) const {
+	switch (p_page) {
+		case PAGE_STORY:
+			return story_page && story_page->has_unsaved_changes();
+		case PAGE_MAPS:
+			return maps_page && maps_page->has_unsaved_changes();
+		case PAGE_EVENTS:
+			return events_page && events_page->has_unsaved_changes();
+		case PAGE_DIALOGUE:
+			return dialogue_page && dialogue_page->has_unsaved_changes();
+		case PAGE_CHARACTERS:
+			return characters_page && characters_page->has_unsaved_changes();
+		default:
+			return false;
+	}
+}
+
+void StudioEditorPlugin::_refresh_tab_titles() {
+	if (!nav_tabs) {
+		return;
+	}
+	bool any = false;
+	for (int i = 0; i < page_titles.size() && i < nav_tabs->get_tab_count(); i++) {
+		const bool unsaved = _is_page_unsaved(i);
+		any = any || unsaved;
+		nav_tabs->set_tab_title(i, unsaved ? page_titles[i] + " *" : page_titles[i]);
+	}
+	save_all_button->set_text(any ? TTR("Save All *") : TTR("Save All"));
+}
+
+// Save All (Ctrl+S): saves every tab with unsaved edits, in tab order. A tab that refuses (a duplicate
+// Door ID, an empty Title, ...) has already shown why; Save All stops there and switches to that tab.
+void StudioEditorPlugin::_save_all() {
+	const int order[] = { PAGE_STORY, PAGE_MAPS, PAGE_EVENTS, PAGE_DIALOGUE, PAGE_CHARACTERS };
+	PackedStringArray saved;
+	for (const int page : order) {
+		if (!_is_page_unsaved(page)) {
+			continue;
+		}
+		String summary;
+		bool ok = true;
+		if (page == PAGE_STORY) {
+			ok = story_page->save_if_dirty(summary);
+		} else if (page == PAGE_MAPS) {
+			ok = maps_page->save_if_dirty(summary);
+		} else if (page == PAGE_EVENTS) {
+			ok = events_page->save_if_dirty(summary);
+		} else if (page == PAGE_DIALOGUE) {
+			ok = dialogue_page->save_if_dirty(summary);
+		} else {
+			ok = characters_page->save_if_dirty(summary);
+		}
+		if (!ok) {
+			nav_tabs->set_current_tab(page); // Show the tab whose save was refused.
+			saved.push_back(vformat(TTR("%s: not saved; fix the problem shown, then press Save All again."), page_titles[page]));
+			break;
+		}
+		saved.push_back(vformat("%s: %s", page_titles[page], summary.get_slicec('\n', 0)));
+	}
+	if (saved.is_empty()) {
+		save_status_label->set_text(TTR("Nothing to save."));
+		save_status_label->set_tooltip_text(String());
+		return;
+	}
+	const String full = String("\n").join(saved);
+	save_status_label->set_text(saved.size() == 1 ? saved[0] : vformat(TTR("%d results (hover for details)"), saved.size()));
+	save_status_label->set_tooltip_text(full);
+	_refresh_tab_titles();
+}
+
+// Ctrl+S anywhere inside the Studio (key events bubble up from the focused control) runs Save All
+// before the editor's own Save Scene shortcut sees it.
+void StudioEditorPlugin::_main_gui_input(const Ref<InputEvent> &p_event) {
+	const Ref<InputEventKey> key = p_event;
+	if (key.is_valid() && key->is_pressed() && !key->is_echo() && key->is_command_or_control_pressed() && !key->is_shift_pressed() && !key->is_alt_pressed() && key->get_keycode() == Key::S) {
+		_save_all();
+		main_vbox->accept_event();
+	}
 }
 
 void StudioEditorPlugin::_nav_tab_changed(int p_tab) {
@@ -181,6 +580,12 @@ void StudioEditorPlugin::_refresh_installment_view() {
 	}
 	if (maps_page) {
 		maps_page->set_installment_id(active_installment_id); // Prefix for new map IDs.
+	}
+	if (events_page) {
+		events_page->set_installment_id(active_installment_id); // Prefix for new event IDs.
+	}
+	if (dialogue_page) {
+		dialogue_page->set_installment_id(active_installment_id);
 	}
 }
 
@@ -290,11 +695,24 @@ void StudioEditorPlugin::_open_project_folder() {
 	}
 }
 
-// A map trigger's "Edit Dialogue": show the Story tab in Dialogue Script mode for that dialogue.
-// The Maps page passes both IDs as Strings (the map ID via _get_string(map, "id")).
-void StudioEditorPlugin::_edit_dialogue_from_map(const String &p_dialogue_id, const String &p_map_id) {
-	nav_tabs->set_current_tab(PAGE_STORY); // Emits tab_changed, which shows the Story page.
-	story_page->edit_dialogue(p_dialogue_id, p_map_id);
+// Shows the Dialogue tab with the dialogue p_key names (a Title, or an older dialogue ID), or a new
+// unsaved one with p_key as its Title. Used by the Event Manager's "Open in Dialogue Editor".
+void StudioEditorPlugin::_open_dialogue(const String &p_key) {
+	nav_tabs->set_current_tab(PAGE_DIALOGUE); // Emits tab_changed, which shows the Dialogue page.
+	dialogue_page->open_or_prepare(p_key);
+}
+
+// A Story or Maps trigger's "Edit Event": shows the Events tab with res://events/<p_event_id>.json, or a
+// new unsaved event with that ID. p_legacy_dialogue is an older trigger's dialogue_id; a new event made
+// for it starts with one Dialogues & Text command for that dialogue.
+void StudioEditorPlugin::_edit_event_from_trigger(const String &p_event_id, const String &p_legacy_dialogue) {
+	nav_tabs->set_current_tab(PAGE_EVENTS); // Emits tab_changed, which shows the Events page.
+	events_page->open_or_prepare(p_event_id, p_legacy_dialogue);
+}
+
+// Create Return Door refuses to write an area that's open with unsaved edits on the Story or Maps tab.
+bool StudioEditorPlugin::_is_area_unsaved(const String &p_path) const {
+	return (story_page && story_page->has_unsaved_edits_to(p_path)) || (maps_page && maps_page->has_unsaved_edits_to(p_path));
 }
 
 void StudioEditorPlugin::make_visible(bool p_visible) {
@@ -326,6 +744,20 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	nav_tabs = memnew(TabBar);
 	nav_tabs->set_h_size_flags(Control::SIZE_EXPAND_FILL);
 	nav_bar->add_child(nav_tabs);
+
+	// Save All: one button (and Ctrl+S) for every tab; tabs with unsaved edits show " *".
+	save_status_label = memnew(Label);
+	save_status_label->set_mouse_filter(Control::MOUSE_FILTER_PASS); // So its tooltip shows.
+	save_status_label->set_max_lines_visible(1);
+	save_status_label->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_ELLIPSIS);
+	save_status_label->set_custom_minimum_size(Size2(160, 0) * EDSCALE);
+	nav_bar->add_child(save_status_label);
+	save_all_button = memnew(Button);
+	save_all_button->set_text(TTRC("Save All"));
+	save_all_button->set_tooltip_text(TTRC("Save every Studio tab with unsaved edits (Ctrl+S). Tabs marked * have unsaved edits."));
+	save_all_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEditorPlugin::_save_all));
+	nav_bar->add_child(save_all_button);
+	main_vbox->connect(SceneStringName(gui_input), callable_mp(this, &StudioEditorPlugin::_main_gui_input));
 
 	advanced_button = memnew(Button);
 	advanced_button->set_text(TTRC("Godot Advanced"));
@@ -362,6 +794,8 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	const char *page_names[PAGE_MAX] = {
 		TTRC("Story"),
 		TTRC("Maps"),
+		TTRC("Events"),
+		TTRC("Dialogue"),
 		TTRC("Database"),
 		TTRC("Characters"),
 		TTRC("Assets"),
@@ -370,15 +804,29 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	};
 	for (int i = 0; i < PAGE_MAX; i++) {
 		nav_tabs->add_tab(page_names[i]);
+		page_titles.push_back(TTRGET(page_names[i]));
 
 		Control *page = nullptr;
 		if (i == PAGE_STORY) {
 			story_page = memnew(StudioStoryPage);
+			story_page->set_edit_event_callback(callable_mp(this, &StudioEditorPlugin::_edit_event_from_trigger));
+			story_page->set_area_unsaved_callback(callable_mp(this, &StudioEditorPlugin::_is_area_unsaved));
 			page = story_page;
 		} else if (i == PAGE_MAPS) {
 			maps_page = memnew(StudioMapsPage);
-			maps_page->set_edit_dialogue_callback(callable_mp(this, &StudioEditorPlugin::_edit_dialogue_from_map));
+			maps_page->set_edit_event_callback(callable_mp(this, &StudioEditorPlugin::_edit_event_from_trigger));
+			maps_page->set_area_unsaved_callback(callable_mp(this, &StudioEditorPlugin::_is_area_unsaved));
 			page = maps_page;
+		} else if (i == PAGE_EVENTS) {
+			events_page = memnew(StudioEventsPage);
+			events_page->set_open_dialogue_callback(callable_mp(this, &StudioEditorPlugin::_open_dialogue));
+			page = events_page;
+		} else if (i == PAGE_DIALOGUE) {
+			dialogue_page = memnew(StudioDialogueEditor);
+			page = dialogue_page;
+		} else if (i == PAGE_PLAY) {
+			play_page = memnew(StudioPlayPage);
+			page = play_page;
 		} else if (i == PAGE_ASSETS) {
 			page = _create_assets_page();
 		} else if (i == PAGE_CHARACTERS) {
@@ -396,6 +844,14 @@ StudioEditorPlugin::StudioEditorPlugin() {
 		pages.push_back(page);
 	}
 	nav_tabs->connect("tab_changed", callable_mp(this, &StudioEditorPlugin::_nav_tab_changed));
+	// Unsaved markers: every saving page reports changes to its unsaved state.
+	const Callable refresh_titles = callable_mp(this, &StudioEditorPlugin::_refresh_tab_titles);
+	story_page->set_dirty_callback(refresh_titles);
+	maps_page->set_dirty_callback(refresh_titles);
+	events_page->set_dirty_callback(refresh_titles);
+	dialogue_page->set_dirty_callback(refresh_titles);
+	characters_page->set_dirty_callback(refresh_titles);
+	_refresh_tab_titles();
 	// Show only page 0 (Story) at launch, matching the TabBar's initial current tab.
 	_nav_tab_changed(nav_tabs->get_current_tab());
 

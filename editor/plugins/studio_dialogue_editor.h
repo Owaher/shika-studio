@@ -28,12 +28,14 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
+
 #pragma once
 
 #include "scene/gui/box_container.h"
 #include "scene/resources/atlas_texture.h"
 #include "scene/resources/font.h"
 
+class AcceptDialog;
 class AudioStreamPlayer;
 class Button;
 class CheckBox;
@@ -42,13 +44,15 @@ class EditorFileDialog;
 class ItemList;
 class Label;
 class LineEdit;
-class OptionButton;
 class TextEdit;
 class TextureRect;
 class Timer;
+class Tree;
 
-// Studio > Story > Dialogue Script: edits res://dialogue/<dialogue_id>.json (an MZ-style script
-// of dialogue lines, @commands and # notes) with a tag bar and a live dialogue-box preview.
+// Studio > Dialogue: edits res://dialogue/<slug>.json, one conversation per file. The Title is the
+// dialogue's ID (see STUDIO_SPEC.md, "Dialogue format decisions"). Left: dialogue list and the Quick
+// Access outline (@ headers with their # notes). Center: Title, notes and the script, where
+// double-clicking blank space opens the Dialogue Commands popup. Right: live dialogue-box preview.
 class StudioDialogueEditor : public HBoxContainer {
 	GDCLASS(StudioDialogueEditor, HBoxContainer);
 
@@ -61,19 +65,7 @@ class StudioDialogueEditor : public HBoxContainer {
 		PENDING_NONE,
 		PENDING_OPEN, // Open dialogue_files[pending_index].
 		PENDING_NEW,
-		PENDING_PREPARE, // Open or prepare pending_prepare_id (from a scene trigger).
-	};
-
-	// Tag bar dropdowns, in display order.
-	enum Picker {
-		PICKER_CHARACTER,
-		PICKER_EXPRESSION,
-		PICKER_VOICE,
-		PICKER_TIMING,
-		PICKER_STAGE,
-		PICKER_LOGIC,
-		PICKER_FLAG,
-		PICKER_MAX,
+		PENDING_PREPARE, // Open or prepare pending_prepare_key (from the Event Manager or a trigger).
 	};
 
 	// A tag inside a dialogue line, applied when the typewriter reaches character `at`.
@@ -101,51 +93,52 @@ class StudioDialogueEditor : public HBoxContainer {
 	// Data. `dialogue` is the whole file, so unknown keys survive a save.
 	Dictionary dialogue;
 	String loaded_path; // Empty for a dialogue that hasn't been saved yet.
+	String loaded_title; // Title as last loaded or saved, to report events that still name it after a rename.
 	String clean_script_text; // Script text as last loaded or saved; any other text is an unsaved change.
 	bool dialogue_open = false;
 	bool dirty = false;
+	Callable dirty_callback; // Tells the Studio plugin to refresh this tab's " *" marker.
 	bool updating_fields = false;
 	String installment_id;
 	PackedStringArray dialogue_files; // res://dialogue/*.json, in list order.
 	Array characters; // Records from res://data/characters.json.
 	Dictionary flag_defaults; // "flags" from res://data/flags.json.
-	Vector<int> note_lines; // Script line index for each entry of notes_list.
-	Vector<int> section_lines; // Script line index for each entry of sections_list.
 
 	PendingAction pending_action = PENDING_NONE;
 	int pending_index = -1;
-	String pending_prepare_id;
-	String pending_prepare_scene_id;
+	String pending_prepare_key;
 	FileAction file_action = FILE_EXPORT_TXT;
 
-	// Left column: dialogue browser and notes.
+	// Left column: dialogue browser and Quick Access outline.
 	ItemList *dialogue_list = nullptr;
 	Button *new_button = nullptr;
-	Button *save_button = nullptr;
 	Button *export_button = nullptr;
 	Button *import_button = nullptr;
 	Label *status_label = nullptr;
-	ItemList *notes_list = nullptr;
+	Tree *outline_tree = nullptr; // @ headers, with their # notes nested. Item metadata: script line index.
 
-	// Center column: dialogue info, tag bar and script.
+	// Center column: dialogue info and script.
 	Control *editor_column = nullptr;
-	LineEdit *id_edit = nullptr;
 	LineEdit *title_edit = nullptr;
-	LineEdit *scene_id_edit = nullptr;
 	CheckBox *lock_movement_check = nullptr;
-	LineEdit *notes_edit = nullptr;
-	OptionButton *pickers[PICKER_MAX] = {};
+	TextEdit *notes_edit = nullptr; // The outline shown in the Event Manager's dialogue picker.
 	TextEdit *script_edit = nullptr;
+
+	// Dialogue Commands popup, opened by double-clicking blank space in the script.
+	AcceptDialog *commands_dialog = nullptr;
+	Tree *commands_tree = nullptr; // Categories, each with its entries. Entry metadata: {text, line_start}.
+	int command_line = 0; // Where the picked entry is inserted.
+	int command_column = 0;
 
 	// Right column: live dialogue-box preview.
 	Button *play_button = nullptr;
+	Button *play_section_button = nullptr;
 	Button *next_button = nullptr;
 	TextureRect *portrait_rect = nullptr;
 	Ref<AtlasTexture> portrait_atlas;
 	Label *speaker_label = nullptr;
 	Label *text_label = nullptr;
 	VBoxContainer *choice_box = nullptr;
-	ItemList *sections_list = nullptr;
 	Label *preview_log_label = nullptr;
 	Timer *type_timer = nullptr;
 	AudioStreamPlayer *voice_player = nullptr; // Plays :VoiceTag: snippets.
@@ -173,6 +166,7 @@ class StudioDialogueEditor : public HBoxContainer {
 	int auto_wait_ticks = 0; // Countdown before an [AUTO] line moves on.
 	bool section_mode = false; // Playing one section: stop at the next "@ " header.
 	String section_title;
+	bool legacy_hint_logged = false; // The "use an event command" hint is logged once per run.
 	PackedStringArray preview_log;
 
 	EditorFileDialog *file_dialog = nullptr;
@@ -188,34 +182,36 @@ class StudioDialogueEditor : public HBoxContainer {
 	void _refresh_dialogue_list();
 	void _select_loaded_in_list();
 	void _open_dialogue_file(const String &p_path);
-	void _create_dialogue(const String &p_id, const String &p_scene_id);
-	String _next_free_dialogue_id() const;
-	void _open_or_prepare_now(const String &p_dialogue_id, const String &p_scene_id);
+	void _create_dialogue(const String &p_title);
+	String _next_free_title() const;
+	void _open_or_prepare_now(const String &p_key);
 	void _dialogue_list_selected(int p_index);
 	void _new_pressed();
 	void _discard_confirmed();
-	void _save_dialogue();
+	bool _save_dialogue(); // False when saving was refused; the reason is already shown.
 	void _export_pressed();
 	void _import_pressed();
 	void _file_selected(const String &p_path);
 
 	// Editing.
 	void _fill_fields();
-	void _rebuild_pickers();
-	void _rebuild_notes();
-	void _info_text_changed(const String &p_text);
+	void _rebuild_commands();
+	void _rebuild_outline();
+	void _title_changed(const String &p_text);
+	void _notes_changed();
 	void _lock_movement_toggled(bool p_pressed);
 	void _script_changed();
-	void _note_selected(int p_index);
-	void _section_selected(int p_index);
+	void _script_gui_input(const Ref<InputEvent> &p_event);
+	void _outline_selected();
+	void _jump_to_line(int p_line);
+	void _command_activated();
 	void _insert_snippet(const String &p_text, bool p_line_start);
-	void _add_picker_item(int p_picker, const String &p_label, const String &p_text, bool p_line_start);
-	void _add_picker_placeholder(int p_picker, const String &p_label);
-	void _picker_selected(int p_index, int p_picker);
 
 	// Preview.
 	void _log(const String &p_text);
+	void _legacy_hint(const String &p_what, const String &p_event_command);
 	void _play_pressed();
+	void _play_section_pressed();
 	void _play_from(int p_line, bool p_section);
 	void _end_preview(const String &p_message);
 	void _next_pressed();
@@ -237,9 +233,29 @@ protected:
 	void _notification(int p_what);
 
 public:
+	// Shared dialogue lookups (Event Manager, Play tab, Story and Maps triggers).
+	// "Dorm Wake-Up" -> "dorm_wake_up"; an empty slug becomes "untitled".
+	static String slugify_title(const String &p_title);
+	// Every res://dialogue/*.json in file-name order: {title, path, notes, script (Array of String)}.
+	// A file without a title (or that can't be read) is listed by its file name.
+	static Array list_dialogues();
+	// The file whose title matches p_key (ignoring case and outer spaces), else res://dialogue/<p_key>.json
+	// for older ID references. Empty if neither exists.
+	static String find_dialogue_path(const String &p_key);
+	// Paths of res://events/*.json with a "dialogue" command naming p_title (ignoring case).
+	static PackedStringArray find_events_using(const String &p_title);
+
 	void set_installment_id(const String &p_installment_id);
-	// Opens res://dialogue/<p_dialogue_id>.json, or prepares a new unsaved dialogue with that ID.
-	void open_or_prepare(const String &p_dialogue_id, const String &p_scene_id);
+	// Opens the dialogue p_key names (a Title, or an older dialogue ID), or prepares a new unsaved
+	// dialogue with p_key as its Title.
+	void open_or_prepare(const String &p_key);
+
+	// Studio > Save All (Ctrl+S): saves this tab's open file(s) if they have unsaved edits. Returns false
+	// when saving was refused (the reason is already shown); r_summary gets the status line of what was saved.
+	bool save_if_dirty(String &r_summary);
+	bool has_unsaved_changes() const { return dirty; }
+	// Called with no arguments whenever the unsaved state changes.
+	void set_dirty_callback(const Callable &p_callback);
 
 	StudioDialogueEditor();
 };

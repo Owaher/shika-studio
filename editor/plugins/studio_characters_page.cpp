@@ -39,6 +39,7 @@
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
+#include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/themes/editor_scale.h"
 #include "scene/audio/audio_stream_player.h"
 #include "scene/gui/button.h"
@@ -50,8 +51,10 @@
 #include "scene/gui/line_edit.h"
 #include "scene/gui/option_button.h"
 #include "scene/gui/scroll_container.h"
+#include "scene/gui/panel_container.h"
 #include "scene/gui/separator.h"
 #include "scene/gui/spin_box.h"
+#include "scene/gui/split_container.h"
 #include "scene/gui/texture_rect.h"
 #include "scene/main/timer.h"
 #include "scene/scene_string_names.h"
@@ -250,7 +253,24 @@ Dictionary StudioCharactersPage::_get_current_animation() const {
 
 void StudioCharactersPage::_set_dirty(bool p_dirty) {
 	dirty = p_dirty;
-	save_button->set_text(dirty ? TTR("Save Characters (unsaved)") : TTR("Save Characters"));
+	if (dirty_callback.is_valid()) {
+		dirty_callback.call();
+	}
+}
+
+void StudioCharactersPage::set_dirty_callback(const Callable &p_callback) {
+	dirty_callback = p_callback;
+}
+
+bool StudioCharactersPage::save_if_dirty(String &r_summary) {
+	if (!dirty) {
+		return true;
+	}
+	if (!_save_characters()) {
+		return false;
+	}
+	r_summary = status_label->get_text();
+	return true;
 }
 
 void StudioCharactersPage::_set_status(const String &p_text) {
@@ -302,7 +322,6 @@ void StudioCharactersPage::_load_from_disk() {
 	}
 
 	new_character_button->set_disabled(!data_loaded);
-	save_button->set_disabled(!data_loaded);
 	_rebuild_character_list();
 
 	int select_index = characters.is_empty() ? -1 : 0;
@@ -495,9 +514,9 @@ void StudioCharactersPage::_new_character() {
 	id_edit->select_all();
 }
 
-void StudioCharactersPage::_save_characters() {
+bool StudioCharactersPage::_save_characters() {
 	if (!data_loaded) {
-		return;
+		return false;
 	}
 
 	PackedStringArray problems;
@@ -515,7 +534,7 @@ void StudioCharactersPage::_save_characters() {
 	}
 	if (!problems.is_empty()) {
 		EditorNode::get_singleton()->show_warning(String("\n").join(problems), TTR("Characters Not Saved"));
-		return;
+		return false;
 	}
 
 	file_data["characters"] = characters;
@@ -523,7 +542,7 @@ void StudioCharactersPage::_save_characters() {
 	Ref<FileAccess> file = FileAccess::open(CHARACTERS_PATH, FileAccess::WRITE, &err);
 	if (file.is_null() || !file->store_string(JSON::stringify(file_data, "\t", false) + "\n")) {
 		EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't write %s (error %d)."), CHARACTERS_PATH, file.is_null() ? err : ERR_FILE_CANT_WRITE));
-		return;
+		return false;
 	}
 	file->close();
 
@@ -538,6 +557,7 @@ void StudioCharactersPage::_save_characters() {
 		status += "\n" + vformat(TTR("%d IDs don't follow the %s<name> naming rule."), off_pattern, id_prefix);
 	}
 	_set_status(status);
+	return true;
 }
 
 void StudioCharactersPage::_id_changed(const String &p_text) {
@@ -1221,9 +1241,13 @@ void StudioCharactersPage::set_installment_id(const String &p_installment_id) {
 
 StudioCharactersPage::StudioCharactersPage() {
 	// Left column: character list and file actions.
+	// Framed columns with draggable splits: the list, then (once a character is open) fields and preview.
+	HSplitContainer *columns = StudioUI::make_columns();
+	add_child(columns);
+
 	VBoxContainer *left = memnew(VBoxContainer);
-	left->set_custom_minimum_size(Size2(220, 0) * EDSCALE);
-	add_child(left);
+	left->set_custom_minimum_size(Size2(180, 0) * EDSCALE);
+	columns->add_child(StudioUI::frame(left));
 
 	Label *list_heading = memnew(Label);
 	list_heading->set_text(TTRC("Characters"));
@@ -1239,9 +1263,6 @@ StudioCharactersPage::StudioCharactersPage() {
 	new_character_button->connect(SceneStringName(pressed), callable_mp(this, &StudioCharactersPage::_new_character));
 	left->add_child(new_character_button);
 
-	save_button = memnew(Button);
-	save_button->connect(SceneStringName(pressed), callable_mp(this, &StudioCharactersPage::_save_characters));
-	left->add_child(save_button);
 
 	status_label = memnew(Label);
 	status_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
@@ -1250,13 +1271,15 @@ StudioCharactersPage::StudioCharactersPage() {
 	details = memnew(HBoxContainer);
 	details->set_h_size_flags(SIZE_EXPAND_FILL);
 	details->hide();
-	add_child(details);
+	columns->add_child(details);
+	HSplitContainer *details_split = StudioUI::make_columns(); // Fields | preview.
+	details->add_child(details_split);
 
 	// Middle column: character fields and animations.
 	ScrollContainer *middle_scroll = memnew(ScrollContainer);
 	middle_scroll->set_h_size_flags(SIZE_EXPAND_FILL);
 	middle_scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
-	details->add_child(middle_scroll);
+	details_split->add_child(StudioUI::frame(middle_scroll));
 
 	VBoxContainer *middle = memnew(VBoxContainer);
 	middle->set_h_size_flags(SIZE_EXPAND_FILL);
@@ -1423,7 +1446,7 @@ StudioCharactersPage::StudioCharactersPage() {
 	ScrollContainer *right_scroll = memnew(ScrollContainer);
 	right_scroll->set_h_size_flags(SIZE_EXPAND_FILL);
 	right_scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
-	details->add_child(right_scroll);
+	details_split->add_child(StudioUI::frame(right_scroll));
 
 	VBoxContainer *right = memnew(VBoxContainer);
 	right->set_h_size_flags(SIZE_EXPAND_FILL);
@@ -1611,5 +1634,4 @@ StudioCharactersPage::StudioCharactersPage() {
 
 	_set_dirty(false);
 	new_character_button->set_disabled(true);
-	save_button->set_disabled(true);
 }

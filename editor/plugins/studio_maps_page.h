@@ -35,6 +35,7 @@
 #include "scene/gui/box_container.h"
 #include "scene/resources/texture.h"
 
+class AcceptDialog;
 class Button;
 class CheckBox;
 class ConfirmationDialog;
@@ -45,11 +46,13 @@ class LineEdit;
 class OptionButton;
 class ScrollContainer;
 class SpinBox;
+class StudioDoorPicker;
 class TabContainer;
 
 // Studio > Maps: 48 px top-down RPG map editor. Edits res://maps/<map_id>.json (map settings,
-// painted ground tiles, painted collision, props, cast, spawns, exits and triggers) on a zoomable
-// grid canvas, with a tileset palette for picking the tile to paint.
+// painted tile layers, painted collision, props, cast, the Player start, doors and triggers) on a
+// zoomable grid canvas, with a tileset palette for picking the tile to paint. Tile layers are managed
+// in the Layers popup.
 class StudioMapsPage : public HBoxContainer {
 	GDCLASS(StudioMapsPage, HBoxContainer);
 
@@ -57,11 +60,15 @@ public:
 	enum EntityKind {
 		KIND_CHARACTER,
 		KIND_PROP,
-		KIND_SPAWN,
+		KIND_SPAWN, // Always exactly one entry, the Player, which edits map["start"].
 		KIND_EXIT,
 		KIND_TRIGGER,
 		KIND_MAX,
 	};
+
+	// Normalizes p_map (as the Maps tab does on load) and writes it to p_path with one grid row per
+	// line. Used by Create Return Door to add a door to a map that isn't open.
+	static Error write_map_file(const String &p_path, const Dictionary &p_map);
 
 private:
 	enum Tool {
@@ -82,6 +89,13 @@ private:
 	static constexpr int PENDING_NEW_MAP = -2;
 	static constexpr int MAX_UNDO = 30;
 
+	// What the delete confirmation removes.
+	enum DeleteTarget {
+		DELETE_NONE,
+		DELETE_ENTITY,
+		DELETE_LAYER,
+	};
+
 	// A character's top-down sprite, from characters.json, for drawing placed cast.
 	struct RpgSprite {
 		Ref<Texture2D> texture;
@@ -95,6 +109,7 @@ private:
 	String loaded_path; // Empty for a new map that hasn't been saved yet.
 	bool map_open = false;
 	bool dirty = false;
+	Callable dirty_callback; // Tells the Studio plugin to refresh this tab's " *" marker.
 	bool updating_fields = false; // Set while filling widgets from data, so change signals don't write back.
 	String installment_id;
 	PackedStringArray character_ids; // From res://data/characters.json, for the Cast picker.
@@ -110,7 +125,11 @@ private:
 	int current_entity[KIND_MAX] = { -1, -1, -1, -1, -1 };
 	int active_kind = KIND_CHARACTER;
 	int pending_action = PENDING_NONE; // What to do after "Discard unsaved changes?" is confirmed.
-	Callable edit_dialogue_callback; // (dialogue_id, map_id): opens Story > Dialogue Script.
+	DeleteTarget delete_target = DELETE_NONE;
+	int delete_kind = KIND_CHARACTER;
+	Array door_areas; // StudioDoors::list_areas(), refreshed when an Exit popup opens.
+	Callable edit_event_callback; // (event_id, legacy dialogue_id): shows the Events tab.
+	Callable area_unsaved_callback; // (path) -> bool: another tab has unsaved edits to that file.
 
 	// Drag painting.
 	bool painting = false;
@@ -132,7 +151,6 @@ private:
 	// Left column: map browser and tileset palette.
 	ItemList *map_list = nullptr;
 	Button *new_map_button = nullptr;
-	Button *save_button = nullptr;
 	Label *status_label = nullptr;
 	Control *palette = nullptr;
 	Label *palette_label = nullptr;
@@ -142,6 +160,8 @@ private:
 	OptionButton *zoom_option = nullptr;
 	Button *undo_button = nullptr;
 	Button *redo_button = nullptr;
+	Button *layers_button = nullptr;
+	Label *current_layer_label = nullptr; // "Painting on: <layer>".
 	ScrollContainer *canvas_scroll = nullptr;
 	Control *canvas = nullptr;
 	Label *readout_label = nullptr;
@@ -154,10 +174,14 @@ private:
 	SpinBox *width_spin = nullptr;
 	SpinBox *height_spin = nullptr;
 	SpinBox *tile_size_spin = nullptr;
+	SpinBox *camera_zoom_spin = nullptr;
+	SpinBox *camera_offset_x_spin = nullptr;
+	SpinBox *camera_offset_y_spin = nullptr;
 	LineEdit *tileset_edit = nullptr;
 	LineEdit *music_edit = nullptr;
 
-	// Tile layers.
+	// Layers popup.
+	AcceptDialog *layers_dialog = nullptr;
 	ItemList *layer_list = nullptr;
 	Button *remove_layer_button = nullptr;
 	Button *layer_up_button = nullptr;
@@ -167,13 +191,22 @@ private:
 
 	TabContainer *entity_tabs = nullptr;
 	ItemList *entity_lists[KIND_MAX] = {};
-	Button *remove_entity_buttons[KIND_MAX] = {};
-	Control *entity_field_boxes[KIND_MAX] = {};
-	Vector<Control *> entity_widgets[KIND_MAX]; // One widget per field, in field-spec order.
-	Button *edit_dialogue_button = nullptr; // On the Triggers tab.
+	Control *entity_field_boxes[KIND_MAX] = {}; // Inside entity_dialog; only the open kind's box is shown.
+	Vector<Control *> entity_widgets[KIND_MAX]; // One widget per field, in field-spec order (nullptr for the door picker).
+	Button *edit_event_button = nullptr; // In the trigger popup.
+	StudioDoorPicker *door_picker = nullptr; // In the exit popup.
+	AcceptDialog *entity_dialog = nullptr; // Double-click editor for one entry.
+	Button *entity_delete_button = nullptr; // Red; hidden for the Player.
+	EditorFileDialog *prop_file_dialog = nullptr; // Child of entity_dialog, so it can open over the popup.
+	int dialog_kind = KIND_CHARACTER;
 
 	EditorFileDialog *file_dialog = nullptr;
 	ConfirmationDialog *discard_dialog = nullptr;
+	// Delete confirmations (red OK): the page's (Delete key), the entity popup's and the Layers popup's,
+	// since a popup can't open over another window's exclusive child.
+	ConfirmationDialog *delete_dialog = nullptr;
+	ConfirmationDialog *entity_delete_dialog = nullptr;
+	ConfirmationDialog *layer_delete_dialog = nullptr;
 
 	// Helpers.
 	Array _get_entities(int p_kind) const;
@@ -195,9 +228,10 @@ private:
 	void _create_new_map();
 	void _close_map();
 	void _map_list_selected(int p_index);
+	void _map_list_activated(int p_index);
 	void _new_map_pressed();
 	void _discard_confirmed();
-	void _save_map();
+	bool _save_map(); // False when saving was refused; the reason is already shown.
 
 	// Filling widgets from data.
 	void _fill_all();
@@ -210,11 +244,13 @@ private:
 	void _select_entity(int p_kind, int p_index);
 	void _fill_entity_fields(int p_kind);
 
-	// Tile layers.
+	// Layers popup.
+	void _open_layers_popup();
 	void _rebuild_layer_list();
 	void _select_layer(int p_index);
 	void _layer_selected(int p_index);
 	void _add_layer();
+	void _remove_layer_pressed();
 	void _remove_layer();
 	void _move_layer(int p_direction);
 	void _layer_name_changed(const String &p_text);
@@ -239,17 +275,25 @@ private:
 	void _zoom_selected(int p_index);
 	void _set_zoom(int p_index, const Vector2 &p_anchor, bool p_keep_anchor);
 
-	// Cast, props, spawns, exits and triggers.
+	// Cast, props, the Player, doors and triggers.
 	void _entity_tab_changed(int p_tab);
 	void _entity_selected(int p_index, int p_kind);
 	void _add_entity(int p_kind);
+	void _request_remove_entity(int p_kind);
 	void _remove_entity(int p_kind);
+	void _popup_delete(DeleteTarget p_target, const String &p_text);
+	void _delete_confirmed();
+	void _door_target_changed(const String &p_door_id);
+	void _create_return_door(const Dictionary &p_area, const String &p_new_id);
 	void _set_entity_field(int p_kind, int p_field, const Variant &p_value);
 	void _entity_text_changed(const String &p_text, int p_kind, int p_field);
 	void _entity_value_changed(double p_value, int p_kind, int p_field);
 	void _entity_toggled(bool p_pressed, int p_kind, int p_field);
 	void _entity_option_selected(int p_index, int p_kind, int p_field);
-	void _edit_trigger_dialogue();
+	void _edit_trigger_event();
+	void _entity_activated(int p_index, int p_kind);
+	void _entity_dialog_action(const StringName &p_action);
+	void _entity_list_gui_input(const Ref<InputEvent> &p_event, int p_kind);
 
 	// Files.
 	void _browse(int p_target);
@@ -269,8 +313,19 @@ protected:
 
 public:
 	void set_installment_id(const String &p_installment_id);
-	// Called with (dialogue_id, map_id) when a trigger's "Edit Dialogue" is pressed.
-	void set_edit_dialogue_callback(const Callable &p_callback);
+	// Called with (event_id, legacy dialogue_id) when a trigger's "Edit Event" is pressed.
+	void set_edit_event_callback(const Callable &p_callback);
+	// Called with (path); returns true when another tab has unsaved edits to that file.
+	void set_area_unsaved_callback(const Callable &p_callback);
+	// True when this tab has res://maps/... p_path open with unsaved edits.
+	bool has_unsaved_edits_to(const String &p_path) const { return map_open && dirty && loaded_path == p_path; }
+
+	// Studio > Save All (Ctrl+S): saves this tab's open file(s) if they have unsaved edits. Returns false
+	// when saving was refused (the reason is already shown); r_summary gets the status line of what was saved.
+	bool save_if_dirty(String &r_summary);
+	bool has_unsaved_changes() const { return dirty; }
+	// Called with no arguments whenever the unsaved state changes.
+	void set_dirty_callback(const Callable &p_callback);
 
 	StudioMapsPage();
 };

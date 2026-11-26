@@ -18,7 +18,8 @@ Engine: Godot 4.7.2-stable, modified build (editor only)
 ## MUST
 
 Story and scenes
-- Story-mode scene editor: image layers, parallax presets with per-layer override, spawn points, exits, trigger zones
+- Three pillars: the Scene Builder (Story and Maps tabs) places spatial things, the Event Manager (Events tab) decides what happens, and the Dialogue Editor (Dialogue tab) holds what is said
+- Story-mode scene editor: image layers, props, parallax presets with per-layer override, a start point, doors (exits), trigger zones
 - Shaders and effects as switches with sliders, plus mood presets (user-extensible)
 - Depth lanes with per-scene manual scale and darkening
 - Foreground overlap handled per object ("in front" flag) and by manual cut-out layers
@@ -29,15 +30,26 @@ Story and scenes
 
 Scene format decisions (resolved 2026-11-25)
 - Scene IDs follow `<installment>_ch<NN>_scene_<slug>` (for example `rm_ch01_scene_dorm_room`).
-- Each scene is saved as tab-indented JSON at `res://scenes/<scene_id>.json` with `schema_version: 1`, `id`, `title`, `chapter`, `width` (default 1920), `floor_y` (default 860), `music`, `mood`, `layers`, `characters`, `spawns`, `exits`, and `triggers`.
+- Each scene is saved as tab-indented JSON at `res://scenes/<scene_id>.json` with `schema_version: 1`, `id`, `title`, `chapter`, `width` (default 1920), `floor_y` (default 860), `player_scale`, `camera_zoom`, `camera_offset_y`, `music`, `mood`, `layers`, `props`, `characters`, `start`, `exits`, and `triggers`.
 - Positions: `x` and `y` are the bottom-center (feet) point, in scene pixels. The view is 1920x1080; wider scenes pan horizontally.
+- Scene framing: `player_scale` (0.25-4.0, default 1.0) scales only the player in sidescroller mode, so the player matches the background's perspective. The Story tab labels it **Player Size**. Placed cast use only their own `scale`, never `player_scale`. `camera_zoom` (0.5-2.5, default 1.0) and `camera_offset_y` (pixels, default 0) are the Play tab's starting camera for the scene. Files without these fields load with the defaults. An older file's `character_scale` loads as `player_scale` and is not written back.
 - `music`: an audio path (`.ogg`, `.mp3` or `.wav`). Empty keeps the previous scene's music playing.
 - `mood`: `{"preset": "<neutral | warm_evening | sterile_white | cold_blizzard>", "<effect>": {"enabled": bool, "amount": 0.0-1.0}}` for each effect: `vignette`, `fog`, `dust`, `rain`, `color_grade`, `glow`. Choosing a preset sets every effect; each one can then be adjusted.
 - `layers`: drawn in list order, so the first is furthest back. Each has `name`, `texture` (a PNG path), `offset_x` (-4096 to 15360, default 0) and `offset_y` (-2160 to 2160, default 0) for the image's top-left corner in scene pixels, `scale` (0.05-10.0, default 1.0), `parallax_x` and `parallax_y` (0.0-2.0, where 1.0 moves with the scene and 0.0 stays fixed to the screen), `opacity` (0.0-1.0), and `in_front` (drawn over the player). A layer is drawn at `(offset_x - camera_x * parallax_x, offset_y)` with size `texture size * scale`. Files without the three new fields load with the defaults.
-- `characters` (placed cast): `character_id` (from `res://data/characters.json`), `x`, `y`, `facing` (`right` or `left`).
-- `spawns`: `id`, `x`, `y`, `walk_in_steps`.
-- `exits`: `id`, `type` (`door`, `screen_edge` or `locked`), `x`, `y`, `width`, `height`, `target_scene`, `target_spawn`, `locked_message`, `transition` (`fade` or `video`), and `transition_video` (the video path when `transition` is `video`).
-- `triggers`: `id`, `type` (`tripwire`, `interact` or `on_enter`), `x`, `y`, `width`, `height`, `dialogue_id`, `once`.
+- `props`: `id`, `texture` (a PNG path), `x`, `y` (bottom-center, scene pixels), `scale` (0.05-10.0, default 1.0), `in_front` (drawn over the player). Same shape as map props, so one prop editor serves both.
+- `characters` (placed cast): `character_id` (from `res://data/characters.json`), `x`, `y`, `facing` (`right` or `left`), `scale` (0.25-4.0, default 1.0; not affected by `player_scale`).
+- `start`: the scene's single start point, `{ "x", "y", "walk_in_steps" }`. Doors bring the player to other doors (see "Universal doors"), so there are no other spawn points. An older file's `spawns` loads as `start` (the spawn named `start`, else the first); the rest are dropped on save, and the status line says so.
+- The **Spawns** tab (under Cast, Spawns, Exits & Triggers, in both the Story and Maps tabs) always holds exactly one entry, **Player**, which edits `start`. It has no `Insert +` row, so no other spawn (such as `spawn_1`) can be made. Its popup has no Delete button, and the Delete key does nothing on it. Both canvases draw it as a green `Player` marker.
+- `exits` (doors): `id` (the Door ID, see "Universal doors"), `type` (`door`, `screen_edge` or `locked`), `x`, `y`, `width`, `height`, `target_door`, `locked_message`, `transition` (`fade` or `video`), and `transition_video` (the video path when `transition` is `video`).
+- `triggers`: `id`, `type` (`tripwire`, `interact` or `on_enter`), `x`, `y`, `width`, `height`, `event_id` (runs `res://events/<event_id>.json`), `once`. The trigger popup's button is **Edit Event**. An older trigger with only `dialogue_id` still plays that dialogue in the Play tab, and Edit Event on it creates an event holding one Dialogues & Text command for that dialogue.
+
+Universal doors (resolved 2026-11-26)
+- Every exit in every scene and map is a door with a Door ID that is unique across the whole installment, following `<installment>_ch<NN>_door_<slug>` (for example `rm_ch01_door_dorm_to_hall`). Saving refuses a Door ID already used by another scene or map.
+- `target_door` names the Door ID to arrive at, in any scene or map. The player appears at that door (bottom-center of the door box in scenes, its top-left tile in maps) and that door can't fire again until the player has stepped out of it.
+- An empty or unknown `target_door` sends the player to the target area's `start` when the area is known, and otherwise shows "This door isn't linked yet" in the Play tab.
+- Arrival priority: arriving through a linked `target_door` (by walking through a door or by a `change_area` command) places the player at that door's position and ignores the area's `start` (the Player block). The Player block is used only when play starts in that area or the player enters through an unlinked transfer.
+- The Exit popup picks the target with a Target Area dropdown (every scene and map) and a Target Door dropdown (that area's doors). **Create Return Door** adds a door to the target area, at its `start`, whose `target_door` is this door, names it `<this id>_return` (editable), sets this door's `target_door` to it and saves the target file. It refuses when the target area is open with unsaved edits on another tab.
+- Older exits keep `target_scene` / `target_type` / `target_id` / `target_spawn` in the file until a Target Door is set; until then the Play tab sends the player to that area's `start`.
 
 Dialogue
 - Script-style text editor with autocomplete and live preview
@@ -48,9 +60,13 @@ Dialogue
 - Notes and canon references per scene and line (never exported to the game); a notes list that jumps to the location
 - Export all dialogue to a text file for proofreading, and import edits back
 
-Dialogue format decisions (resolved 2026-11-25)
-- Dialogue IDs follow `<installment>_ch<NN>_dlg_<slug>` (for example `rm_ch01_dlg_dorm_wake`).
-- Each dialogue is saved as tab-indented JSON at `res://dialogue/<dialogue_id>.json` with `schema_version: 1`, `id`, `title`, `scene_id`, `lock_movement` (default true), `notes`, and `script` (an array of script lines).
+Dialogue format decisions (resolved 2026-11-25, revised 2026-11-26)
+- The Dialogue tab holds conversations only: what is said, by whom, with which face, voice and timing. Anything that changes the world (flags, camera, music, screen effects, movement, area changes) belongs to an event.
+- **Title is the dialogue's ID.** There is no separate Dialogue ID or Scene ID field. Titles are unique ignoring case (for example `Dorm Wake-Up`). Events and the Play tab find a dialogue by matching its `title` (ignoring case and surrounding spaces).
+- Each dialogue is saved as tab-indented JSON at `res://dialogue/<slug>.json`, where the slug is the title in lowercase with each run of characters other than `a-z` and `0-9` replaced by one `_`, trimmed of `_` at both ends (`Dorm Wake-Up` becomes `dorm_wake_up.json`; an empty slug becomes `untitled`). Two titles with the same slug can't both exist; saving says which dialogue already uses it.
+- Fields: `schema_version: 1`, `title`, `lock_movement` (default true), `notes` (the outline shown in the Event Manager's picker), and `script` (an array of script lines). Unknown keys survive a save. An older file's `id` and `scene_id` are dropped on its next save.
+- Renaming a title moves the file to the new slug (the old file is removed only after the new one is written) and the status line lists how many events still name the old title.
+- Lookups for older references (a trigger's `dialogue_id`) match the title first and then the file name without `.json`, so files from before this change keep working until they are renamed.
 - Script syntax, one line per entry:
   - Dialogue line: `Speaker [Expression]: text`. The text can contain:
     - `[WAITn]`: a pause of n frames at 60 fps (for example `[WAIT60]` is one second).
@@ -58,13 +74,79 @@ Dialogue format decisions (resolved 2026-11-25)
     - `[UNSKIPPABLE]`: the line can't be skipped while it types.
     - `[AUTO]`: 30 frames after the line finishes, it moves on by itself.
     - `[THOUGHT]`: the whole line is inner monologue (shown in italics, dimmed).
-    - `[SFX: file.ogg]`, `[MUSIC: file.ogg]`, `[FADE_OUT]`, `[FADE_IN]` and `[CAMERA: shake]`.
+    - `[SFX: file.ogg]`, `[MUSIC: file.ogg]`, `[FADE_OUT]` and `[FADE_IN]`.
+    - Camera commands, in both sidescroller scenes and RPG maps:
+      - `[CAMERA: shake]`: a short shake.
+      - `[CAMERA: zoom <factor>]`: smoothly zooms to the area's `camera_zoom` times the factor. `zoom 1.0` returns to the area's base zoom.
+      - `[CAMERA: focus <who>]`: smoothly pans to a placed cast member, or back to `player`. `<who>` matches a `character_id` or a display name (case-insensitive), like speaker names, so `focus rm_char_nova` and `focus Nova` both work.
+      - `[CAMERA: reset]`: smoothly returns the zoom factor to 1.0 and the focus to the player, with the area's base offsets.
     - Any other `[Name]` is an expression change for the speaker.
     - `:VoiceTag:`: a voice snippet from the speaker's `voices` map (for example `:Surprise:`). The tag is letters, digits or underscores with no spaces, can't start with a digit, and matches the map case-insensitively. Text like `10:30` is left alone because `30` isn't a valid tag.
     - `[Expression]` face changes and `:VoiceTag:` snippets can go anywhere in the text: at the very start after `Speaker:` or mid-sentence. Each one runs at that exact character position, so `Sora: [Confused]Wait...` shows the confused face from the first character.
-  - Commands: `@set <flag> = true|false`, `@if <flag> == true|false`, `@endif`, and `@choice "Label" -> set <flag> = true|false`.
+  - Conversational choices: `@choice "Label" -> set <flag> = true|false` (the `-> set ...` part is optional). Bigger branches that run commands use the Event Manager's Show Choice Branch.
   - Section headers: `@ <Header Title>` (at-sign and space). They divide a script into sections for authors and are never exported to the runtime.
-  - Author and canon notes: `# note text`. Notes are never exported to the runtime.
+  - Author and canon notes: `# Note: text`. Any line starting with `#` is a note, and the `Note:` prefix is optional. Notes are never exported to the runtime.
+  - Kept for older scripts: `@set`, `@if` / `@endif`, `[SFX: ...]`, `[MUSIC: ...]`, `[CAMERA: ...]`, `[FADE_OUT]` and `[FADE_IN]` still run in the preview and the Play tab, but the Dialogue Commands popup no longer offers them; the preview log suggests the matching event command.
+- Editor layout:
+  - **Quick Access** (left): an outline of the script. Each `@` header is a top-level entry, and the `#` notes after it are indented under it. Notes before the first header sit under a `(Top)` entry. Clicking a header or note moves the caret to that line and scrolls it to the middle of the editor. **Play Section** plays the section that holds the caret, up to the next `@` header.
+  - **Dialogue Commands popup**: double-clicking an empty line, or the empty space after the end of a line, opens a categorized popup (Speaker, Expression, Voice, Timing & Style, Choices & Structure, Flag). Picking an entry inserts it at that spot. Double-clicking on words still selects the word.
+
+Events (Event Manager)
+- An event is an ordered list of commands that triggers (and other events) run: show dialogue, set flags, move the camera, change area, and so on. It replaces scripting world changes inside dialogue.
+
+Event format decisions (resolved 2026-11-26)
+- Event IDs follow `<installment>_ch<NN>_evt_<slug>` (for example `rm_ch01_evt_dorm_wake`).
+- Each event is saved as tab-indented JSON at `res://events/<event_id>.json` with `schema_version: 1`, `id`, `title`, `notes`, and `commands`. Unknown keys survive a save. Save creates `res://events` when it's missing.
+- `commands` is a flat array, run top to bottom. Each entry is `{ "cmd": "<name>", ...parameters }`. Blocks are written flat, as in RPG Maker, and the editor works out their indentation:
+  - `if` ... optional `else` ... `end`
+  - `choice` ... one `when` per option (`{ "cmd": "when", "index": n }`) ... `end`
+  - On load, an `else`, `when` or `end` that doesn't fit its block is kept as a comment, and a block without `end` gets one at the end of the list. The status line lists each repair, and the event counts as edited so saving keeps the repairs.
+- Missing parameters load with their defaults. An unknown `cmd` is kept as-is, shown in grey and skipped by the Play tab.
+- Commands and their parameters. Coordinates use the area's units: scene pixels (bottom-center) or map tiles. `who` is `player`, a `character_id`, or a display name, matched like dialogue speakers. `frames` count at 60 fps; `wait` (true or false) makes the event wait for the command to finish.
+  1. Dialogue & Text
+     - `dialogue` (Dialogues & Text...): `title`. Plays the dialogue with that Title.
+     - `choice` (Show Choice Branch...): `options` (2-6 labels), `cancel` (-1 for none, or the option index that Esc picks).
+     - `bubble` (Show Quick Bubble...): `who`, `text`, `frames` (default 120). A short line over a character's head, no dialogue box.
+  2. Progression & Flags
+     - `set_flag` (Set Flag...): `flag`, `value` (true or false).
+     - `set_counter` (Set Counter...): `counter`, `op` (`set`, `add` or `sub`), `value` (integer). Counters start at the values in the optional `counters` dictionary of `res://data/flags.json`, otherwise 0.
+     - `quest` (Update Quest...): `quest_id`, `action` (`start`, `advance`, `complete` or `fail`), `step`.
+     - `item` (Give / Take Item...): `item_id`, `action` (`give` or `take`), `count` (default 1).
+  3. Flow Control
+     - `if` (If Condition...): `kind` (`flag`, `counter`, `item` or `quest`), `key`, `op` (`==`, `!=`, `>=`, `<=`, `>` or `<`), `value`, `has_else` (adds the `else` row).
+     - `common_event` (Run Common Event...): `event_id`. Runs that event, then carries on. An event can't run itself, even indirectly.
+     - `wait` (Wait...): `frames` (default 60).
+     - `stop` (Stop Event): ends this event.
+     - `comment` (Comment...): `text`. An author note, never run.
+  4. Camera, Mood & Shaders
+     - `camera_zoom`: `factor` (0.25-4.0), `frames`. `camera_focus`: `who`, `frames`. `camera_shake`: `power` (1-9), `frames`. `camera_reset`: `frames`. These behave like the dialogue `[CAMERA: ...]` commands.
+     - `mood_preset` (Set Mood Preset...): `preset` (a mood preset name), `frames` (blend time).
+     - `shader` (Set Shader Effect...): `effect` (`vignette`, `fog`, `dust`, `rain`, `color_grade` or `glow`), `enabled`, `amount` (0.0-1.0), `frames`.
+     - `fade` (Fade Screen Out/In): `direction` (`out` or `in`), `frames` (default 30), `color` (default black).
+     - `tint` (Tint/Flash Screen...): `mode` (`tint` or `flash`), `color`, `frames`, `wait`.
+  5. Characters & Movement
+     - `move` (Move Character / Player...): `who`, `x`, `y`, `speed` (1-6), `wait`.
+     - `set_position` (Set Character Position...): `who`, `x`, `y`, `facing`.
+     - `animation` (Play Character Animation...): `who`, `animation` (an animation name from the character), `wait`.
+     - `emote` (Show Emote Balloon...): `who`, `balloon` (`exclamation`, `question`, `music`, `heart`, `anger`, `sweat`, `frustration`, `silence`, `light` or `zzz`), `wait`.
+     - `visibility` (Show / Hide Character...): `who`, `visible`.
+  6. Audio, Cutscenes & Transitions
+     - `change_area` (Change Area (Door Transfer)...): `door_id`. Moves the player to that door, like walking through it.
+     - `music` (Play/Fade Music...): `action` (`play` or `fade_out`), `path`, `frames`.
+     - `sfx` (Play SFX...): `path`, `volume` (0.0-1.0, default 1.0).
+     - `cutscene` (Play Cutscene Video...): `path` (an `.ogv` in `res://cutscenes`), `skippable`.
+     - `minigame` (Start Minigame...): `minigame_id`. Logged only until minigames exist.
+     - `save_screen` (Open Save Screen) and `title_screen` (Return to Title). Logged only until saves and menus exist.
+- The Event Manager (Events tab):
+  - Left: the event list, + New Event, Save Event and Delete Event (asks first).
+  - Center: ID, Title and Notes, then **Event Contents**, an RPG Maker-style list. Every command is a `◆` row, with `: ` rows for `Else`, `When` and `End`. Rows alternate between two dark stripes and are colored by category. `◆ If` and `◆ Show Choice` blocks fold and unfold. Every block, and the list itself, ends with an empty `◆` row.
+  - Double-clicking an empty `◆` row opens the **Event Commands** popup with the six categories above; picking a command opens its parameter popup and then inserts it there. Double-clicking a command row edits it. Delete removes the selected command (a block takes its contents with it) after confirmation. Ctrl+Up and Ctrl+Down move a command.
+  - Mouse-first editing, so an event can be built and arranged without the keyboard:
+    - The clicked row gets a clear selection outline and highlight drawn over its category color, so it's always obvious which row is selected.
+    - Rows can be dragged to reorder them. A dragged `◆ If` or `◆ Show Choice` row moves its whole block (its `Else` / `When` / `End` rows and every command nested in it). A block can't be dropped inside itself, and `Else`, `When` and `End` rows can't be dragged on their own. The drop line shows where the command will land.
+    - Keyboard shortcuts on Event Contents, acting on the selected row like the menu items: **Ctrl+C** Copy, **Ctrl+X** Cut, **Ctrl+V** Paste, **Ctrl+D** Duplicate. Each takes a whole `If` / `Show Choice` block with its nested rows.
+    - Right-clicking a row opens a menu with **Duplicate** (copies the command, or the whole block, just below it), **Copy**, **Cut**, **Paste** (inserts above the clicked row, at an empty `◆` row, or first in the branch of a clicked `Else` / `When` row) and **Delete** (red, asks first). The clipboard holds whole commands or blocks and lasts until the editor closes, so it can carry commands between events.
+  - Double-clicking a `Dialogues & Text` row opens the dialogue picker: a Title box with a filtered list of every dialogue Title, and, for the entry clicked, a read-only **Notes / Outline** and a scrollable **Script** view. **Open in Dialogue Editor** stores the picked Title in the command and switches to the Dialogue tab with that dialogue open, or a new unsaved one with that Title if none exists yet.
 
 Characters and sprites
 - Sprite sheet import: frame size, rows, columns, animation names, and a preview of each animation
@@ -98,15 +180,16 @@ Map format decisions (resolved 2026-11-25)
   - `tileset` (a PNG path) and `music`
   - `layers`: an ordered array of tile layers, bottom to top, each `{ "name": "Ground", "visible": true, "tiles": [[...]] }`, where `tiles` is a 2D array of tile indices with -1 for an empty tile. New maps have one layer, `Ground`. Extra layers (for example carpets or decor over floors) can be added, reordered and hidden. Older maps with a single `ground` 2D array open as one `Ground` layer.
   - `collision`: a 2D array of 0/1 passability
-  - `props`, `characters`, `spawns` and `triggers`
-  - `exits`, each with `target_type` (`"map"` or `"scene"`), `target_id`, `target_spawn`, `locked_message` and `transition`
+  - `props`, `characters`, `start` and `triggers`
+  - `exits` (doors), each with `target_door`, `locked_message` and `transition` (see "Universal doors")
+- Map framing: `camera_zoom` (0.5-2.5, default 1.0) scales the Play tab's 16 x 9 tile view, and `camera_offset_x` / `camera_offset_y` (pixels, default 0) shift where the camera centers relative to the player, kept within the map. Files without these fields load with the defaults.
 - Grids: each layer's `tiles` and `collision` have `height` rows of `width` cells. They're written one row per line so maps stay readable in git. A tile index counts tileset cells left to right, then top to bottom (`row * columns + col`).
 - Units: cast, spawns, exits and triggers use tile coordinates, where `x`/`y` is the top-left tile and `width`/`height` are in tiles. Props use pixels, where `x`/`y` is the prop's bottom-center point.
 - `characters` (placed cast): `character_id` (from `res://data/characters.json`), `x`, `y`, `facing` (`down`, `up`, `left` or `right`).
 - `props`: `id`, `texture` (a PNG path), `x`, `y` (pixels), `scale` (0.05-10.0, default 1.0), `above_player` (drawn over the player, for "walk behind" areas). Whether props get their own collision is still open.
-- `spawns`: `id`, `x`, `y`, `facing`.
-- `exits`: `id`, `x`, `y`, `width`, `height`, `target_type`, `target_id`, `target_spawn`, `locked_message`, `transition` (`fade` or `video`), and `transition_video` (the video path when `transition` is `video`).
-- `triggers`: `id`, `type` (`tripwire`, `interact` or `on_enter`), `x`, `y`, `width`, `height`, `dialogue_id`, `once`.
+- `start`: the map's single start point, `{ "x", "y", "facing" }`. Older `spawns` load as in scenes.
+- `exits` (doors): `id` (the Door ID), `x`, `y`, `width`, `height`, `target_door`, `locked_message`, `transition` (`fade` or `video`), and `transition_video` (the video path when `transition` is `video`).
+- `triggers`: `id`, `type` (`tripwire`, `interact` or `on_enter`), `x`, `y`, `width`, `height`, `event_id`, `once`, as in scenes.
 
 Mode switching
 - Sidescroller and RPG switch through doors and area changes; both are story-capable
@@ -144,6 +227,27 @@ Playtest and testing
 - "Start from here with these flags" (test presets, each with chapter, flags, items, and location)
 - Jump to any story state for testing
 
+Play tab decisions (resolved 2026-11-25)
+- The Play tab is an in-editor playtest. It reads the installment's files directly and never writes to them:
+  - `res://data/characters.json` (the player and cast sprites, portraits, expressions, voices)
+  - `res://data/flags.json` (starting flag values)
+  - `res://scenes/<scene_id>.json`
+  - `res://maps/<map_id>.json`
+  - `res://dialogue/<slug>.json`
+  - `res://events/<event_id>.json`
+- The shipped game's runtime is separate and comes later. The Play tab is for checking content while editing.
+- Before starting, you pick:
+  - a start target: any scene or map
+  - where to begin in it: its `start`, or any of its doors
+  - the player character
+  - flag overrides on top of the `flags.json` defaults
+- Scenes play as a sidescroller. Maps play top-down with free 4-direction movement and per-tile collision.
+- Triggers run their event: `tripwire` when the player walks in, `interact` with E / Enter / Space, `on_enter` when the area loads. A `once` trigger fires once per playtest. Player movement is locked while an event runs, except during a `move` of the player.
+- Events run one command at a time. Commands that wait (dialogue, choices, `wait`, `wait: true` movement, fades) pause the event until they finish. Mood and shader commands blend the area's mood over `frames` and last until the area changes.
+- In sidescroller scenes the player walks left and right along the floor, so a door or trigger zone counts by x only: the player is in it while its x is inside the zone's width, whatever the player's y. The zone's `y` and `height` only place the box. This works the same whether play starts in the scene or the player arrives from a map. In maps, the player's feet must be inside the zone's tiles.
+- Exits move the player to their `target_door`, with a fade. A `video` transition fades in the Play tab. `locked` exits show their `locked_message`.
+- Dialogue runs with the same script rules as the Dialogue preview. Flag changes from events and dialogue stay in effect for the rest of the playtest.
+
 Saves and menus
 - Save anywhere, except during dialogue, cutscenes, and automated movement
 - Four manual save slots and one automatic crash-recovery slot
@@ -155,7 +259,8 @@ Saves and menus
 - Gallery of unlocked cutscenes and music
 
 Studio
-- Tabs along the top: Story, Maps, Database, Characters, Assets, Cutscenes, Play
+- Tabs along the top: Story, Maps, Events, Dialogue, Database, Characters, Assets, Cutscenes, Play
+- Installment folders: `res://backgrounds`, `res://characters`, `res://dialogue`, `res://events`, `res://music`, `res://cutscenes`, `res://scenes`, `res://maps`, `res://data`
 - Hide Godot panels that are not needed (3D view and others)
 - Manual asset import screen with bulk import
 - One-click playtest
@@ -163,6 +268,16 @@ Studio
 - Problem checker: missing portrait, flag used but never set, unreachable scene, broken exit, broken reward
 - Errors shown as a problem list that highlights the broken item
 - Export for Windows, macOS, Linux, and web (one-click export is not required)
+
+Studio UI conventions (resolved 2026-11-26)
+- Numeric fields pair an `HSlider` with a `SpinBox` that share one range, so both drag and typing work.
+- Line borders: every major panel (sidebars, toolbars, list containers, canvas frames and inspector or property sections) on the Story, Maps, Events, Dialogue, Characters and Play tabs sits in a `PanelContainer` with a crisp 1 px outline (a `StyleBoxFlat` with a subtle contrast border and inner padding), so each section has a distinct shape. One shared helper builds the style, so every tab looks the same.
+- Outer columns on the Story, Maps, Events, Dialogue and Characters tabs are separated by draggable `HSplitContainer`s, so side panels can be narrowed to enlarge the center canvas or workspace.
+- Saving: one **Save All** button in the top Studio bar, also **Ctrl+S** while focus is anywhere in the Studio. The tabs have no Save buttons of their own. Every top tab with unsaved edits shows a ` *` after its name (Story, Maps, Events, Dialogue, Characters). Save All saves each tab with unsaved edits in tab order and shows a combined summary next to the button (hover for every line). If a tab refuses to save (for example a duplicate Door ID or an empty dialogue Title), Save All shows that tab's reason, switches to it, and stops; tabs before it stay saved.
+- Delete buttons inside entity and command popups are red. Deleting an entity, a layer, an event or an event command always asks first with a `ConfirmationDialog`.
+- Undo and redo keep 30 steps, with Ctrl+Z and Ctrl+Y (also Ctrl+Shift+Z), on the Maps and Story tabs.
+- Props, in both scenes and maps, are an entity tab (**Props**) beside Cast, Spawns, Exits and Triggers: placed by clicking the canvas and edited by double-clicking.
+- Layers, in both scenes and maps, are managed in a **Layers popup**, opened by double-clicking the open scene or map in its list or with a compact `Layers...` button. It holds the layer list with + Layer, Remove (asks first), Up and Down, and the selected layer's properties.
 
 ## WANT
 
@@ -222,6 +337,8 @@ Studio
 - Test preset format (fields for chapter, flags, items, location).
 - Final choice for the web export (cutting web was your decision; recheck if the decision changes).
 - RPG map: whether props have their own collision or only tiles do.
+- Where quest, item, minigame and mood-preset IDs come from for event commands. They are typed as text until the Database tab provides lists.
+- Whether a dialogue's `lock_movement` still matters once every dialogue is started by an event (events already lock movement while they run).
 - Cutscene export toolchain: DaVinci Resolve to .ogv (FFmpeg settings to verify before the first cutscene).
 
 ## Status

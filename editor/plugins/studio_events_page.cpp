@@ -1,0 +1,2164 @@
+/**************************************************************************/
+/*  studio_events_page.cpp                                                */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+
+#include "studio_events_page.h"
+
+#include "core/io/dir_access.h"
+#include "core/io/file_access.h"
+#include "core/io/json.h"
+#include "core/object/callable_mp.h"
+#include "editor/editor_node.h"
+#include "editor/file_system/editor_file_system.h"
+#include "editor/gui/editor_file_dialog.h"
+#include "editor/plugins/studio_dialogue_editor.h"
+#include "editor/plugins/studio_editor_plugin.h" // StudioUI.
+#include "editor/themes/editor_scale.h"
+#include "scene/gui/button.h"
+#include "scene/gui/check_box.h"
+#include "scene/gui/color_picker.h"
+#include "scene/gui/dialogs.h"
+#include "scene/gui/grid_container.h"
+#include "scene/gui/item_list.h"
+#include "scene/gui/label.h"
+#include "scene/gui/line_edit.h"
+#include "scene/gui/option_button.h"
+#include "scene/gui/panel_container.h"
+#include "scene/gui/popup_menu.h"
+#include "scene/gui/separator.h"
+#include "scene/gui/slider.h"
+#include "scene/gui/spin_box.h"
+#include "scene/gui/split_container.h"
+#include "scene/gui/text_edit.h"
+#include "scene/gui/tree.h"
+#include "scene/resources/style_box_flat.h"
+#include "scene/scene_string_names.h"
+
+static constexpr const char *EVENTS_DIR = "res://events";
+static constexpr const char *CHARACTERS_PATH = "res://data/characters.json";
+static constexpr const char *FLAGS_PATH = "res://data/flags.json";
+static constexpr int EVENT_SCHEMA_VERSION = 1;
+static constexpr int MAX_CHOICE_OPTIONS = 6;
+static constexpr const char *EVENT_DRAG_TYPE = "studio_event_commands";
+
+using CommandSpec = StudioEventsPage::CommandSpec;
+using ParamSpec = StudioEventsPage::ParamSpec;
+
+// Event Commands, in popup order (see STUDIO_SPEC.md, "Event format decisions").
+// else / when / end are block rows, written by the editor and never picked from the popup.
+static const CommandSpec COMMANDS[] = {
+	{ "dialogue", TTRC("Dialogues & Text..."), TTRC("Text"), StudioEventsPage::CATEGORY_DIALOGUE },
+	{ "choice", TTRC("Show Choice Branch..."), TTRC("Show Choices"), StudioEventsPage::CATEGORY_DIALOGUE },
+	{ "bubble", TTRC("Show Quick Bubble..."), TTRC("Quick Bubble"), StudioEventsPage::CATEGORY_DIALOGUE },
+	{ "set_flag", TTRC("Set Flag..."), TTRC("Set Flag"), StudioEventsPage::CATEGORY_PROGRESSION },
+	{ "set_counter", TTRC("Set Counter..."), TTRC("Set Counter"), StudioEventsPage::CATEGORY_PROGRESSION },
+	{ "quest", TTRC("Update Quest..."), TTRC("Update Quest"), StudioEventsPage::CATEGORY_PROGRESSION },
+	{ "item", TTRC("Give / Take Item..."), TTRC("Item"), StudioEventsPage::CATEGORY_PROGRESSION },
+	{ "if", TTRC("If Condition..."), TTRC("If"), StudioEventsPage::CATEGORY_FLOW },
+	{ "common_event", TTRC("Run Common Event..."), TTRC("Common Event"), StudioEventsPage::CATEGORY_FLOW },
+	{ "wait", TTRC("Wait..."), TTRC("Wait"), StudioEventsPage::CATEGORY_FLOW },
+	{ "stop", TTRC("Stop Event"), TTRC("Stop Event"), StudioEventsPage::CATEGORY_FLOW },
+	{ "comment", TTRC("Comment..."), TTRC("Comment"), StudioEventsPage::CATEGORY_FLOW },
+	{ "camera_zoom", TTRC("Camera Zoom..."), TTRC("Camera Zoom"), StudioEventsPage::CATEGORY_CAMERA },
+	{ "camera_focus", TTRC("Camera Focus..."), TTRC("Camera Focus"), StudioEventsPage::CATEGORY_CAMERA },
+	{ "camera_shake", TTRC("Camera Shake..."), TTRC("Camera Shake"), StudioEventsPage::CATEGORY_CAMERA },
+	{ "camera_reset", TTRC("Camera Reset"), TTRC("Camera Reset"), StudioEventsPage::CATEGORY_CAMERA },
+	{ "mood_preset", TTRC("Set Mood Preset..."), TTRC("Mood Preset"), StudioEventsPage::CATEGORY_CAMERA },
+	{ "shader", TTRC("Set Shader Effect..."), TTRC("Shader Effect"), StudioEventsPage::CATEGORY_CAMERA },
+	{ "fade", TTRC("Fade Screen Out/In"), TTRC("Fade Screen"), StudioEventsPage::CATEGORY_CAMERA },
+	{ "tint", TTRC("Tint/Flash Screen..."), TTRC("Tint/Flash Screen"), StudioEventsPage::CATEGORY_CAMERA },
+	{ "move", TTRC("Move Character / Player..."), TTRC("Move"), StudioEventsPage::CATEGORY_CHARACTERS },
+	{ "set_position", TTRC("Set Character Position..."), TTRC("Set Position"), StudioEventsPage::CATEGORY_CHARACTERS },
+	{ "animation", TTRC("Play Character Animation..."), TTRC("Animation"), StudioEventsPage::CATEGORY_CHARACTERS },
+	{ "emote", TTRC("Show Emote Balloon..."), TTRC("Emote Balloon"), StudioEventsPage::CATEGORY_CHARACTERS },
+	{ "visibility", TTRC("Show / Hide Character..."), TTRC("Show / Hide"), StudioEventsPage::CATEGORY_CHARACTERS },
+	{ "change_area", TTRC("Change Area (Door Transfer)..."), TTRC("Change Area"), StudioEventsPage::CATEGORY_AUDIO },
+	{ "music", TTRC("Play/Fade Music..."), TTRC("Music"), StudioEventsPage::CATEGORY_AUDIO },
+	{ "sfx", TTRC("Play SFX..."), TTRC("Play SFX"), StudioEventsPage::CATEGORY_AUDIO },
+	{ "cutscene", TTRC("Play Cutscene Video..."), TTRC("Cutscene"), StudioEventsPage::CATEGORY_AUDIO },
+	{ "minigame", TTRC("Start Minigame..."), TTRC("Minigame"), StudioEventsPage::CATEGORY_AUDIO },
+	{ "save_screen", TTRC("Open Save Screen"), TTRC("Open Save Screen"), StudioEventsPage::CATEGORY_AUDIO },
+	{ "title_screen", TTRC("Return to Title"), TTRC("Return to Title"), StudioEventsPage::CATEGORY_AUDIO },
+};
+
+static constexpr const char *CATEGORY_TITLES[] = {
+	TTRC("1. Dialogue & Text"),
+	TTRC("2. Progression & Flags"),
+	TTRC("3. Flow Control"),
+	TTRC("4. Camera, Mood & Shaders"),
+	TTRC("5. Characters & Movement"),
+	TTRC("6. Audio, Cutscenes & Transitions"),
+};
+
+static const Color CATEGORY_COLORS[] = {
+	Color(0.55, 0.8, 1.0), // Dialogue & Text
+	Color(1.0, 0.8, 0.4), // Progression & Flags
+	Color(0.8, 0.62, 1.0), // Flow Control
+	Color(0.45, 0.9, 0.8), // Camera, Mood & Shaders
+	Color(1.0, 0.65, 0.45), // Characters & Movement
+	Color(1.0, 0.55, 0.75), // Audio, Cutscenes & Transitions
+};
+static const Color COMMENT_COLOR = Color(0.55, 0.75, 0.55);
+static const Color UNKNOWN_COLOR = Color(0.55, 0.55, 0.55);
+static const Color INSERT_COLOR = Color(0.7, 0.7, 0.7);
+static const Color STRIPE_COLORS[] = { Color(0.12, 0.12, 0.15), Color(0.155, 0.155, 0.19) };
+
+// Parameters per command, in parameter-popup order. Units follow STUDIO_SPEC.md.
+static const ParamSpec PARAMS[] = {
+	{ "dialogue", "title", TTRC("Title"), StudioEventsPage::PARAM_STRING, "", 0, 0, "" },
+	{ "choice", "options", TTRC("Options (one per line)"), StudioEventsPage::PARAM_OPTIONS, "Yes\nNo", 0, 0, "" },
+	{ "choice", "cancel", TTRC("Esc Picks (-1: none)"), StudioEventsPage::PARAM_INT, "-1", -1, MAX_CHOICE_OPTIONS - 1, "" },
+	{ "bubble", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
+	{ "bubble", "text", TTRC("Text"), StudioEventsPage::PARAM_TEXT, "", 0, 0, "" },
+	{ "bubble", "frames", TTRC("Frames"), StudioEventsPage::PARAM_INT, "120", 1, 1200, "" },
+	{ "set_flag", "flag", TTRC("Flag"), StudioEventsPage::PARAM_FLAG, "", 0, 0, "" },
+	{ "set_flag", "value", TTRC("Value (on)"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "set_counter", "counter", TTRC("Counter"), StudioEventsPage::PARAM_STRING, "", 0, 0, "" },
+	{ "set_counter", "op", TTRC("Operation"), StudioEventsPage::PARAM_ENUM, "set", 0, 0, "set|add|sub" },
+	{ "set_counter", "value", TTRC("Value"), StudioEventsPage::PARAM_INT, "0", -9999, 9999, "" },
+	{ "quest", "quest_id", TTRC("Quest ID"), StudioEventsPage::PARAM_STRING, "", 0, 0, "" },
+	{ "quest", "action", TTRC("Action"), StudioEventsPage::PARAM_ENUM, "start", 0, 0, "start|advance|complete|fail" },
+	{ "quest", "step", TTRC("Step"), StudioEventsPage::PARAM_STRING, "", 0, 0, "" },
+	{ "item", "item_id", TTRC("Item ID"), StudioEventsPage::PARAM_STRING, "", 0, 0, "" },
+	{ "item", "action", TTRC("Action"), StudioEventsPage::PARAM_ENUM, "give", 0, 0, "give|take" },
+	{ "item", "count", TTRC("Count"), StudioEventsPage::PARAM_INT, "1", 1, 999, "" },
+	{ "if", "kind", TTRC("Check"), StudioEventsPage::PARAM_ENUM, "flag", 0, 0, "flag|counter|item|quest" },
+	{ "if", "key", TTRC("Flag / Counter / Item / Quest"), StudioEventsPage::PARAM_FLAG, "", 0, 0, "" },
+	{ "if", "op", TTRC("Compare"), StudioEventsPage::PARAM_ENUM, "==", 0, 0, "==|!=|>=|<=|>|<" },
+	{ "if", "value", TTRC("Value"), StudioEventsPage::PARAM_STRING, "true", 0, 0, "" },
+	{ "if", "has_else", TTRC("Else Branch"), StudioEventsPage::PARAM_BOOL, "false", 0, 0, "" },
+	{ "common_event", "event_id", TTRC("Event"), StudioEventsPage::PARAM_EVENT, "", 0, 0, "" },
+	{ "wait", "frames", TTRC("Frames (60 = 1 second)"), StudioEventsPage::PARAM_INT, "60", 1, 6000, "" },
+	{ "comment", "text", TTRC("Comment"), StudioEventsPage::PARAM_TEXT, "", 0, 0, "" },
+	{ "camera_zoom", "factor", TTRC("Zoom Factor"), StudioEventsPage::PARAM_FLOAT, "1.3", 0.25, 4.0, "" },
+	{ "camera_zoom", "frames", TTRC("Frames"), StudioEventsPage::PARAM_INT, "30", 0, 600, "" },
+	{ "camera_focus", "who", TTRC("Focus On"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
+	{ "camera_focus", "frames", TTRC("Frames"), StudioEventsPage::PARAM_INT, "30", 0, 600, "" },
+	{ "camera_shake", "power", TTRC("Power"), StudioEventsPage::PARAM_INT, "5", 1, 9, "" },
+	{ "camera_shake", "frames", TTRC("Frames"), StudioEventsPage::PARAM_INT, "30", 1, 600, "" },
+	{ "camera_reset", "frames", TTRC("Frames"), StudioEventsPage::PARAM_INT, "30", 0, 600, "" },
+	{ "mood_preset", "preset", TTRC("Preset"), StudioEventsPage::PARAM_ENUM, "neutral", 0, 0, "neutral|warm_evening|sterile_white|cold_blizzard" },
+	{ "mood_preset", "frames", TTRC("Blend Frames"), StudioEventsPage::PARAM_INT, "60", 0, 600, "" },
+	{ "shader", "effect", TTRC("Effect"), StudioEventsPage::PARAM_ENUM, "vignette", 0, 0, "vignette|fog|dust|rain|color_grade|glow" },
+	{ "shader", "enabled", TTRC("Enabled"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "shader", "amount", TTRC("Amount"), StudioEventsPage::PARAM_FLOAT, "0.5", 0.0, 1.0, "" },
+	{ "shader", "frames", TTRC("Blend Frames"), StudioEventsPage::PARAM_INT, "30", 0, 600, "" },
+	{ "fade", "direction", TTRC("Direction"), StudioEventsPage::PARAM_ENUM, "out", 0, 0, "out|in" },
+	{ "fade", "frames", TTRC("Frames"), StudioEventsPage::PARAM_INT, "30", 0, 600, "" },
+	{ "fade", "color", TTRC("Color"), StudioEventsPage::PARAM_COLOR, "#000000", 0, 0, "" },
+	{ "tint", "mode", TTRC("Mode"), StudioEventsPage::PARAM_ENUM, "tint", 0, 0, "tint|flash" },
+	{ "tint", "color", TTRC("Color"), StudioEventsPage::PARAM_COLOR, "#ffffff", 0, 0, "" },
+	{ "tint", "frames", TTRC("Frames"), StudioEventsPage::PARAM_INT, "30", 0, 600, "" },
+	{ "tint", "wait", TTRC("Wait Until Done"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "move", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
+	{ "move", "x", TTRC("X (scene px / map tile)"), StudioEventsPage::PARAM_INT, "0", -4096, 15360, "" },
+	{ "move", "y", TTRC("Y (scene px / map tile)"), StudioEventsPage::PARAM_INT, "0", -2160, 2160, "" },
+	{ "move", "speed", TTRC("Speed"), StudioEventsPage::PARAM_INT, "3", 1, 6, "" },
+	{ "move", "wait", TTRC("Wait Until Done"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "set_position", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
+	{ "set_position", "x", TTRC("X (scene px / map tile)"), StudioEventsPage::PARAM_INT, "0", -4096, 15360, "" },
+	{ "set_position", "y", TTRC("Y (scene px / map tile)"), StudioEventsPage::PARAM_INT, "0", -2160, 2160, "" },
+	{ "set_position", "facing", TTRC("Facing"), StudioEventsPage::PARAM_ENUM, "down", 0, 0, "down|up|left|right" },
+	{ "animation", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
+	{ "animation", "animation", TTRC("Animation"), StudioEventsPage::PARAM_STRING, "idle", 0, 0, "" },
+	{ "animation", "wait", TTRC("Wait Until Done"), StudioEventsPage::PARAM_BOOL, "false", 0, 0, "" },
+	{ "emote", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
+	{ "emote", "balloon", TTRC("Balloon"), StudioEventsPage::PARAM_ENUM, "exclamation", 0, 0, "exclamation|question|music|heart|anger|sweat|frustration|silence|light|zzz" },
+	{ "emote", "wait", TTRC("Wait Until Done"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "visibility", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
+	{ "visibility", "visible", TTRC("Visible"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "change_area", "door_id", TTRC("Door ID"), StudioEventsPage::PARAM_STRING, "", 0, 0, "" },
+	{ "music", "action", TTRC("Action"), StudioEventsPage::PARAM_ENUM, "play", 0, 0, "play|fade_out" },
+	{ "music", "path", TTRC("Track"), StudioEventsPage::PARAM_PATH, "res://music", 0, 0, "*.ogg, *.mp3, *.wav" },
+	{ "music", "frames", TTRC("Fade Frames"), StudioEventsPage::PARAM_INT, "60", 0, 600, "" },
+	{ "sfx", "path", TTRC("Sound"), StudioEventsPage::PARAM_PATH, "res://music", 0, 0, "*.ogg, *.mp3, *.wav" },
+	{ "sfx", "volume", TTRC("Volume"), StudioEventsPage::PARAM_FLOAT, "1.0", 0.0, 1.0, "" },
+	{ "cutscene", "path", TTRC("Video"), StudioEventsPage::PARAM_PATH, "res://cutscenes", 0, 0, "*.ogv" },
+	{ "cutscene", "skippable", TTRC("Skippable"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "minigame", "minigame_id", TTRC("Minigame ID"), StudioEventsPage::PARAM_STRING, "", 0, 0, "" },
+};
+
+static String _get_string(const Dictionary &p_dict, const String &p_key) {
+	const Variant value = p_dict.get(p_key, String());
+	return value.get_type() == Variant::STRING ? String(value) : String();
+}
+
+static String _cmd_of(const Variant &p_command) {
+	return p_command.get_type() == Variant::DICTIONARY ? _get_string(p_command, "cmd") : String();
+}
+
+static bool _is_block_head(const String &p_cmd) {
+	return p_cmd == "if" || p_cmd == "choice";
+}
+
+static bool _is_branch(const String &p_cmd) {
+	return p_cmd == "else" || p_cmd == "when" || p_cmd == "end";
+}
+
+static bool _is_valid_id(const String &p_id) {
+	return p_id.is_valid_ascii_identifier() && p_id == p_id.to_lower();
+}
+
+// True if p_id looks like <installment>_ch<NN>_evt_<slug>.
+static bool _matches_event_pattern(const String &p_id, const String &p_installment_id) {
+	const String prefix = p_installment_id + "_ch";
+	if (p_installment_id.is_empty() || !p_id.begins_with(prefix) || p_id.length() < prefix.length() + 2) {
+		return false;
+	}
+	const String rest = p_id.substr(prefix.length() + 2);
+	return p_id.substr(prefix.length(), 2).is_valid_int() && rest.begins_with("_evt_") && rest.length() > String("_evt_").length();
+}
+
+static Dictionary _read_json_object(const String &p_path) {
+	Ref<JSON> json;
+	json.instantiate();
+	if (!FileAccess::exists(p_path) || json->parse(FileAccess::get_file_as_string(p_path)) != OK || json->get_data().get_type() != Variant::DICTIONARY) {
+		return Dictionary();
+	}
+	return json->get_data();
+}
+
+static Dictionary _structural(const String &p_cmd) {
+	Dictionary command;
+	command["cmd"] = p_cmd;
+	return command;
+}
+
+static Dictionary _stray_comment(const Variant &p_value, const String &p_reason) {
+	Dictionary comment;
+	comment["cmd"] = "comment";
+	comment["text"] = vformat("(%s) %s", p_reason, JSON::stringify(p_value));
+	return comment;
+}
+
+// ---------------------------------------------------------------------------
+// Command table helpers.
+
+const CommandSpec *StudioEventsPage::_find_command(const String &p_cmd) {
+	for (const CommandSpec &spec : COMMANDS) {
+		if (p_cmd == spec.cmd) {
+			return &spec;
+		}
+	}
+	return nullptr;
+}
+
+bool StudioEventsPage::_has_params(const String &p_cmd) {
+	for (const ParamSpec &spec : PARAMS) {
+		if (p_cmd == spec.cmd) {
+			return true;
+		}
+	}
+	return false;
+}
+
+Variant StudioEventsPage::_param_default(const ParamSpec &p_spec) {
+	const String text = p_spec.def_text;
+	switch (p_spec.type) {
+		case PARAM_BOOL:
+			return text == "true";
+		case PARAM_INT:
+			return text.to_int();
+		case PARAM_FLOAT:
+			return text.to_float();
+		case PARAM_OPTIONS: {
+			Array options;
+			for (const String &option : text.split("\n", false)) {
+				options.push_back(option);
+			}
+			return options;
+		}
+		case PARAM_PATH:
+			return String(); // def_text is the Browse folder.
+		case PARAM_ENUM:
+			return text.is_empty() ? String(p_spec.choices).get_slice("|", 0) : text;
+		default:
+			return text;
+	}
+}
+
+Dictionary StudioEventsPage::_make_command(const String &p_cmd) {
+	Dictionary command;
+	command["cmd"] = p_cmd;
+	for (const ParamSpec &spec : PARAMS) {
+		if (p_cmd == spec.cmd) {
+			command[spec.key] = _param_default(spec);
+		}
+	}
+	return command;
+}
+
+// Index of the "end" that closes the block starting at p_head (an "if" or "choice").
+int StudioEventsPage::_block_end(const Array &p_commands, int p_head) {
+	int depth = 0;
+	for (int i = p_head + 1; i < p_commands.size(); i++) {
+		const String cmd = _cmd_of(p_commands[i]);
+		if (_is_block_head(cmd)) {
+			depth++;
+		} else if (cmd == "end") {
+			if (depth == 0) {
+				return i;
+			}
+			depth--;
+		}
+	}
+	return p_commands.size() - 1; // Normalized lists always close their blocks.
+}
+
+// The "if" or "choice" that an else / when / end row belongs to.
+int StudioEventsPage::_find_head(int p_branch) const {
+	int depth = 0;
+	for (int i = p_branch - 1; i >= 0; i--) {
+		const String cmd = _cmd_of(commands[i]);
+		if (cmd == "end") {
+			depth++;
+		} else if (_is_block_head(cmd)) {
+			if (depth == 0) {
+				return i;
+			}
+			depth--;
+		}
+	}
+	return -1;
+}
+
+// Fills missing parameters with defaults, turns rows that can't be placed into comments, closes open
+// blocks at the end, and syncs each if's has_else with whether it has an else row.
+Array StudioEventsPage::_normalize_commands(const Array &p_commands, PackedStringArray &r_problems) {
+	Array result;
+	struct Open {
+		String cmd;
+		bool has_else = false;
+	};
+	Vector<Open> stack;
+	for (int i = 0; i < p_commands.size(); i++) {
+		const Variant entry = p_commands[i];
+		const String cmd = _cmd_of(entry);
+		if (cmd.is_empty()) {
+			result.push_back(_stray_comment(entry, TTR("not a command")));
+			r_problems.push_back(vformat(TTR("Command %d has no \"cmd\"; it's kept as a comment."), i + 1));
+			continue;
+		}
+		Dictionary command = Dictionary(entry).duplicate();
+		if (cmd == "else" || cmd == "when" || cmd == "end") {
+			const bool fits = !stack.is_empty() && (cmd == "end" || (cmd == "else" && stack[stack.size() - 1].cmd == "if" && !stack[stack.size() - 1].has_else) || (cmd == "when" && stack[stack.size() - 1].cmd == "choice"));
+			if (!fits) {
+				result.push_back(_stray_comment(entry, vformat(TTR("stray %s"), cmd)));
+				r_problems.push_back(vformat(TTR("Command %d (%s) is outside its block; it's kept as a comment."), i + 1, cmd));
+				continue;
+			}
+			if (cmd == "end") {
+				stack.resize(stack.size() - 1);
+			} else if (cmd == "else") {
+				stack.write[stack.size() - 1].has_else = true;
+			} else if (!command.has("index")) {
+				command["index"] = 0;
+			}
+			result.push_back(command);
+			continue;
+		}
+		for (const ParamSpec &spec : PARAMS) {
+			if (cmd == spec.cmd && !command.has(spec.key)) {
+				command[spec.key] = _param_default(spec);
+			}
+		}
+		result.push_back(command);
+		if (_is_block_head(cmd)) {
+			Open open;
+			open.cmd = cmd;
+			stack.push_back(open);
+		}
+	}
+	if (!stack.is_empty()) {
+		r_problems.push_back(vformat(TTR("%d block(s) had no \"end\"; it was added at the end of the list."), stack.size()));
+		for (int i = 0; i < stack.size(); i++) {
+			result.push_back(_structural("end"));
+		}
+	}
+	for (int i = 0; i < result.size(); i++) {
+		if (_cmd_of(result[i]) != "if") {
+			continue;
+		}
+		const int end = _block_end(result, i);
+		bool has_else = false;
+		int depth = 0;
+		for (int j = i + 1; j < end; j++) {
+			const String cmd = _cmd_of(result[j]);
+			if (_is_block_head(cmd)) {
+				depth++;
+			} else if (cmd == "end") {
+				depth--;
+			} else if (cmd == "else" && depth == 0) {
+				has_else = true;
+			}
+		}
+		Dictionary head = result[i];
+		head["has_else"] = has_else;
+	}
+	return result;
+}
+
+// ---------------------------------------------------------------------------
+// Helpers.
+
+void StudioEventsPage::_set_dirty(bool p_dirty) {
+	dirty = p_dirty;
+	if (dirty_callback.is_valid()) {
+		dirty_callback.call();
+	}
+}
+
+void StudioEventsPage::set_dirty_callback(const Callable &p_callback) {
+	dirty_callback = p_callback;
+}
+
+bool StudioEventsPage::save_if_dirty(String &r_summary) {
+	if (!dirty) {
+		return true;
+	}
+	if (!_save_event()) {
+		return false;
+	}
+	r_summary = status_label->get_text();
+	return true;
+}
+
+void StudioEventsPage::_set_status(const String &p_text) {
+	status_label->set_text(p_text);
+}
+
+void StudioEventsPage::_load_project_lists() {
+	flag_ids.clear();
+	who_names.clear();
+	event_ids.clear();
+	who_names.push_back("player");
+
+	const Variant flags = _read_json_object(FLAGS_PATH).get("flags", Variant());
+	if (flags.get_type() == Variant::DICTIONARY) {
+		const Array keys = Dictionary(flags).keys();
+		for (int i = 0; i < keys.size(); i++) {
+			flag_ids.push_back(keys[i]);
+		}
+	}
+	const Variant list = _read_json_object(CHARACTERS_PATH).get("characters", Variant());
+	if (list.get_type() == Variant::ARRAY) {
+		const Array entries = list;
+		for (int i = 0; i < entries.size(); i++) {
+			if (entries[i].get_type() == Variant::DICTIONARY) {
+				const String name = _get_string(entries[i], "display_name");
+				who_names.push_back(name.is_empty() ? _get_string(entries[i], "id") : name);
+			}
+		}
+	}
+	if (DirAccess::dir_exists_absolute(EVENTS_DIR)) {
+		PackedStringArray files = DirAccess::get_files_at(EVENTS_DIR);
+		files.sort();
+		for (const String &file : files) {
+			if (file.get_extension().to_lower() == "json") {
+				event_ids.push_back(file.get_basename());
+			}
+		}
+	}
+	dialogues = StudioDialogueEditor::list_dialogues();
+}
+
+// The text after the "◆ " of a command row.
+String StudioEventsPage::_row_text(int p_index) const {
+	const Dictionary command = commands[p_index];
+	const String cmd = _get_string(command, "cmd");
+	const auto num = [&](const String &p_key) { return String(Variant(command.get(p_key, 0))); };
+	const auto str = [&](const String &p_key) { return String(Variant(command.get(p_key, String()))); };
+	const auto on_off = [&](const String &p_key) { return bool(command.get(p_key, false)) ? String("ON") : String("OFF"); };
+
+	if (cmd == "else") {
+		return ": " + TTR("Else");
+	}
+	if (cmd == "end") {
+		return ": " + TTR("End");
+	}
+	if (cmd == "when") {
+		const int head = _find_head(p_index);
+		const int option = int(command.get("index", 0));
+		const Variant options = head >= 0 ? Dictionary(commands[head]).get("options", Array()) : Variant(Array());
+		const Array labels = options.get_type() == Variant::ARRAY ? Array(options) : Array();
+		return ": " + vformat(TTR("When [%s]"), option >= 0 && option < labels.size() ? String(labels[option]) : vformat(TTR("option %d"), option + 1));
+	}
+	const CommandSpec *spec = _find_command(cmd);
+	if (!spec) {
+		return vformat(TTR("(Unknown command \"%s\", kept as-is and skipped in Play)"), cmd);
+	}
+	const String label = TTRGET(spec->row_label);
+	if (cmd == "dialogue") {
+		const String title = str("title");
+		bool found = false;
+		for (int i = 0; i < dialogues.size() && !found; i++) {
+			found = String(Dictionary(dialogues[i])["title"]).strip_edges().to_lower() == title.strip_edges().to_lower();
+		}
+		return vformat("%s: %s", label, title.is_empty() ? TTR("(no title)") : title) + (found || title.is_empty() ? String() : "   " + TTR("(no dialogue with this title yet)"));
+	}
+	if (cmd == "choice") {
+		const Variant options = command.get("options", Array());
+		PackedStringArray labels;
+		if (options.get_type() == Variant::ARRAY) {
+			const Array list = options;
+			for (int i = 0; i < list.size(); i++) {
+				labels.push_back(list[i]);
+			}
+		}
+		return vformat("%s: %s", label, String(", ").join(labels));
+	}
+	if (cmd == "set_flag") {
+		return vformat("%s: %s = %s", label, str("flag"), on_off("value"));
+	}
+	if (cmd == "set_counter") {
+		const String op = str("op");
+		return vformat("%s: %s %s %s", label, str("counter"), op == "add" ? "+=" : (op == "sub" ? "-=" : "="), num("value"));
+	}
+	if (cmd == "item") {
+		return vformat("%s: %s %s x%s", label, str("action") == "take" ? TTR("Take") : TTR("Give"), str("item_id"), num("count"));
+	}
+	if (cmd == "if") {
+		return vformat("%s: %s %s %s %s", label, str("kind"), str("key"), str("op"), str("value"));
+	}
+	if (cmd == "comment") {
+		return vformat("%s: %s", label, str("text").get_slice("\n", 0));
+	}
+	if (cmd == "wait") {
+		return vformat(TTR("%s: %s frames"), label, num("frames"));
+	}
+	if (cmd == "bubble") {
+		return vformat("%s: %s \"%s\"", label, str("who"), str("text").get_slice("\n", 0));
+	}
+	if (!_has_params(cmd)) {
+		return label;
+	}
+	// Everything else: "Label: key value, key value".
+	PackedStringArray parts;
+	for (const ParamSpec &param : PARAMS) {
+		if (cmd == param.cmd) {
+			const Variant value = command.get(param.key, Variant());
+			parts.push_back(value.get_type() == Variant::BOOL ? vformat("%s %s", param.key, bool(value) ? "on" : "off") : vformat("%s %s", param.key, String(value)));
+		}
+	}
+	return vformat("%s: %s", label, String(", ").join(parts));
+}
+
+Color StudioEventsPage::_row_color(int p_index) const {
+	String cmd = _cmd_of(commands[p_index]);
+	if (_is_branch(cmd)) {
+		const int head = _find_head(p_index);
+		cmd = head >= 0 ? _cmd_of(commands[head]) : String();
+	}
+	if (cmd == "comment") {
+		return COMMENT_COLOR;
+	}
+	const CommandSpec *spec = _find_command(cmd);
+	return spec ? CATEGORY_COLORS[spec->category] : UNKNOWN_COLOR;
+}
+
+// ---------------------------------------------------------------------------
+// Event files.
+
+void StudioEventsPage::_refresh_event_list() {
+	event_files.clear();
+	event_list->clear();
+	const bool folder_exists = DirAccess::dir_exists_absolute(EVENTS_DIR);
+	if (folder_exists) {
+		PackedStringArray files = DirAccess::get_files_at(EVENTS_DIR);
+		files.sort();
+		for (const String &file : files) {
+			if (file.get_extension().to_lower() != "json") {
+				continue;
+			}
+			const String path = String(EVENTS_DIR).path_join(file);
+			const String title = _get_string(_read_json_object(path), "title");
+			event_files.push_back(path);
+			event_list->add_item(title.is_empty() ? file.get_basename() : vformat("%s  (%s)", title, file.get_basename()));
+			event_list->set_item_tooltip(event_list->get_item_count() - 1, path);
+		}
+	} else {
+		_set_status(TTR("There's no res://events folder yet. It's created when you save the first event."));
+	}
+	_select_loaded_in_list();
+}
+
+void StudioEventsPage::_select_loaded_in_list() {
+	event_list->deselect_all();
+	const int index = event_files.find(loaded_path);
+	if (!loaded_path.is_empty() && index >= 0) {
+		event_list->select(index);
+		event_list->ensure_current_is_visible();
+	}
+}
+
+void StudioEventsPage::_open_event_file(const String &p_path) {
+	Ref<JSON> json;
+	json.instantiate();
+	const Error err = json->parse(FileAccess::get_file_as_string(p_path));
+	String problem;
+	if (err != OK) {
+		problem = vformat(TTR("line %d: %s"), json->get_error_line(), json->get_error_message());
+	} else if (json->get_data().get_type() != Variant::DICTIONARY) {
+		problem = TTR("the file isn't a JSON object");
+	} else if (Dictionary(json->get_data()).get("commands", Array()).get_type() != Variant::ARRAY) {
+		problem = TTR("\"commands\" isn't a list");
+	}
+	if (!problem.is_empty()) {
+		// Never edit (and later overwrite) a file that couldn't be read.
+		_set_status(vformat(TTR("%s can't be opened (%s). Fix it, then select it again."), p_path, problem));
+		_select_loaded_in_list();
+		return;
+	}
+
+	// Rebuilt in spec key order, then any unknown keys.
+	const Dictionary loaded = json->get_data();
+	PackedStringArray problems;
+	commands = _normalize_commands(loaded.get("commands", Array()), problems);
+	event = Dictionary();
+	event["schema_version"] = loaded.get("schema_version", EVENT_SCHEMA_VERSION);
+	event["id"] = _get_string(loaded, "id").is_empty() ? p_path.get_file().get_basename() : _get_string(loaded, "id");
+	event["title"] = _get_string(loaded, "title");
+	event["notes"] = _get_string(loaded, "notes");
+	event["commands"] = commands;
+	const Array keys = loaded.keys();
+	for (int i = 0; i < keys.size(); i++) {
+		if (!event.has(keys[i])) {
+			event[keys[i]] = loaded[keys[i]];
+		}
+	}
+
+	loaded_path = p_path;
+	event_open = true;
+	folded.clear();
+	_fill_fields();
+	_set_dirty(!problems.is_empty()); // Repairs count as edits, so saving keeps them.
+	_select_loaded_in_list();
+	String status = vformat(TTR("Opened %s."), p_path);
+	if (!problems.is_empty()) {
+		status += "\n" + String("\n").join(problems);
+	}
+	_set_status(status);
+}
+
+void StudioEventsPage::_create_event(const String &p_id) {
+	commands = Array();
+	event = Dictionary();
+	event["schema_version"] = EVENT_SCHEMA_VERSION;
+	event["id"] = p_id;
+	event["title"] = TTR("New Event");
+	event["notes"] = "";
+	event["commands"] = commands;
+
+	loaded_path = String();
+	event_open = true;
+	folded.clear();
+	_fill_fields();
+	_set_dirty(true);
+	_select_loaded_in_list();
+	_set_status(vformat(TTR("New event %s. It's saved to res://events/%s.json when you press Save All (Ctrl+S)."), p_id, p_id));
+}
+
+String StudioEventsPage::_next_free_event_id() const {
+	const String prefix = (installment_id.is_empty() ? String("story") : installment_id) + "_ch01_evt_";
+	for (int n = 1;; n++) {
+		const String id = prefix + String::num_int64(n).pad_zeros(2);
+		if (!FileAccess::exists(String(EVENTS_DIR).path_join(id + ".json"))) {
+			return id;
+		}
+	}
+}
+
+void StudioEventsPage::_open_or_prepare_now(const String &p_event_id, const String &p_legacy_dialogue) {
+	const String path = String(EVENTS_DIR).path_join(p_event_id + ".json");
+	if (FileAccess::exists(path)) {
+		_open_event_file(path);
+		return;
+	}
+	_create_event(p_event_id);
+	if (p_legacy_dialogue.is_empty()) {
+		return;
+	}
+	// An older trigger that only had dialogue_id: start the event with a Dialogues & Text command for it,
+	// naming the dialogue by its Title when the file can be found.
+	String title = p_legacy_dialogue;
+	const String dialogue_path = StudioDialogueEditor::find_dialogue_path(p_legacy_dialogue);
+	if (!dialogue_path.is_empty()) {
+		const Array all = StudioDialogueEditor::list_dialogues();
+		for (int i = 0; i < all.size(); i++) {
+			const Dictionary entry = all[i];
+			if (String(entry.get("path", "")) == dialogue_path) {
+				title = entry.get("title", title);
+				break;
+			}
+		}
+	}
+	Dictionary command = _make_command("dialogue");
+	command["title"] = title;
+	_insert_command(command, 0);
+	_set_status(vformat(TTR("New event %s, starting with a Text command for the trigger's old dialogue \"%s\". Press Save All (Ctrl+S) to keep it."), p_event_id, title));
+}
+
+void StudioEventsPage::_event_list_selected(int p_index) {
+	if (p_index < 0 || p_index >= event_files.size() || event_files[p_index] == loaded_path) {
+		return;
+	}
+	if (dirty) {
+		pending_action = PENDING_OPEN;
+		pending_index = p_index;
+		_select_loaded_in_list(); // Keep showing the open event until the user decides.
+		discard_dialog->popup_centered();
+		return;
+	}
+	_open_event_file(event_files[p_index]);
+}
+
+void StudioEventsPage::_new_pressed() {
+	if (dirty) {
+		pending_action = PENDING_NEW;
+		discard_dialog->popup_centered();
+		return;
+	}
+	_create_event(_next_free_event_id());
+}
+
+void StudioEventsPage::_discard_confirmed() {
+	const PendingAction action = pending_action;
+	pending_action = PENDING_NONE;
+	_set_dirty(false);
+	if (action == PENDING_OPEN && pending_index >= 0 && pending_index < event_files.size()) {
+		_open_event_file(event_files[pending_index]);
+	} else if (action == PENDING_NEW) {
+		_create_event(_next_free_event_id());
+	} else if (action == PENDING_PREPARE) {
+		_open_or_prepare_now(pending_event_id, pending_legacy_dialogue);
+	}
+}
+
+bool StudioEventsPage::_save_event() {
+	if (!event_open) {
+		return false;
+	}
+	const String id = event["id"];
+	if (!_is_valid_id(id)) {
+		EditorNode::get_singleton()->show_warning(vformat(TTR("Event ID \"%s\" isn't valid. Use lowercase letters, digits and _, and don't start with a digit."), id), TTR("Event Not Saved"));
+		return false;
+	}
+	const String path = String(EVENTS_DIR).path_join(id + ".json");
+	if (FileAccess::exists(path) && path != loaded_path) {
+		EditorNode::get_singleton()->show_warning(vformat(TTR("%s already exists. Choose another Event ID."), path), TTR("Event Not Saved"));
+		return false;
+	}
+	if (!DirAccess::dir_exists_absolute(EVENTS_DIR)) {
+		const Error dir_err = DirAccess::make_dir_recursive_absolute(EVENTS_DIR);
+		if (dir_err != OK) {
+			EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't create the folder %s (error %d)."), EVENTS_DIR, dir_err));
+			return false;
+		}
+	}
+	event["commands"] = commands;
+
+	Error err = OK;
+	Ref<FileAccess> file = FileAccess::open(path, FileAccess::WRITE, &err);
+	if (file.is_null() || !file->store_string(JSON::stringify(event, "\t", false) + "\n")) {
+		EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't write %s (error %d)."), path, file.is_null() ? err : ERR_FILE_CANT_WRITE));
+		return false;
+	}
+	file->close();
+	if (EditorFileSystem::get_singleton()) {
+		EditorFileSystem::get_singleton()->update_file(path);
+	}
+
+	String status = vformat(TTR("Saved %s."), path);
+	if (!loaded_path.is_empty() && loaded_path != path) {
+		status += "\n" + vformat(TTR("The ID changed, so this was saved as a new file. %s is still there."), loaded_path);
+	}
+	if (!_matches_event_pattern(id, installment_id)) {
+		// The naming rule is a convention, so it's a reminder and doesn't block saving.
+		status += "\n" + vformat(TTR("The ID doesn't follow the %s_ch<NN>_evt_<slug> naming rule."), installment_id.is_empty() ? String("<installment>") : installment_id);
+	}
+	loaded_path = path;
+	_set_dirty(false);
+	_load_project_lists();
+	_refresh_event_list();
+	_set_status(status);
+	return true;
+}
+
+void StudioEventsPage::_delete_event_pressed() {
+	if (!event_open) {
+		return;
+	}
+	if (loaded_path.is_empty()) {
+		delete_event_dialog->set_text(TTR("This event was never saved. Discard it?"));
+	} else {
+		delete_event_dialog->set_text(vformat(TTR("Delete %s? This can't be undone. Triggers that run this event will need another one."), loaded_path));
+	}
+	delete_event_dialog->popup_centered();
+}
+
+void StudioEventsPage::_delete_event_confirmed() {
+	if (!loaded_path.is_empty()) {
+		const Error err = DirAccess::remove_absolute(loaded_path);
+		if (err != OK) {
+			EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't delete %s (error %d)."), loaded_path, err));
+			return;
+		}
+		if (EditorFileSystem::get_singleton()) {
+			EditorFileSystem::get_singleton()->update_file(loaded_path);
+		}
+		_set_status(vformat(TTR("Deleted %s."), loaded_path));
+	}
+	event = Dictionary();
+	commands = Array();
+	loaded_path = String();
+	event_open = false;
+	_set_dirty(false);
+	_fill_fields();
+	_load_project_lists();
+	_refresh_event_list();
+}
+
+// ---------------------------------------------------------------------------
+// Event Contents.
+
+void StudioEventsPage::_fill_fields() {
+	editor_column->set_visible(event_open);
+	delete_button->set_disabled(!event_open);
+	if (!event_open) {
+		contents_tree->clear();
+		rows.clear();
+		return;
+	}
+	updating_fields = true;
+	id_edit->set_text(event["id"]);
+	title_edit->set_text(event["title"]);
+	notes_edit->set_text(event["notes"]);
+	updating_fields = false;
+	_rebuild_contents();
+}
+
+void StudioEventsPage::_info_text_changed(const String &p_text) {
+	if (updating_fields || !event_open) {
+		return;
+	}
+	event["id"] = id_edit->get_text().strip_edges();
+	event["title"] = title_edit->get_text().strip_edges();
+	event["notes"] = notes_edit->get_text().strip_edges();
+	_set_dirty(true);
+}
+
+// Builds the rows from the flat list, RPG Maker style: a head row, its indented body, ": Else" /
+// ": When" rows at the head's depth, and ": End". Each body ends with an empty "◆" insertion row.
+void StudioEventsPage::_rebuild_contents(int p_select_index) {
+	rows.clear();
+	struct Frame {
+		bool in_body = false; // A choice has no body until its first "when".
+	};
+	Vector<Frame> stack;
+	const auto add_row = [&](RowKind p_kind, int p_index, int p_depth) {
+		Row row;
+		row.kind = p_kind;
+		row.index = p_index;
+		row.depth = p_depth;
+		rows.push_back(row);
+	};
+	for (int i = 0; i < commands.size(); i++) {
+		const String cmd = _cmd_of(commands[i]);
+		const int depth = stack.size();
+		if (_is_branch(cmd) && !stack.is_empty()) {
+			if (stack[depth - 1].in_body) {
+				add_row(ROW_INSERT, i, depth);
+			}
+			add_row(ROW_COMMAND, i, depth - 1);
+			if (cmd == "end") {
+				stack.resize(depth - 1);
+			} else {
+				stack.write[depth - 1].in_body = true;
+			}
+			continue;
+		}
+		add_row(ROW_COMMAND, i, depth);
+		if (_is_block_head(cmd)) {
+			Frame frame;
+			frame.in_body = cmd == "if";
+			stack.push_back(frame);
+		}
+	}
+	add_row(ROW_INSERT, commands.size(), 0);
+
+	contents_tree->clear();
+	TreeItem *root = contents_tree->create_item();
+	TreeItem *to_select = nullptr;
+	for (int r = 0; r < rows.size(); r++) {
+		const Row &row = rows[r];
+		TreeItem *item = contents_tree->create_item(root);
+		item->set_metadata(0, r);
+		const String indent = String("    ").repeat(row.depth);
+		if (row.kind == ROW_INSERT) {
+			item->set_text(1, indent + String::utf8("◆"));
+			item->set_custom_color(1, INSERT_COLOR);
+			item->set_tooltip_text(1, TTR("Double-click to add a command here."));
+		} else {
+			const String cmd = _cmd_of(commands[row.index]);
+			item->set_text(1, indent + (_is_branch(cmd) ? String() : String::utf8("◆ ")) + _row_text(row.index));
+			item->set_custom_color(1, _row_color(row.index));
+			if (_is_block_head(cmd)) {
+				item->set_tooltip_text(0, TTR("Click to fold or unfold this block."));
+			}
+			if (row.index == p_select_index) {
+				to_select = item;
+			}
+		}
+	}
+	if (to_select) {
+		to_select->select(1);
+	}
+	_apply_folds();
+	if (to_select) {
+		contents_tree->scroll_to_item(to_select);
+	}
+}
+
+// Shows or hides rows inside folded blocks, updates the fold markers, and re-stripes the visible rows.
+// The selected row gets no stripe, so the tree's "selected" style (a bright outline over a tinted fill,
+// set in the constructor) shows: custom cell backgrounds are drawn over the selection.
+void StudioEventsPage::_apply_folds() {
+	TreeItem *root = contents_tree->get_root();
+	if (!root) {
+		return;
+	}
+	int hide_end = -1; // Command index of the folded block's "end"; rows up to it are hidden.
+	int stripe = 0;
+	for (TreeItem *item = root->get_first_child(); item; item = item->get_next()) {
+		const Row &row = rows[int(item->get_metadata(0))];
+		const bool hidden = hide_end >= 0 && row.index <= hide_end;
+		item->set_visible(!hidden);
+		if (hidden) {
+			continue;
+		}
+		hide_end = -1;
+		if (row.kind == ROW_COMMAND && _is_block_head(_cmd_of(commands[row.index]))) {
+			const bool is_folded = folded.has(row.index);
+			item->set_text(0, String::utf8(is_folded ? "▸" : "▾"));
+			if (is_folded) {
+				hide_end = _block_end(commands, row.index);
+			}
+		}
+		const Color stripe_color = STRIPE_COLORS[stripe++ % 2];
+		if (item->is_selected(1)) {
+			item->clear_custom_bg_color(0);
+			item->clear_custom_bg_color(1);
+		} else {
+			item->set_custom_bg_color(0, stripe_color);
+			item->set_custom_bg_color(1, stripe_color);
+		}
+	}
+}
+
+void StudioEventsPage::_contents_selection_changed() {
+	_apply_folds(); // Moves the selection outline to the newly selected row.
+}
+
+StudioEventsPage::Row StudioEventsPage::_selected_row() const {
+	TreeItem *item = contents_tree->get_selected();
+	if (!item) {
+		return Row();
+	}
+	return rows[int(item->get_metadata(0))];
+}
+
+// Double-click or Enter: an empty "◆" row opens Event Commands; a command row opens its editor.
+void StudioEventsPage::_contents_activated() {
+	const Row row = _selected_row();
+	if (row.index < 0) {
+		return;
+	}
+	if (row.kind == ROW_INSERT) {
+		_open_commands_popup(row.index);
+		return;
+	}
+	int index = row.index;
+	String cmd = _cmd_of(commands[index]);
+	if (cmd == "else" || cmd == "when") {
+		index = _find_head(index); // Branches are edited through their If / Show Choices row.
+		cmd = index >= 0 ? _cmd_of(commands[index]) : String();
+	} else if (cmd == "end") {
+		_set_status(TTR("Double-click the block's first row to edit it."));
+		return;
+	}
+	if (cmd == "dialogue") {
+		_open_dialogue_picker(index);
+	} else if (_find_command(cmd) && _has_params(cmd)) {
+		_open_param_dialog(cmd, index);
+	} else if (!_find_command(cmd)) {
+		_set_status(vformat(TTR("\"%s\" isn't a known command. It's kept in the file as-is."), cmd));
+	}
+}
+
+// A click on the fold column of a block head folds or unfolds it. A right-click opens the row menu.
+void StudioEventsPage::_contents_mouse_selected(const Vector2 &p_position, MouseButton p_button) {
+	if (p_button == MouseButton::RIGHT) {
+		TreeItem *item = contents_tree->get_selected();
+		if (item) {
+			_open_context_menu(int(item->get_metadata(0)), contents_tree->get_screen_position() + p_position);
+		}
+		return;
+	}
+	if (p_button != MouseButton::LEFT || contents_tree->get_column_at_position(p_position) != 0) {
+		return;
+	}
+	const Row row = _selected_row();
+	if (row.kind != ROW_COMMAND || row.index < 0 || !_is_block_head(_cmd_of(commands[row.index]))) {
+		return;
+	}
+	if (folded.has(row.index)) {
+		folded.erase(row.index);
+	} else {
+		folded.insert(row.index);
+	}
+	_apply_folds();
+}
+
+void StudioEventsPage::_contents_gui_input(const Ref<InputEvent> &p_event) {
+	const Ref<InputEventKey> key = p_event;
+	if (key.is_null() || !key->is_pressed() || key->is_echo()) {
+		return;
+	}
+	if (key->get_keycode() == Key::KEY_DELETE) {
+		_delete_selected();
+		contents_tree->accept_event();
+	} else if (key->get_keycode() == Key::INSERT) {
+		const Row row = _selected_row();
+		if (row.index >= 0) {
+			_open_commands_popup(row.index); // Inserts above the selected row.
+		}
+		contents_tree->accept_event();
+	} else if (key->is_command_or_control_pressed() && (key->get_keycode() == Key::UP || key->get_keycode() == Key::DOWN)) {
+		_move_selected(key->get_keycode() == Key::UP ? -1 : 1);
+		contents_tree->accept_event();
+	} else if (key->is_command_or_control_pressed() && !key->is_shift_pressed() && !key->is_alt_pressed()) {
+		// Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+D: the right-click menu's Copy, Cut, Paste and Duplicate, on the
+		// selected row (whole If / Show Choices blocks included).
+		int action = -1;
+		switch (key->get_keycode()) {
+			case Key::C:
+				action = CONTEXT_COPY;
+				break;
+			case Key::X:
+				action = CONTEXT_CUT;
+				break;
+			case Key::V:
+				action = CONTEXT_PASTE;
+				break;
+			case Key::D:
+				action = CONTEXT_DUPLICATE;
+				break;
+			default:
+				break;
+		}
+		TreeItem *item = contents_tree->get_selected();
+		if (action >= 0 && item && event_open) {
+			context_row = int(item->get_metadata(0));
+			_context_menu_id_pressed(action);
+			contents_tree->accept_event();
+		}
+	}
+}
+
+// Keeps fold marks on the same commands after p_delta commands are inserted (> 0) or removed (< 0) at p_from.
+void StudioEventsPage::_shift_folds(int p_from, int p_delta) {
+	HashSet<int> shifted;
+	for (const int index : folded) {
+		if (p_delta < 0 && index >= p_from && index < p_from - p_delta) {
+			continue; // Removed.
+		}
+		shifted.insert(index >= p_from ? index + p_delta : index);
+	}
+	folded = shifted;
+}
+
+// Ctrl+Up / Ctrl+Down: swaps the selected command (or whole block) with its neighbor in the same body.
+void StudioEventsPage::_move_selected(int p_direction) {
+	const Row row = _selected_row();
+	if (row.kind != ROW_COMMAND || row.index < 0) {
+		return;
+	}
+	const String cmd = _cmd_of(commands[row.index]);
+	if (_is_branch(cmd)) {
+		_set_status(TTR("Move a block by its first row."));
+		return;
+	}
+	const int start = row.index;
+	const int end = _is_block_head(cmd) ? _block_end(commands, start) + 1 : start + 1; // Exclusive.
+	int other_start = -1;
+	int other_end = -1;
+	if (p_direction < 0) {
+		const int prev = start - 1;
+		if (prev < 0) {
+			return;
+		}
+		const String prev_cmd = _cmd_of(commands[prev]);
+		if (_is_block_head(prev_cmd) || prev_cmd == "else" || prev_cmd == "when") {
+			return; // Already first in its body.
+		}
+		other_end = start;
+		other_start = prev_cmd == "end" ? _find_head(prev) : prev;
+	} else {
+		if (end >= commands.size()) {
+			return;
+		}
+		const String next_cmd = _cmd_of(commands[end]);
+		if (_is_branch(next_cmd)) {
+			return; // Already last in its body.
+		}
+		other_start = end;
+		other_end = _is_block_head(next_cmd) ? _block_end(commands, end) + 1 : end + 1;
+	}
+	if (other_start < 0) {
+		return;
+	}
+	// Rebuild the list with the two neighboring ranges swapped.
+	const int first_start = MIN(start, other_start);
+	const int first_end = p_direction < 0 ? other_end : end;
+	const int second_end = p_direction < 0 ? end : other_end;
+	Array moved;
+	for (int i = 0; i < first_start; i++) {
+		moved.push_back(commands[i]);
+	}
+	for (int i = first_end; i < second_end; i++) {
+		moved.push_back(commands[i]);
+	}
+	for (int i = first_start; i < first_end; i++) {
+		moved.push_back(commands[i]);
+	}
+	for (int i = second_end; i < commands.size(); i++) {
+		moved.push_back(commands[i]);
+	}
+	commands = moved;
+	event["commands"] = commands;
+	folded.clear(); // Indexes moved; folds are a view setting, so they're simply reset.
+	_set_dirty(true);
+	_rebuild_contents(p_direction < 0 ? other_start : start + (other_end - other_start));
+}
+
+void StudioEventsPage::_delete_selected() {
+	const Row row = _selected_row();
+	if (row.kind != ROW_COMMAND || row.index < 0) {
+		return;
+	}
+	const String cmd = _cmd_of(commands[row.index]);
+	if (cmd == "when") {
+		_set_status(TTR("To remove a branch, edit the Show Choices row and remove its option."));
+		return;
+	}
+	if (cmd == "end") {
+		_set_status(TTR("To remove a block, delete its first row."));
+		return;
+	}
+	int count = 1;
+	if (_is_block_head(cmd)) {
+		count = _block_end(commands, row.index) - row.index + 1;
+	} else if (cmd == "else") {
+		const int head = _find_head(row.index);
+		count = _block_end(commands, head) - row.index; // The else row and its body, not the "end".
+	}
+	delete_index = row.index;
+	delete_command_dialog->set_text(count == 1 ? TTR("Delete this command?") : vformat(TTR("Delete this block and the %d command rows inside it?"), count - 1));
+	delete_command_dialog->popup_centered();
+}
+
+void StudioEventsPage::_delete_command_confirmed() {
+	if (delete_index < 0 || delete_index >= commands.size()) {
+		return;
+	}
+	const String cmd = _cmd_of(commands[delete_index]);
+	int count = 1;
+	if (_is_block_head(cmd)) {
+		count = _block_end(commands, delete_index) - delete_index + 1;
+	} else if (cmd == "else") {
+		const int head = _find_head(delete_index);
+		count = _block_end(commands, head) - delete_index;
+		Dictionary head_command = commands[head];
+		head_command["has_else"] = false;
+	}
+	for (int i = 0; i < count; i++) {
+		commands.remove_at(delete_index);
+	}
+	_shift_folds(delete_index, -count);
+	event["commands"] = commands;
+	_set_dirty(true);
+	_rebuild_contents(delete_index < commands.size() ? delete_index : -1);
+	delete_index = -1;
+}
+
+// ---------------------------------------------------------------------------
+// Mouse-first editing: drag-and-drop reordering and the right-click menu.
+
+// The commands that move with the command at p_index: [r_start, r_end). A block head takes its whole
+// block. Else / When / End rows only move with their block, so they return false.
+bool StudioEventsPage::_get_movable_range(int p_index, int &r_start, int &r_end) const {
+	if (p_index < 0 || p_index >= commands.size()) {
+		return false;
+	}
+	const String cmd = _cmd_of(commands[p_index]);
+	if (_is_branch(cmd)) {
+		return false;
+	}
+	r_start = p_index;
+	r_end = _is_block_head(cmd) ? _block_end(commands, p_index) + 1 : p_index + 1;
+	return true;
+}
+
+// A command can go at p_at unless that would put it between a Show Choices row and its first When.
+bool StudioEventsPage::_is_valid_insert_point(int p_at) const {
+	if (p_at < 0 || p_at > commands.size()) {
+		return false;
+	}
+	return p_at == 0 || _cmd_of(commands[p_at - 1]) != "choice";
+}
+
+// Where a drop lands for a drop section of p_row (-1: above the row, 1: below it).
+int StudioEventsPage::_drop_point(const Row &p_row, int p_section) const {
+	if (p_row.kind == ROW_INSERT) {
+		return p_row.index; // The empty "◆" row is the end of its body, whichever half is hovered.
+	}
+	const String cmd = _cmd_of(commands[p_row.index]);
+	if (p_section < 0) {
+		if (cmd == "else" || cmd == "when") {
+			return -1; // Above a branch row is the previous branch's empty "◆" row; drop there instead.
+		}
+		return p_row.index;
+	}
+	if (_is_block_head(cmd)) {
+		if (folded.has(p_row.index)) {
+			return _block_end(commands, p_row.index) + 1; // Below a folded block: after the whole block.
+		}
+		return cmd == "choice" ? p_row.index + 2 : p_row.index + 1; // First in the body (a choice's first When).
+	}
+	return p_row.index + 1; // Below a command, an Else / When (first in its branch) or an End (after the block).
+}
+
+// Where Paste puts commands for a right-clicked row: above a command, at an empty "◆" row, or first
+// in the branch of an Else / When row.
+int StudioEventsPage::_paste_point(const Row &p_row) const {
+	if (p_row.kind == ROW_INSERT) {
+		return p_row.index;
+	}
+	const String cmd = _cmd_of(commands[p_row.index]);
+	return (cmd == "else" || cmd == "when") ? p_row.index + 1 : p_row.index;
+}
+
+Variant StudioEventsPage::get_drag_data_fw(const Point2 &p_point, Control *p_from) {
+	TreeItem *item = contents_tree->get_item_at_position(p_point);
+	if (!item) {
+		return Variant();
+	}
+	const Row row = rows[int(item->get_metadata(0))];
+	int start = -1;
+	int end = -1;
+	if (row.kind != ROW_COMMAND || !_get_movable_range(row.index, start, end)) {
+		return Variant(); // Empty rows and Else / When / End rows can't be dragged.
+	}
+	Dictionary data;
+	data["type"] = EVENT_DRAG_TYPE;
+	data["start"] = start;
+	data["end"] = end;
+	Label *preview = memnew(Label);
+	const int nested = end - start - 1;
+	preview->set_text(String::utf8("◆ ") + _row_text(start) + (nested > 0 ? vformat(TTR("  (+%d rows)"), nested) : String()));
+	preview->add_theme_color_override(SceneStringName(font_color), _row_color(start));
+	contents_tree->set_drag_preview(preview);
+	// Tree resets its drop mode to 0 at the end of every drag (NOTIFICATION_DRAG_END), so it's turned on
+	// again for each drag. Setting it once in the constructor made only the first drag work.
+	contents_tree->set_drop_mode_flags(Tree::DROP_MODE_INBETWEEN);
+	return data;
+}
+
+bool StudioEventsPage::_drop_target(const Point2 &p_point, const Variant &p_data, int &r_start, int &r_end, int &r_at) const {
+	if (p_data.get_type() != Variant::DICTIONARY) {
+		return false;
+	}
+	const Dictionary data = p_data;
+	if (String(data.get("type", "")) != EVENT_DRAG_TYPE) {
+		return false;
+	}
+	r_start = data.get("start", -1);
+	r_end = data.get("end", -1);
+	if (r_start < 0 || r_end > commands.size() || r_start >= r_end) {
+		return false;
+	}
+	TreeItem *item = contents_tree->get_item_at_position(p_point);
+	if (!item) {
+		r_at = commands.size(); // Below the last row: the end of the list.
+	} else {
+		const int section = contents_tree->get_drop_section_at_position(p_point);
+		if (section == -100) {
+			return false;
+		}
+		r_at = _drop_point(rows[int(item->get_metadata(0))], section);
+	}
+	if (r_at < 0 || !_is_valid_insert_point(r_at)) {
+		return false;
+	}
+	return r_at <= r_start || r_at >= r_end; // A block can't be dropped inside itself.
+}
+
+bool StudioEventsPage::can_drop_data_fw(const Point2 &p_point, const Variant &p_data, Control *p_from) const {
+	int start = -1;
+	int end = -1;
+	int at = -1;
+	return _drop_target(p_point, p_data, start, end, at);
+}
+
+void StudioEventsPage::drop_data_fw(const Point2 &p_point, const Variant &p_data, Control *p_from) {
+	int start = -1;
+	int end = -1;
+	int at = -1;
+	if (_drop_target(p_point, p_data, start, end, at)) {
+		_move_range(start, end, at);
+	}
+}
+
+// Moves commands [p_start, p_end) so they start at p_at (an index in the list before the move).
+void StudioEventsPage::_move_range(int p_start, int p_end, int p_at) {
+	if (p_at >= p_start && p_at <= p_end) {
+		return; // Dropped onto itself: nothing moves.
+	}
+	const Array block = _copy_range(p_start, p_end);
+	const int count = p_end - p_start;
+	for (int i = 0; i < count; i++) {
+		commands.remove_at(p_start);
+	}
+	const int at = p_at > p_start ? p_at - count : p_at;
+	for (int i = 0; i < block.size(); i++) {
+		commands.insert(at + i, block[i]);
+	}
+	event["commands"] = commands;
+	folded.clear(); // Indexes moved; folds are a view setting, so they're simply reset.
+	_set_dirty(true);
+	_rebuild_contents(at);
+	_set_status(count == 1 ? TTR("Moved the command.") : vformat(TTR("Moved the block (%d rows)."), count));
+}
+
+// Deep copies, so a pasted or duplicated block never shares Dictionaries with the original.
+Array StudioEventsPage::_copy_range(int p_start, int p_end) const {
+	Array block;
+	for (int i = p_start; i < p_end; i++) {
+		block.push_back(commands[i].duplicate(true));
+	}
+	return block;
+}
+
+void StudioEventsPage::_remove_range(int p_start, int p_end) {
+	for (int i = p_start; i < p_end; i++) {
+		commands.remove_at(p_start);
+	}
+	_shift_folds(p_start, p_start - p_end);
+	event["commands"] = commands;
+	_set_dirty(true);
+	_rebuild_contents(p_start < commands.size() ? p_start : -1);
+}
+
+// Inserts a whole command or block (already closed, as copied by _copy_range) at p_at.
+void StudioEventsPage::_insert_block(const Array &p_block, int p_at) {
+	const int at = CLAMP(p_at, 0, commands.size());
+	for (int i = 0; i < p_block.size(); i++) {
+		commands.insert(at + i, Variant(p_block[i]).duplicate(true));
+	}
+	_shift_folds(at, p_block.size());
+	event["commands"] = commands;
+	_set_dirty(true);
+	_rebuild_contents(at);
+}
+
+void StudioEventsPage::_open_context_menu(int p_row, const Vector2 &p_screen_position) {
+	if (p_row < 0 || p_row >= rows.size()) {
+		return;
+	}
+	context_row = p_row;
+	const Row &row = rows[p_row];
+	int start = -1;
+	int end = -1;
+	const bool movable = row.kind == ROW_COMMAND && _get_movable_range(row.index, start, end);
+	const bool deletable = row.kind == ROW_COMMAND && _cmd_of(commands[row.index]) != "when" && _cmd_of(commands[row.index]) != "end";
+	const bool can_paste = !clipboard.is_empty() && _is_valid_insert_point(_paste_point(row));
+
+	context_menu->clear();
+	context_menu->add_icon_item(get_editor_theme_icon(SNAME("Duplicate")), TTR("Duplicate"), CONTEXT_DUPLICATE, KeyModifierMask::CMD_OR_CTRL | Key::D);
+	context_menu->set_item_disabled(-1, !movable);
+	context_menu->add_icon_item(get_editor_theme_icon(SNAME("ActionCopy")), TTR("Copy"), CONTEXT_COPY, KeyModifierMask::CMD_OR_CTRL | Key::C);
+	context_menu->set_item_disabled(-1, !movable);
+	context_menu->add_icon_item(get_editor_theme_icon(SNAME("ActionCut")), TTR("Cut"), CONTEXT_CUT, KeyModifierMask::CMD_OR_CTRL | Key::X);
+	context_menu->set_item_disabled(-1, !movable);
+	context_menu->add_icon_item(get_editor_theme_icon(SNAME("ActionPaste")), clipboard.size() > 1 ? vformat(TTR("Paste (%d rows)"), clipboard.size()) : TTR("Paste"), CONTEXT_PASTE, KeyModifierMask::CMD_OR_CTRL | Key::V);
+	context_menu->set_item_disabled(-1, !can_paste);
+	context_menu->add_separator();
+	context_menu->add_icon_item(get_editor_theme_icon(SNAME("Remove")), TTR("Delete..."), CONTEXT_DELETE, Key::KEY_DELETE);
+	context_menu->set_item_icon_modulate(-1, Color(1.0, 0.42, 0.42)); // Red, like every Studio Delete.
+	context_menu->set_item_disabled(-1, !deletable);
+	context_menu->set_position(p_screen_position);
+	context_menu->reset_size();
+	context_menu->popup();
+}
+
+void StudioEventsPage::_context_menu_id_pressed(int p_id) {
+	if (context_row < 0 || context_row >= rows.size()) {
+		return;
+	}
+	const Row row = rows[context_row];
+	int start = -1;
+	int end = -1;
+	switch (p_id) {
+		case CONTEXT_DUPLICATE: {
+			if (row.kind == ROW_COMMAND && _get_movable_range(row.index, start, end)) {
+				_insert_block(_copy_range(start, end), end); // Just below the original.
+				_set_status(TTR("Duplicated."));
+			}
+		} break;
+		case CONTEXT_COPY: {
+			if (row.kind == ROW_COMMAND && _get_movable_range(row.index, start, end)) {
+				clipboard = _copy_range(start, end);
+				_set_status(end - start > 1 ? vformat(TTR("Copied the block (%d rows)."), end - start) : TTR("Copied."));
+			}
+		} break;
+		case CONTEXT_CUT: {
+			if (row.kind == ROW_COMMAND && _get_movable_range(row.index, start, end)) {
+				clipboard = _copy_range(start, end);
+				_remove_range(start, end);
+				_set_status(TTR("Cut. Right-click a row and choose Paste to put it back somewhere."));
+			}
+		} break;
+		case CONTEXT_PASTE: {
+			const int at = _paste_point(row);
+			if (!clipboard.is_empty() && _is_valid_insert_point(at)) {
+				_insert_block(clipboard, at);
+				_set_status(TTR("Pasted."));
+			}
+		} break;
+		case CONTEXT_DELETE: {
+			_delete_selected(); // The right-clicked row is the selected one; asks first.
+		} break;
+	}
+}
+
+// A right-click below the last row: the same menu as the list's final empty "◆" row (Paste at the end).
+void StudioEventsPage::_contents_empty_clicked(const Vector2 &p_position, MouseButton p_button) {
+	if (p_button != MouseButton::RIGHT || !event_open || rows.is_empty()) {
+		return;
+	}
+	TreeItem *last = contents_tree->get_root() ? contents_tree->get_root()->get_child(-1) : nullptr;
+	if (last) {
+		last->select(1);
+	}
+	_open_context_menu(rows.size() - 1, contents_tree->get_screen_position() + p_position);
+}
+
+// ---------------------------------------------------------------------------
+// Event Commands popup and parameter popups.
+
+void StudioEventsPage::_open_commands_popup(int p_insert_at) {
+	insert_at = p_insert_at;
+	commands_dialog->popup_centered_clamped(Size2(900, 560) * EDSCALE, 0.9);
+}
+
+void StudioEventsPage::_command_picked(const String &p_cmd) {
+	commands_dialog->hide();
+	if (p_cmd == "dialogue") {
+		_open_dialogue_picker(-1);
+	} else if (_has_params(p_cmd)) {
+		_open_param_dialog(p_cmd, -1);
+	} else {
+		_insert_command(_make_command(p_cmd), insert_at);
+	}
+}
+
+void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index) {
+	param_cmd = p_cmd;
+	param_edit_index = p_edit_index;
+	_load_project_lists();
+	const Dictionary current = p_edit_index >= 0 ? Dictionary(commands[p_edit_index]) : _make_command(p_cmd);
+	const CommandSpec *spec = _find_command(p_cmd);
+	param_dialog->set_title(spec ? String(TTRGET(spec->menu_label)).trim_suffix("...") : p_cmd);
+
+	for (int i = param_grid->get_child_count() - 1; i >= 0; i--) {
+		Node *child = param_grid->get_child(i);
+		param_grid->remove_child(child);
+		child->queue_free();
+	}
+	param_fields.clear();
+
+	for (const ParamSpec &param : PARAMS) {
+		if (p_cmd != param.cmd) {
+			continue;
+		}
+		Label *label = memnew(Label);
+		label->set_text(TTRGET(param.label));
+		param_grid->add_child(label);
+		const Variant value = current.get(param.key, _param_default(param));
+		Control *field = nullptr;
+		Control *cell = nullptr; // What goes in the grid, when it isn't the field itself.
+		switch (param.type) {
+			case PARAM_BOOL: {
+				CheckBox *check = memnew(CheckBox);
+				check->set_pressed(bool(value));
+				field = check;
+			} break;
+			case PARAM_INT:
+			case PARAM_FLOAT: {
+				// HSlider and SpinBox share one range, so dragging and typing stay in step.
+				HBoxContainer *pair = memnew(HBoxContainer);
+				HSlider *slider = memnew(HSlider);
+				slider->set_h_size_flags(SIZE_EXPAND_FILL);
+				slider->set_custom_minimum_size(Size2(160, 0) * EDSCALE);
+				slider->set_v_size_flags(SIZE_SHRINK_CENTER);
+				SpinBox *spin = memnew(SpinBox);
+				spin->set_min(param.min);
+				spin->set_max(param.max);
+				spin->set_step(param.type == PARAM_INT ? 1.0 : 0.01);
+				slider->share(spin);
+				spin->set_value(double(value));
+				pair->add_child(slider);
+				pair->add_child(spin);
+				field = spin;
+				cell = pair;
+			} break;
+			case PARAM_ENUM: {
+				OptionButton *option = memnew(OptionButton);
+				const PackedStringArray choices = String(param.choices).split("|");
+				for (int c = 0; c < choices.size(); c++) {
+					option->add_item(choices[c]);
+					if (choices[c] == String(value)) {
+						option->select(c);
+					}
+				}
+				field = option;
+			} break;
+			case PARAM_TEXT:
+			case PARAM_OPTIONS: {
+				TextEdit *text = memnew(TextEdit);
+				text->set_custom_minimum_size(Size2(320, 80) * EDSCALE);
+				if (param.type == PARAM_OPTIONS && value.get_type() == Variant::ARRAY) {
+					PackedStringArray lines;
+					const Array options = value;
+					for (int o = 0; o < options.size(); o++) {
+						lines.push_back(options[o]);
+					}
+					text->set_text(String("\n").join(lines));
+				} else {
+					text->set_text(value);
+				}
+				field = text;
+			} break;
+			case PARAM_COLOR: {
+				ColorPickerButton *color = memnew(ColorPickerButton);
+				color->set_custom_minimum_size(Size2(80, 0) * EDSCALE);
+				color->set_pick_color(Color::html(String(value).is_empty() ? String(param.def_text) : String(value)));
+				field = color;
+			} break;
+			case PARAM_FLAG:
+			case PARAM_WHO:
+			case PARAM_EVENT:
+			case PARAM_PATH: {
+				HBoxContainer *row = memnew(HBoxContainer);
+				LineEdit *edit = memnew(LineEdit);
+				edit->set_h_size_flags(SIZE_EXPAND_FILL);
+				edit->set_custom_minimum_size(Size2(240, 0) * EDSCALE);
+				edit->set_text(value);
+				row->add_child(edit);
+				if (param.type == PARAM_PATH) {
+					Button *browse = memnew(Button);
+					browse->set_text(TTR("Browse..."));
+					browse->connect(SceneStringName(pressed), callable_mp(this, &StudioEventsPage::_param_browse).bind(edit, String(param.choices), String(param.def_text)));
+					row->add_child(browse);
+				} else {
+					// A picker that fills the box; typing a value that isn't listed is fine too.
+					const PackedStringArray &known = param.type == PARAM_FLAG ? flag_ids : (param.type == PARAM_WHO ? who_names : event_ids);
+					OptionButton *picker = memnew(OptionButton);
+					picker->add_item(TTR("Pick..."));
+					for (const String &entry : known) {
+						picker->add_item(entry);
+					}
+					if (known.is_empty()) {
+						picker->add_item(TTR("(none yet)"));
+						picker->set_item_disabled(1, true);
+					}
+					picker->connect(SceneStringName(item_selected), callable_mp(this, &StudioEventsPage::_param_pick).bind(edit, picker));
+					row->add_child(picker);
+				}
+				field = edit;
+				cell = row;
+			} break;
+			default: {
+				LineEdit *edit = memnew(LineEdit);
+				edit->set_custom_minimum_size(Size2(240, 0) * EDSCALE);
+				edit->set_text(value);
+				field = edit;
+			} break;
+		}
+		if (!cell) {
+			cell = field;
+		}
+		cell->set_h_size_flags(SIZE_EXPAND_FILL);
+		param_grid->add_child(cell);
+		param_fields.push_back(field);
+	}
+	param_dialog->popup_centered_clamped(Size2(560, 0) * EDSCALE, 0.8);
+}
+
+void StudioEventsPage::_param_pick(int p_index, LineEdit *p_target, OptionButton *p_picker) {
+	if (p_index > 0) {
+		p_target->set_text(p_picker->get_item_text(p_index));
+	}
+	p_picker->select(0);
+}
+
+void StudioEventsPage::_param_browse(LineEdit *p_target, const String &p_filter, const String &p_folder) {
+	param_browse_target = p_target;
+	param_file_dialog->clear_filters();
+	param_file_dialog->add_filter(p_filter);
+	const String current = p_target->get_text().strip_edges();
+	param_file_dialog->set_current_dir(current.is_empty() ? p_folder : current.get_base_dir());
+	param_file_dialog->popup_file_dialog();
+}
+
+void StudioEventsPage::_param_file_selected(const String &p_path) {
+	if (param_browse_target) {
+		param_browse_target->set_text(p_path);
+	}
+}
+
+void StudioEventsPage::_param_confirmed() {
+	Dictionary command = param_edit_index >= 0 ? Dictionary(commands[param_edit_index]).duplicate() : _make_command(param_cmd);
+	int field = 0;
+	for (const ParamSpec &param : PARAMS) {
+		if (param_cmd != param.cmd || field >= param_fields.size()) {
+			continue;
+		}
+		Control *control = param_fields[field++];
+		switch (param.type) {
+			case PARAM_BOOL:
+				command[param.key] = Object::cast_to<CheckBox>(control)->is_pressed();
+				break;
+			case PARAM_INT:
+				command[param.key] = int(Object::cast_to<SpinBox>(control)->get_value());
+				break;
+			case PARAM_FLOAT:
+				command[param.key] = Object::cast_to<SpinBox>(control)->get_value();
+				break;
+			case PARAM_ENUM: {
+				OptionButton *option = Object::cast_to<OptionButton>(control);
+				command[param.key] = option->get_selected() >= 0 ? option->get_item_text(option->get_selected()) : String(_param_default(param));
+			} break;
+			case PARAM_TEXT:
+				command[param.key] = Object::cast_to<TextEdit>(control)->get_text();
+				break;
+			case PARAM_OPTIONS: {
+				Array options;
+				for (const String &line : Object::cast_to<TextEdit>(control)->get_text().split("\n", false)) {
+					if (!line.strip_edges().is_empty() && options.size() < MAX_CHOICE_OPTIONS) {
+						options.push_back(line.strip_edges());
+					}
+				}
+				command[param.key] = options;
+			} break;
+			case PARAM_COLOR:
+				command[param.key] = "#" + Object::cast_to<ColorPickerButton>(control)->get_pick_color().to_html(false);
+				break;
+			default:
+				command[param.key] = Object::cast_to<LineEdit>(control)->get_text().strip_edges();
+				break;
+		}
+	}
+
+	if (param_cmd == "choice" && Array(command["options"]).size() < 2) {
+		EditorNode::get_singleton()->show_warning(TTR("Show Choices needs at least two options (one per line). Nothing was changed."));
+		return;
+	}
+	if (param_cmd == "common_event" && _get_string(command, "event_id") == String(event["id"])) {
+		_set_status(TTR("An event can't run itself. The Play tab will skip this command."));
+	}
+	if (param_edit_index >= 0) {
+		if (_replace_command(param_edit_index, command)) {
+			_rebuild_contents(param_edit_index);
+		}
+	} else {
+		_insert_command(command, insert_at);
+	}
+}
+
+// Inserts p_command at p_at, with its block rows: an if gets (else) and end; a choice gets one when per option and end.
+void StudioEventsPage::_insert_command(const Dictionary &p_command, int p_at) {
+	const int at = CLAMP(p_at, 0, commands.size());
+	Array block;
+	block.push_back(p_command);
+	const String cmd = _get_string(p_command, "cmd");
+	if (cmd == "if") {
+		if (bool(p_command.get("has_else", false))) {
+			block.push_back(_structural("else"));
+		}
+		block.push_back(_structural("end"));
+	} else if (cmd == "choice") {
+		const Array options = p_command.get("options", Array());
+		for (int i = 0; i < options.size(); i++) {
+			Dictionary when = _structural("when");
+			when["index"] = i;
+			block.push_back(when);
+		}
+		block.push_back(_structural("end"));
+	}
+	for (int i = 0; i < block.size(); i++) {
+		commands.insert(at + i, block[i]);
+	}
+	_shift_folds(at, block.size());
+	event["commands"] = commands;
+	_set_dirty(true);
+	_rebuild_contents(at);
+}
+
+// Replaces the command at p_index. For if / choice, adds or removes else / when rows to match, and
+// refuses (returning false) to drop a branch that still has commands in it.
+bool StudioEventsPage::_replace_command(int p_index, const Dictionary &p_command) {
+	const String cmd = _get_string(p_command, "cmd");
+	if (cmd == "if" || cmd == "choice") {
+		// Top-level branch rows of this block, and the block's end.
+		const int end = _block_end(commands, p_index);
+		Vector<int> branches;
+		int depth = 0;
+		for (int i = p_index + 1; i < end; i++) {
+			const String row_cmd = _cmd_of(commands[i]);
+			if (_is_block_head(row_cmd)) {
+				depth++;
+			} else if (row_cmd == "end") {
+				depth--;
+			} else if ((row_cmd == "else" || row_cmd == "when") && depth == 0) {
+				branches.push_back(i);
+			}
+		}
+		const int wanted = cmd == "if" ? (bool(p_command.get("has_else", false)) ? 1 : 0) : Array(p_command.get("options", Array())).size();
+		// Removing branches from the end: each must be empty (its row is followed straight by the next branch or the end).
+		for (int b = branches.size() - 1; b >= wanted; b--) {
+			const int body_end = b + 1 < branches.size() ? branches[b + 1] : end;
+			if (body_end - branches[b] > 1) {
+				EditorNode::get_singleton()->show_warning(cmd == "if" ? TTR("The Else branch still has commands. Delete them first, then turn Else off.") : TTR("A choice branch you removed still has commands. Delete them first, then remove the option."), TTR("Not Changed"));
+				return false;
+			}
+		}
+		commands[p_index] = p_command;
+		int removed = 0;
+		for (int b = branches.size() - 1; b >= wanted; b--) {
+			commands.remove_at(branches[b]);
+			removed++;
+		}
+		const int new_end = end - removed;
+		int added = 0;
+		for (int b = branches.size(); b < wanted; b++) {
+			Dictionary row = _structural(cmd == "if" ? "else" : "when");
+			if (cmd == "choice") {
+				row["index"] = b;
+			}
+			commands.insert(new_end + added, row);
+			added++;
+		}
+		folded.clear(); // Row indexes inside the block changed.
+	} else {
+		commands[p_index] = p_command;
+	}
+	event["commands"] = commands;
+	_set_dirty(true);
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// Dialogues & Text picker.
+
+void StudioEventsPage::_open_dialogue_picker(int p_edit_index) {
+	picker_edit_index = p_edit_index;
+	_load_project_lists();
+	const String title = p_edit_index >= 0 ? _get_string(commands[p_edit_index], "title") : String();
+	picker_title_edit->set_text(title);
+	_fill_picker_list();
+	_show_picker_preview(title);
+	dialogue_picker->popup_centered_clamped(Size2(900, 560) * EDSCALE, 0.9);
+	picker_title_edit->grab_focus();
+}
+
+// Lists every dialogue Title containing the typed text (ignoring case).
+void StudioEventsPage::_fill_picker_list() {
+	picker_list->clear();
+	const String filter = picker_title_edit->get_text().strip_edges().to_lower();
+	for (int i = 0; i < dialogues.size(); i++) {
+		const String title = Dictionary(dialogues[i])["title"];
+		if (filter.is_empty() || title.to_lower().contains(filter)) {
+			picker_list->add_item(title);
+			picker_list->set_item_metadata(picker_list->get_item_count() - 1, i);
+		}
+	}
+	if (dialogues.is_empty()) {
+		picker_list->add_item(TTR("(No dialogues yet. Type a title and press Open in Dialogue Editor.)"));
+		picker_list->set_item_disabled(0, true);
+	}
+}
+
+void StudioEventsPage::_picker_title_changed(const String &p_text) {
+	_fill_picker_list();
+	_show_picker_preview(p_text);
+}
+
+void StudioEventsPage::_picker_item_selected(int p_index) {
+	const Variant index = picker_list->get_item_metadata(p_index);
+	if (index.get_type() != Variant::INT) {
+		return;
+	}
+	const String title = Dictionary(dialogues[int(index)])["title"];
+	picker_title_edit->set_text(title); // set_text doesn't emit text_changed, so the list stays as filtered.
+	_show_picker_preview(title);
+}
+
+// Shows the Notes / Outline and the Script of the dialogue whose Title matches p_title.
+void StudioEventsPage::_show_picker_preview(const String &p_title) {
+	const String key = p_title.strip_edges().to_lower();
+	for (int i = 0; i < dialogues.size(); i++) {
+		const Dictionary entry = dialogues[i];
+		if (!key.is_empty() && String(entry["title"]).strip_edges().to_lower() == key) {
+			const String notes = entry["notes"];
+			picker_notes_view->set_text(notes.is_empty() ? TTR("(This dialogue has no notes.)") : notes);
+			PackedStringArray lines;
+			const Array script = entry["script"];
+			for (int l = 0; l < script.size(); l++) {
+				lines.push_back(script[l]);
+			}
+			picker_script_view->set_text(String("\n").join(lines));
+			return;
+		}
+	}
+	picker_notes_view->set_text(key.is_empty() ? String() : TTR("(No dialogue has this title yet. Open in Dialogue Editor creates it.)"));
+	picker_script_view->set_text(String());
+}
+
+// Puts the typed Title into the command (inserting it, or editing the placed one). False if the Title is empty.
+bool StudioEventsPage::_apply_picker_title() {
+	const String title = picker_title_edit->get_text().strip_edges();
+	if (title.is_empty()) {
+		_set_status(TTR("No title was picked, so nothing changed."));
+		return false;
+	}
+	if (picker_edit_index >= 0) {
+		Dictionary command = Dictionary(commands[picker_edit_index]).duplicate();
+		command["title"] = title;
+		_replace_command(picker_edit_index, command);
+		_rebuild_contents(picker_edit_index);
+	} else {
+		Dictionary command = _make_command("dialogue");
+		command["title"] = title;
+		_insert_command(command, insert_at);
+		picker_edit_index = CLAMP(insert_at, 0, commands.size() - 1); // A second apply edits instead of inserting again.
+	}
+	return true;
+}
+
+void StudioEventsPage::_picker_confirmed() {
+	_apply_picker_title();
+}
+
+void StudioEventsPage::_picker_custom_action(const StringName &p_action) {
+	if (p_action != StringName("open_dialogue_editor")) {
+		return;
+	}
+	if (!_apply_picker_title()) {
+		return;
+	}
+	const String title = picker_title_edit->get_text().strip_edges();
+	dialogue_picker->hide();
+	if (open_dialogue_callback.is_valid()) {
+		open_dialogue_callback.call(title);
+	}
+}
+
+// ---------------------------------------------------------------------------
+
+void StudioEventsPage::_notification(int p_what) {
+	if (p_what == NOTIFICATION_VISIBILITY_CHANGED && is_visible_in_tree()) {
+		_load_project_lists();
+		_refresh_event_list();
+		if (event_open && !dirty && !loaded_path.is_empty() && FileAccess::exists(loaded_path)) {
+			_open_event_file(loaded_path); // Pick up edits made outside Studio. Unsaved edits are kept.
+		} else if (event_open) {
+			_rebuild_contents(); // Dialogue titles may have changed on the Dialogue tab.
+		}
+	}
+}
+
+void StudioEventsPage::set_installment_id(const String &p_installment_id) {
+	installment_id = p_installment_id; // Prefix for new event IDs, for example rm_ch01_evt_01.
+}
+
+void StudioEventsPage::set_open_dialogue_callback(const Callable &p_callback) {
+	open_dialogue_callback = p_callback;
+}
+
+void StudioEventsPage::open_or_prepare(const String &p_event_id, const String &p_legacy_dialogue) {
+	const String path = String(EVENTS_DIR).path_join(p_event_id + ".json");
+	if (event_open && (path == loaded_path || (loaded_path.is_empty() && String(event["id"]) == p_event_id))) {
+		return; // Already open.
+	}
+	if (dirty) {
+		pending_action = PENDING_PREPARE;
+		pending_event_id = p_event_id;
+		pending_legacy_dialogue = p_legacy_dialogue;
+		discard_dialog->popup_centered();
+		return;
+	}
+	_open_or_prepare_now(p_event_id, p_legacy_dialogue);
+}
+
+StudioEventsPage::StudioEventsPage() {
+	// Two framed columns with a draggable split: the event browser and the editor.
+	HSplitContainer *split = StudioUI::make_columns();
+	add_child(split);
+
+	VBoxContainer *left = memnew(VBoxContainer);
+	left->set_custom_minimum_size(Size2(200, 0) * EDSCALE);
+	split->add_child(StudioUI::frame(left));
+
+	Label *list_heading = memnew(Label);
+	list_heading->set_text(TTRC("Events"));
+	left->add_child(list_heading);
+
+	event_list = memnew(ItemList);
+	event_list->set_v_size_flags(SIZE_EXPAND_FILL);
+	event_list->connect(SceneStringName(item_selected), callable_mp(this, &StudioEventsPage::_event_list_selected));
+	left->add_child(event_list);
+
+	new_button = memnew(Button);
+	new_button->set_text(TTRC("+ New Event"));
+	new_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEventsPage::_new_pressed));
+	left->add_child(new_button);
+
+
+	delete_button = memnew(Button);
+	delete_button->set_text(TTRC("Delete Event"));
+	StudioUI::style_delete_button(delete_button);
+	delete_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEventsPage::_delete_event_pressed));
+	left->add_child(delete_button);
+
+	status_label = memnew(Label);
+	status_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	left->add_child(status_label);
+
+	VBoxContainer *center = memnew(VBoxContainer);
+	center->set_h_size_flags(SIZE_EXPAND_FILL);
+	split->add_child(StudioUI::frame(center));
+	editor_column = center;
+
+	GridContainer *info = memnew(GridContainer);
+	info->set_columns(4);
+	center->add_child(StudioUI::frame(info)); // The event info section gets its own outline.
+	const auto add_info = [&](const String &p_label, LineEdit *p_field, const String &p_placeholder) {
+		Label *label = memnew(Label);
+		label->set_text(p_label);
+		info->add_child(label);
+		p_field->set_h_size_flags(SIZE_EXPAND_FILL);
+		p_field->set_placeholder(p_placeholder);
+		p_field->connect(SceneStringName(text_changed), callable_mp(this, &StudioEventsPage::_info_text_changed));
+		info->add_child(p_field);
+	};
+	id_edit = memnew(LineEdit);
+	add_info(TTRC("Event ID"), id_edit, "rm_ch01_evt_dorm_wake");
+	title_edit = memnew(LineEdit);
+	add_info(TTRC("Title"), title_edit, TTRC("Dorm Wake-Up"));
+	notes_edit = memnew(LineEdit);
+	add_info(TTRC("Notes"), notes_edit, TTRC("Author notes (never exported to the game)"));
+
+	Label *contents_heading = memnew(Label);
+	contents_heading->set_text(TTRC("Event Contents"));
+	center->add_child(contents_heading);
+	Label *contents_hint = memnew(Label);
+	contents_hint->set_text(vformat(TTR("Double-click %s to add a command, or a command to edit it. Drag rows to reorder them (blocks move whole). Right-click, or Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+D, to copy, cut, paste and duplicate; Delete removes."), String::utf8("◆")));
+	contents_hint->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	contents_hint->add_theme_color_override(SceneStringName(font_color), Color(0.7, 0.7, 0.7));
+	center->add_child(contents_hint);
+
+	contents_tree = memnew(Tree);
+	contents_tree->set_v_size_flags(SIZE_EXPAND_FILL);
+	contents_tree->set_columns(2);
+	contents_tree->set_hide_root(true);
+	contents_tree->set_select_mode(Tree::SELECT_ROW);
+	contents_tree->set_column_expand(0, false);
+	contents_tree->set_column_custom_minimum_width(0, 24 * EDSCALE);
+	contents_tree->set_column_expand(1, true);
+	contents_tree->set_allow_reselect(true);
+	contents_tree->set_allow_rmb_select(true); // Right-click selects the row, then opens its menu.
+	contents_tree->connect("item_activated", callable_mp(this, &StudioEventsPage::_contents_activated));
+	contents_tree->connect("item_mouse_selected", callable_mp(this, &StudioEventsPage::_contents_mouse_selected));
+	contents_tree->connect("item_selected", callable_mp(this, &StudioEventsPage::_contents_selection_changed));
+	contents_tree->connect("empty_clicked", callable_mp(this, &StudioEventsPage::_contents_empty_clicked));
+	contents_tree->connect(SceneStringName(gui_input), callable_mp(this, &StudioEventsPage::_contents_gui_input));
+	SET_DRAG_FORWARDING_GCD(contents_tree, StudioEventsPage); // get_drag_data_fw() turns the drop line on per drag.
+	{
+		// The selected row: a bright 2 px outline over a tinted fill, drawn over the category text color.
+		Ref<StyleBoxFlat> selected_style;
+		selected_style.instantiate();
+		selected_style->set_bg_color(Color(0.30, 0.50, 0.95, 0.32));
+		selected_style->set_border_color(Color(0.55, 0.78, 1.0));
+		selected_style->set_border_width_all(2 * EDSCALE);
+		selected_style->set_corner_radius_all(2 * EDSCALE);
+		for (const char *name : { "selected", "selected_focus", "hovered_selected", "hovered_selected_focus" }) {
+			contents_tree->add_theme_style_override(name, selected_style);
+		}
+	}
+	center->add_child(StudioUI::frame(contents_tree));
+
+	context_menu = memnew(PopupMenu);
+	context_menu->connect(SceneStringName(id_pressed), callable_mp(this, &StudioEventsPage::_context_menu_id_pressed));
+	add_child(context_menu);
+
+	// Event Commands popup: six framed, color-coded categories in a 3 x 2 grid.
+	commands_dialog = memnew(AcceptDialog);
+	commands_dialog->set_title(TTRC("Event Commands"));
+	commands_dialog->set_ok_button_text(TTRC("Close"));
+	add_child(commands_dialog);
+	GridContainer *categories = memnew(GridContainer);
+	categories->set_columns(3);
+	commands_dialog->add_child(categories);
+	for (int c = 0; c < CATEGORY_MAX; c++) {
+		Ref<StyleBoxFlat> frame;
+		frame.instantiate();
+		frame->set_bg_color(Color(0.1, 0.1, 0.13));
+		frame->set_border_color(CATEGORY_COLORS[c] * Color(1, 1, 1, 0.7));
+		frame->set_border_width_all(1 * EDSCALE);
+		frame->set_corner_radius_all(4 * EDSCALE);
+		frame->set_content_margin_all(8 * EDSCALE);
+		PanelContainer *panel = memnew(PanelContainer);
+		panel->add_theme_style_override(SceneStringName(panel), frame);
+		panel->set_h_size_flags(SIZE_EXPAND_FILL);
+		panel->set_v_size_flags(SIZE_EXPAND_FILL);
+		categories->add_child(panel);
+		VBoxContainer *column = memnew(VBoxContainer);
+		panel->add_child(column);
+		Label *title = memnew(Label);
+		title->set_text(TTRGET(CATEGORY_TITLES[c]));
+		title->add_theme_color_override(SceneStringName(font_color), CATEGORY_COLORS[c]);
+		column->add_child(title);
+		for (const CommandSpec &spec : COMMANDS) {
+			if (spec.category != c) {
+				continue;
+			}
+			Button *button = memnew(Button);
+			button->set_text(TTRGET(spec.menu_label));
+			button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
+			button->connect(SceneStringName(pressed), callable_mp(this, &StudioEventsPage::_command_picked).bind(String(spec.cmd)));
+			column->add_child(button);
+		}
+	}
+
+	// Parameter popup.
+	param_dialog = memnew(ConfirmationDialog);
+	param_dialog->set_ok_button_text(TTRC("OK"));
+	param_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioEventsPage::_param_confirmed));
+	add_child(param_dialog);
+	param_grid = memnew(GridContainer);
+	param_grid->set_columns(2);
+	param_dialog->add_child(param_grid);
+	param_file_dialog = memnew(EditorFileDialog);
+	param_file_dialog->set_file_mode(FileDialog::FILE_MODE_OPEN_FILE);
+	param_file_dialog->connect("file_selected", callable_mp(this, &StudioEventsPage::_param_file_selected));
+	param_dialog->add_child(param_file_dialog); // Exclusive windows can't stack from the main window, so it's a child of the popup.
+
+	// Dialogues & Text picker: Title box and filtered list on the left, Notes / Outline and Script on the right.
+	dialogue_picker = memnew(ConfirmationDialog);
+	dialogue_picker->set_title(TTRC("Dialogues & Text"));
+	dialogue_picker->set_ok_button_text(TTRC("OK"));
+	dialogue_picker->add_button(TTRC("Open in Dialogue Editor"), true, "open_dialogue_editor");
+	dialogue_picker->connect(SceneStringName(confirmed), callable_mp(this, &StudioEventsPage::_picker_confirmed));
+	dialogue_picker->connect("custom_action", callable_mp(this, &StudioEventsPage::_picker_custom_action));
+	add_child(dialogue_picker);
+	HSplitContainer *picker_split = memnew(HSplitContainer);
+	dialogue_picker->add_child(picker_split);
+
+	VBoxContainer *picker_left = memnew(VBoxContainer);
+	picker_left->set_custom_minimum_size(Size2(280, 0) * EDSCALE);
+	picker_split->add_child(picker_left);
+	Label *picker_title_label = memnew(Label);
+	picker_title_label->set_text(TTRC("Title"));
+	picker_left->add_child(picker_title_label);
+	picker_title_edit = memnew(LineEdit);
+	picker_title_edit->set_placeholder(TTRC("Type to filter, or a new title"));
+	picker_title_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioEventsPage::_picker_title_changed));
+	picker_left->add_child(picker_title_edit);
+	picker_list = memnew(ItemList);
+	picker_list->set_v_size_flags(SIZE_EXPAND_FILL);
+	picker_list->connect(SceneStringName(item_selected), callable_mp(this, &StudioEventsPage::_picker_item_selected));
+	picker_list->connect("item_activated", callable_mp(this, &StudioEventsPage::_picker_item_selected)); // Double-click shows it too; OK applies.
+	picker_left->add_child(picker_list);
+
+	VBoxContainer *picker_right = memnew(VBoxContainer);
+	picker_right->set_h_size_flags(SIZE_EXPAND_FILL);
+	picker_split->add_child(picker_right);
+	Label *notes_heading = memnew(Label);
+	notes_heading->set_text(TTRC("Notes / Outline"));
+	picker_right->add_child(notes_heading);
+	picker_notes_view = memnew(TextEdit);
+	picker_notes_view->set_editable(false);
+	picker_notes_view->set_line_wrapping_mode(TextEdit::LINE_WRAPPING_BOUNDARY);
+	picker_notes_view->set_custom_minimum_size(Size2(0, 96) * EDSCALE);
+	picker_right->add_child(picker_notes_view);
+	Label *script_heading = memnew(Label);
+	script_heading->set_text(TTRC("Script"));
+	picker_right->add_child(script_heading);
+	picker_script_view = memnew(TextEdit);
+	picker_script_view->set_editable(false);
+	picker_script_view->set_v_size_flags(SIZE_EXPAND_FILL);
+	picker_script_view->set_custom_minimum_size(Size2(420, 280) * EDSCALE);
+	picker_right->add_child(picker_script_view);
+
+	discard_dialog = memnew(ConfirmationDialog);
+	discard_dialog->set_title(TTRC("Unsaved Event"));
+	discard_dialog->set_text(TTRC("This event has unsaved changes. Discard them?"));
+	discard_dialog->set_ok_button_text(TTRC("Discard"));
+	discard_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioEventsPage::_discard_confirmed));
+	add_child(discard_dialog);
+
+	delete_command_dialog = memnew(ConfirmationDialog);
+	delete_command_dialog->set_title(TTRC("Delete Command"));
+	delete_command_dialog->set_ok_button_text(TTRC("Delete"));
+	StudioUI::style_delete_button(delete_command_dialog->get_ok_button());
+	delete_command_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioEventsPage::_delete_command_confirmed));
+	add_child(delete_command_dialog);
+
+	delete_event_dialog = memnew(ConfirmationDialog);
+	delete_event_dialog->set_title(TTRC("Delete Event"));
+	delete_event_dialog->set_ok_button_text(TTRC("Delete"));
+	StudioUI::style_delete_button(delete_event_dialog->get_ok_button());
+	delete_event_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioEventsPage::_delete_event_confirmed));
+	add_child(delete_event_dialog);
+
+	_set_dirty(false);
+	_fill_fields();
+}
