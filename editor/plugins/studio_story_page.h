@@ -117,6 +117,7 @@ private:
 	int click_target = CLICK_ENTITY;
 	int pending_action = PENDING_NONE; // What to do after "Discard unsaved changes?" is confirmed.
 	DeleteTarget delete_target = DELETE_NONE;
+	Array mood_presets; // StudioDatabasePage::list_mood_presets(), reloaded when the tab is shown.
 	int delete_kind = KIND_CHARACTER;
 	Array door_areas; // StudioDoors::list_areas(), refreshed when an Exit popup opens.
 
@@ -235,6 +236,7 @@ private:
 	void _reload_layer_textures();
 	void _reload_prop_textures();
 	void _fill_mood_fields();
+	void _rebuild_mood_options(const String &p_current);
 	void _rebuild_entity_list(int p_kind);
 	void _select_entity(int p_kind, int p_index);
 	void _fill_entity_fields(int p_kind);

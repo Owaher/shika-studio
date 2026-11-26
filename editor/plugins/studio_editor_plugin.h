@@ -42,6 +42,8 @@ class LineEdit;
 class OptionButton;
 class PanelContainer;
 class StudioCharactersPage;
+class StudioCutscenesPage;
+class StudioDatabasePage;
 class StudioDialogueEditor;
 class StudioEventsPage;
 class StudioMapsPage;
@@ -161,6 +163,12 @@ class StudioEditorPlugin : public EditorPlugin {
 
 	// Dialogue page: the Dialogue Editor (res://dialogue), one conversation per Title.
 	StudioDialogueEditor *dialogue_page = nullptr;
+
+	// Database page: Flags, Counters, Items, Quests and Mood Presets (res://data).
+	StudioDatabasePage *database_page = nullptr;
+
+	// Cutscenes page: the .ogv videos in res://cutscenes and their settings.
+	StudioCutscenesPage *cutscenes_page = nullptr;
 
 	// Play page: in-editor playtest of scenes, maps and dialogue.
 	StudioPlayPage *play_page = nullptr;

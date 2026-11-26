@@ -291,8 +291,8 @@ This stage was done before Stage 3C, which is still next.
     - Here `[MUSIC]` and `[SFX]` play, `[CAMERA: shake]` shakes the view, and `[FADE_OUT]` / `[FADE_IN]` fade the screen. `lock_movement` freezes the player.
     - Choices are full-width, word-wrapped buttons stacked in a `VBoxContainer`. The dialogue box grows upward (`GROW_DIRECTION_BEGIN`) so 3-4 long choices stay on screen. Choices can be picked with 1-9 or by clicking. A missing dialogue shows "(Missing dialogue: id)".
   - **Headers checked in this 4.7.2 tree:** `core/input/input.h`, `core/templates/hash_set.h`, `core/math/math_funcs.h` (`move_toward`, `fmod`), `Control::has_focus` / `set_offset` / `set_v_grow_direction`, `Button::set_autowrap_mode` / `set_text_alignment`, `CanvasItem::draw_set_transform`, `SceneStringName(focus_entered / focus_exited)`, the `Key` values used, and the negative-width flip in `renderer_canvas_cull.cpp:1585/1615`.
-- [ ] Build the editor.
-- [ ] Test:
+- [x] Build the editor.
+- [x] Test:
   - play a scene and a map from each spawn, with and without flag overrides
   - sidescroller walking, layers, parallax, mood, and the `walk` / `idle` animations, including facing left
   - top-down movement against collision walls and the map edge, props walk-behind, and RPG facing rows
@@ -300,7 +300,7 @@ This stage was done before Stage 3C, which is still next.
   - door, screen-edge and locked exits between scenes and maps, landing on `target_spawn`
   - dialogue: portraits, voices, speeds, waits, auto, thought, choices with 1-9 and the mouse (including 3-4 long choices), `@set` carrying over, and lock_movement
   - Stop, Esc, and leaving the tab, which all stop the playtest and its audio
-- [ ] Commit Stage 3D (stage `studio_play_page.h` and `.cpp` explicitly).
+- [x] Commit Stage 3D (stage `studio_play_page.h` and `.cpp` explicitly).
 - Not in this stage: test presets and jumping to a story state, save / load and menus, cutscene video, music crossfade, depth lanes, `walk_in_steps`, quest markers, real mood shaders, key rebinding, and sharing one dialogue player between the Play tab and the Dialogue Script preview (the logic is duplicated for now).
 
 ### Stage 3D.5: entity popups, character scale, camera framing and camera commands
@@ -326,15 +326,15 @@ This stage was done before Stage 3C, which is still next.
     - **`_apply_camera_command()`:** handles `shake`, `zoom <factor>` (0.25-4, eased; invalid numbers are logged), `focus <who>`, `reset`, and logs unknown commands. For `focus`, `_resolve_character()` matches an ID, a case-insensitive display name, or the `<name>` in `<installment>_char_<name>`; a character not placed in the area is logged and the focus is kept.
   - **Dialogue Script** (`studio_dialogue_editor.cpp`): Stage & Audio... adds `[CAMERA: zoom 1.3]`, `[CAMERA: focus player]` and `[CAMERA: reset]`. The preview checks camera commands and logs what they'd do, including whether a `focus` target is an ID or display name in `characters.json`.
   - **APIs checked:** `AcceptDialog::add_button` and `custom_action`, `ItemList` `item_activated`, `Key::KEY_DELETE`, `Vector2::lerp`, `Math::exp`, `Button::set_flat`.
-- [ ] Build the editor.
-- [ ] Test:
+- [x] Build the editor.
+- [x] Test:
   - Insert +, double-click to edit, Delete in the popup, and the Delete key, on every kind in both Story and Maps
   - prop Browse from inside the popup, and Edit Dialogue from the trigger popup
   - character scale in the Scene Builder and in Play
   - camera zoom and offsets on scenes and maps
   - `[CAMERA: zoom 1.3]`, `zoom 1.0`, `focus rm_char_nova`, `focus Nova`, `focus player`, `reset` and `shake` in both modes
   - older scene and map files load with the defaults
-- [ ] Commit Stage 3D and 3D.5 (stage `studio_play_page.h` and `.cpp` explicitly).
+- [x] Commit Stage 3D and 3D.5 (stage `studio_play_page.h` and `.cpp` explicitly).
 - Not in this stage: a camera preview in the Scene Builder, cast drawn as sprites in the Scene Builder, and undo for entity deletes.
 
 ### Pre-Stage 4, Phase A: Dialogue Editor cleanup and the Event Manager
@@ -392,8 +392,8 @@ This stage was done before Stage 3C, which is still next.
     - `TreeItem`: `set_visible`, `set_custom_bg_color`, `set_metadata`
     - `Range::share`, `ColorPickerButton` (in `color_picker.h`), `DirAccess::remove_absolute`, `Window::popup_centered_clamped`
     - `Key::INSERT`, `KEY_DELETE`, `UP`, `DOWN`
-- [ ] Build the editor.
-- [ ] Test:
+- [x] Build the editor.
+- [x] Test:
   - **Dialogue saving:**
     - a new dialogue saves as `<title_slug>.json`
     - renaming the title moves the file and removes the old one
@@ -409,7 +409,7 @@ This stage was done before Stage 3C, which is still next.
     - folding and unfolding, stripes after folding, Delete, Insert, and Ctrl+Up / Ctrl+Down across blocks
   - **Picker:** typing filters the list, the notes and script preview, and Open in Dialogue Editor for both an existing title and a new one.
   - **Triggers:** Story and Maps "Edit Dialogue" opens the Dialogue tab, and Play still runs old `dialogue_id` triggers.
-- [ ] Commit Phase A (stage `studio_events_page.h` and `.cpp` explicitly).
+- [x] Commit Phase A (stage `studio_events_page.h` and `.cpp` explicitly).
 - **Not in this phase (Phase B):**
   - triggers using `event_id` with Edit Event
   - universal doors and `start`
@@ -451,8 +451,8 @@ This stage was done before Stage 3C, which is still next.
   - **`studio_dialogue_editor.cpp`, `studio_characters_page.cpp`:** framed columns in an `HSplitContainer`.
   - **Checks:** `git apply --check` was clean; braces, brackets and parentheses balance; declared methods match their definitions (the checker was verified with a planted error); no stale names remain; the engine APIs were checked in this tree.
   - **Line endings:** these files are LF (`.gitattributes` sets `eol=lf`). The Phase A note above saying CRLF was wrong.
-- [ ] Build the editor (first build covers Stage 3D, 3D.5, Phase A and Phase B).
-- [ ] Test:
+- [x] Build the editor (first build covers Stage 3D, 3D.5, Phase A and Phase B).
+- [x] Test:
   - **Events:** selection outline; dragging commands and whole blocks (and dropping a block on itself is refused); right-click Duplicate, Cut and Paste, including Paste into another event; Delete asks first.
   - **Frames and splits:** every tab shows the 1 px frames, and the splitters resize the columns.
   - **Story:**
@@ -473,7 +473,7 @@ This stage was done before Stage 3C, which is still next.
     - older `dialogue_id` triggers still play
     - an on_enter trigger after a change_area runs once the current event ends
     - cutscene play and skip
-- [ ] Commit Phases A and B (stage the new files explicitly, including `studio_events_page.*` and `studio_play_page.*`; leave out `CLAUDE.md` and `.claude/`).
+- [x] Commit Phases A and B (stage the new files explicitly, including `studio_events_page.*` and `studio_play_page.*`; leave out `CLAUDE.md` and `.claude/`).
 
 ## Pre-Stage 4, Phase B fixes (applied 2026-11-26, not built)
 
@@ -486,8 +486,8 @@ This stage was done before Stage 3C, which is still next.
     - The per-tab Save buttons are gone. Each `_save_*()` returns bool, and each tab has `save_if_dirty()`, `has_unsaved_changes()` and `set_dirty_callback()`.
     - The top bar has Save All with a one-line result (the full summary is its tooltip). Tabs with unsaved edits show ` *`.
     - Ctrl+S is caught in `main_vbox`'s `gui_input`. Save All stops and switches to the first tab whose save is refused.
-- [ ] Build the editor.
-- [ ] Test:
+- [x] Build the editor.
+- [x] Test:
   - **Sidescroller start:** start Play in a scene and walk into a door, a tripwire and an interact trigger placed above the floor line; they should behave the same as when arriving from a map.
   - **Drag-and-drop:** drag rows and blocks many times in a row.
   - **Shortcuts:** Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+D, including on blocks and pasting into another event.
@@ -497,4 +497,76 @@ This stage was done before Stage 3C, which is still next.
     - Ctrl+S works from a text field, a list and a canvas
     - a duplicate Door ID or an empty Title stops Save All on that tab
     - the summary shows several saved tabs
-- [ ] Commit Phases A and B with these fixes.
+- [x] Commit Phases A and B with these fixes.
+
+## Stage 3E complete (2026-11-26)
+
+- [x] Stage 3E (Stage 3D Play tab, Stage 3D.5, Pre-Stage 4 Phases A and B, and the Phase B fixes) is built, tested and committed as `9f623be` ("Stage 3E: Complete Event Manager, Dialogue Editor, Universal Doors, UI polish, and unified Save All").
+  - The Event Manager (Events tab), with mouse-first editing and clipboard shortcuts.
+  - The Dialogue Editor (Dialogue tab), keyed by Title.
+  - Universal doors with Target Area / Target Door and Create Return Door.
+  - The single Player block, Player Size, Props and the Layers popup in Story and Maps.
+  - Story undo / redo.
+  - Running events in the Play tab, with door arrival priority.
+  - 1 px framed panels with split columns on every tab.
+  - The unified Save All (Ctrl+S) with ` *` tab markers.
+- **Next: Stage 4**
+  - [ ] Database tab: Characters, Quests, Items, Music, Flags (see STUDIO_SPEC.md, "Database").
+  - [ ] Cutscenes tab: the .ogv cutscene list and player (see "Cutscenes and audio").
+  - [ ] Save / Load slots: four manual slots and one automatic crash-recovery slot (see "Saves and menus").
+  - [ ] Problem Checker: missing portrait, flag used but never set, unreachable scene, broken exit, broken reward, shown as a problem list (see "Studio").
+
+## Stage 4A: Database and Cutscenes tabs (applied 2026-11-26, not built)
+
+- [x] Spec: `STUDIO_SPEC.md` records:
+  - Database decisions (Flags, Counters, Items, Quests, Mood Presets in `res://data`)
+  - Event Manager database pickers
+  - Story mood presets from the Database
+  - Cutscene decisions (`res://data/cutscenes.json`, the preview, and real `.ogv` playback for `cutscene` commands and `video` door transitions)
+  - The open question about where quest, item, flag, counter and mood IDs come from is resolved; only minigame IDs stay typed as text.
+- [x] Code (patch applied to the working tree; 12 files including 4 new ones, about +2,170 / -80):
+  - **`studio_database_page.h` / `.cpp` (new):**
+    - Layout: registry list, entry list with Insert + and a red Delete that asks first, and the selected entry's fields.
+    - Slider + SpinBox pairs; quest steps with + Step, Remove (asks first), Up and Down.
+    - Built-in mood presets can be adjusted but not renamed or deleted.
+    - Saving writes only the files that changed, refuses invalid or duplicate IDs, and keeps keys it doesn't edit.
+    - `flags.json` keeps `flags` and `counters` as `{id: default}` maps, with a `descriptions` block beside them, so existing readers are unchanged.
+    - Static readers: `list_ids()`, `list_quest_steps()`, `list_mood_presets()`, `find_mood_preset()`.
+  - **`studio_cutscenes_page.h` / `.cpp` (new):**
+    - Lists `res://cutscenes/*.ogv`; settings whose file is gone are kept and shown as missing.
+    - Preview with Play / Pause, a seekable timeline and a time readout.
+    - Title, Skippable and Volume, saved to `cutscenes.json`.
+    - `find_cutscene()` gives the Play tab a video's settings.
+  - **`studio_editor_plugin.*`:** the Database and Cutscenes tabs replace their placeholders and are part of Save All and the ` *` markers. The Database gets the installment ID.
+  - **`studio_events_page.*`:**
+    - New parameter types: counter, quest, quest step, item, mood preset and condition.
+    - Pick... dropdowns come from the Database; free text still works.
+    - If Condition's key follows its kind, and Update Quest's step follows the typed quest.
+  - **`studio_story_page.*`:** the mood dropdown is rebuilt from the Database's built-in and custom presets when the tab is shown. A deleted preset is shown as missing and keeps its values.
+  - **`studio_play_page.*`:**
+    - Set Mood Preset uses Database presets.
+    - Videos (cutscene commands and `video` door transitions) use their Cutscenes-tab volume and skippable setting; a door's video plays, then the area changes.
+    - E / Enter / Space skips any skippable video.
+    - Movement and zones pause while a video is on screen.
+  - **Checks:** `git apply --check` was clean; brackets balance; declared and defined methods match; no stale names; LF line endings.
+- [ ] Build the editor.
+- [ ] Test:
+  - **Database:**
+    - each registry: insert, edit, delete with confirmation
+    - quest steps: add, reorder, remove
+    - built-in presets can't be renamed or deleted
+    - an invalid or duplicate ID makes Save All stop on the Database tab
+    - `flags.json` keeps `_comment` / `_example` and the Play tab still reads it
+  - **Event pickers:** every listed popup, If Condition switching kind, Update Quest steps following the quest, typing an unknown ID.
+  - **Story:** a custom preset appears in the dropdown and applies its values; a deleted preset shows as missing.
+  - **Cutscenes:**
+    - the list and missing entries
+    - Play / Pause, scrubbing and the time readout
+    - Title, Skippable and Volume save with Save All
+    - the preview stops when leaving the tab
+  - **Play:**
+    - a cutscene command, with and without skipping
+    - a `video` door transition, including one whose video is missing (it fades instead)
+    - the volume setting
+- [ ] Commit Stage 4A (stage the new `studio_database_page.*` and `studio_cutscenes_page.*` explicitly).
+- **Next in Stage 4:** Save / Load slots, then the Problem Checker.

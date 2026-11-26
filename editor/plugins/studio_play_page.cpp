@@ -38,6 +38,8 @@
 #include "core/io/resource_loader.h"
 #include "core/math/math_funcs.h"
 #include "core/object/callable_mp.h"
+#include "editor/plugins/studio_cutscenes_page.h"
+#include "editor/plugins/studio_database_page.h"
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioDoors.
 #include "editor/themes/editor_scale.h"
@@ -602,6 +604,7 @@ void StudioPlayPage::_stop() {
 	story_fade_color = Color(0, 0, 0);
 	cutscene_player->stop();
 	cutscene_player->hide();
+	video_transition = false;
 	_end_dialogue();
 	mode = MODE_NONE;
 	area = Dictionary();
@@ -871,7 +874,13 @@ void StudioPlayPage::_update(double p_delta) {
 	// Movement, only while the game view has focus, no locked dialogue is open and no event runs
 	// (an event's `move` of the player still moves it).
 	Vector2 input;
-	const bool can_move = fade_state == FADE_NONE && !(dialogue_active && lock_movement) && event_stack.is_empty() && !player_scripted && canvas->has_focus();
+	if (video_transition && !cutscene_player->is_playing()) {
+		video_transition = false;
+		cutscene_player->hide();
+		cutscene_player->set_stream(Ref<VideoStream>());
+		_request_area_change(video_kind, video_id, video_door);
+	}
+	const bool can_move = fade_state == FADE_NONE && !(dialogue_active && lock_movement) && event_stack.is_empty() && !player_scripted && !cutscene_player->is_visible() && canvas->has_focus();
 	if (can_move) {
 		const Input *in = Input::get_singleton();
 		input.x = (in->is_key_pressed(Key::D) || in->is_key_pressed(Key::RIGHT) ? 1 : 0) - (in->is_key_pressed(Key::A) || in->is_key_pressed(Key::LEFT) ? 1 : 0);
@@ -886,7 +895,7 @@ void StudioPlayPage::_update(double p_delta) {
 		_move_map_player(input, p_delta);
 	}
 	anim_time += p_delta;
-	if (fade_state == FADE_NONE && !dialogue_active && event_stack.is_empty()) {
+	if (fade_state == FADE_NONE && !dialogue_active && event_stack.is_empty() && !cutscene_player->is_visible()) {
 		_check_zones();
 	}
 
@@ -1078,29 +1087,75 @@ void StudioPlayPage::_take_exit(const Dictionary &p_exit) {
 		_show_message(message.is_empty() ? TTR("It's locked.") : message);
 		return;
 	}
-	if (_get_string(p_exit, "transition") == "video") {
-		_log(vformat(TTR("Exit %s uses a video transition; the Play tab fades instead."), _get_string(p_exit, "id")));
-	}
 	// A linked door: arrive at that door in whichever scene or map has it.
+	String kind;
+	String id;
+	String door;
 	const String target_door = _get_string(p_exit, "target_door");
 	if (!target_door.is_empty()) {
-		if (_transfer_to_door(target_door)) {
-			return;
+		const Array areas = StudioDoors::list_areas();
+		const int index = StudioDoors::find_area_of_door(areas, target_door);
+		if (index >= 0) {
+			kind = Dictionary(areas[index])["kind"];
+			id = Dictionary(areas[index])["id"];
+			door = target_door;
+		} else {
+			_log(vformat(TTR("Door %s leads to %s, which no scene or map has."), _get_string(p_exit, "id"), target_door));
 		}
-		_log(vformat(TTR("Door %s leads to %s, which no scene or map has."), _get_string(p_exit, "id"), target_door));
 	}
 	// Unlinked: an older exit's target area, at its Player start.
-	String kind = "scene";
-	String id = _get_string(p_exit, "target_scene");
-	if (mode == MODE_MAP) {
-		kind = _get_string(p_exit, "target_type") == "scene" ? "scene" : "map";
-		id = _get_string(p_exit, "target_id");
+	if (id.is_empty()) {
+		kind = "scene";
+		id = _get_string(p_exit, "target_scene");
+		if (mode == MODE_MAP) {
+			kind = _get_string(p_exit, "target_type") == "scene" ? "scene" : "map";
+			id = _get_string(p_exit, "target_id");
+		}
 	}
 	if (id.is_empty()) {
 		_show_message(TTR("This door isn't linked yet."));
 		return;
 	}
-	_request_area_change(kind, id, String());
+	// A video transition plays the door's video first, then changes area.
+	if (_get_string(p_exit, "transition") == "video") {
+		const String video = _get_string(p_exit, "transition_video");
+		if (_play_transition_video(video, kind, id, door)) {
+			return;
+		}
+		_log(vformat(TTR("Door %s's transition video \"%s\" can't be played, so it fades instead."), _get_string(p_exit, "id"), video));
+	}
+	_request_area_change(kind, id, door);
+}
+
+// Plays a .ogv over the game view with its Cutscenes tab settings (volume, skippable). The video can be
+// skipped only when both p_command_skippable and the video's own setting allow it.
+bool StudioPlayPage::_play_video(const String &p_path, bool p_command_skippable) {
+	Ref<VideoStream> video;
+	if (!p_path.is_empty() && ResourceLoader::exists(p_path, "VideoStream")) {
+		video = ResourceLoader::load(p_path, "VideoStream");
+	}
+	if (video.is_null()) {
+		return false;
+	}
+	const Dictionary settings = StudioCutscenesPage::find_cutscene(p_path);
+	cutscene_skippable = p_command_skippable && _get_bool(settings, "skippable", true);
+	cutscene_player->set_volume(CLAMP(real_t(_get_float(settings, "volume", 1.0)), real_t(0), real_t(1)));
+	cutscene_player->set_stream(video);
+	cutscene_player->show();
+	cutscene_player->play();
+	_log(vformat(TTR("Cutscene %s%s"), _get_string(settings, "title"), cutscene_skippable ? TTR(" (E / Enter / Space skips)") : String()));
+	return true;
+}
+
+bool StudioPlayPage::_play_transition_video(const String &p_path, const String &p_kind, const String &p_id, const String &p_door) {
+	if (!_play_video(p_path, true)) {
+		return false;
+	}
+	video_transition = true;
+	video_kind = p_kind;
+	video_id = p_id;
+	video_door = p_door;
+	return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -1395,7 +1450,7 @@ void StudioPlayPage::_canvas_gui_input(const Ref<InputEvent> &p_event) {
 		return;
 	}
 	const Key code = key->get_keycode();
-	if (event_wait == WAIT_CUTSCENE && (code == Key::E || code == Key::ENTER || code == Key::KP_ENTER || code == Key::SPACE)) {
+	if (cutscene_player->is_visible() && (code == Key::E || code == Key::ENTER || code == Key::KP_ENTER || code == Key::SPACE)) {
 		if (cutscene_skippable) {
 			cutscene_player->stop(); // _update_event_waits() hides it and resumes the event.
 			_log(TTR("Cutscene skipped."));
@@ -2151,16 +2206,19 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 		shake_duration = MAX(real_t(1.0 / PREVIEW_FPS), frames_time);
 		shake_time = shake_duration;
 	} else if (cmd == "mood_preset") {
-		const String preset = _get_string(p_command, "preset");
-		for (const PlayMoodPreset &entry : PLAY_MOOD_PRESETS) {
-			if (preset == entry.key) {
-				for (int i = 0; i < 6; i++) {
-					_set_mood_target(i, entry.amounts[i], _get_int(p_command, "frames", 0));
-				}
-				mood_tint_target = entry.tint;
-				mood_tint_rate = frames_time > 0 ? 1.0 / frames_time : real_t(1000);
-			}
+		// Built-in and custom presets from the Database; built-ins keep their tint, custom ones tint white.
+		const String preset_id = _get_string(p_command, "preset");
+		const Dictionary preset = StudioDatabasePage::find_mood_preset(preset_id);
+		if (preset.is_empty()) {
+			_log(vformat(TTR("Set Mood Preset: there's no preset \"%s\" in the Database."), preset_id));
+			return;
 		}
+		for (int i = 0; i < 6; i++) {
+			const Dictionary effect = _get_dict(preset, PLAY_MOOD_EFFECTS[i]);
+			_set_mood_target(i, _get_bool(effect, "enabled", false) ? real_t(_get_float(effect, "amount", 0)) : real_t(0), _get_int(p_command, "frames", 0));
+		}
+		mood_tint_target = _preset_tint(preset_id);
+		mood_tint_rate = frames_time > 0 ? 1.0 / frames_time : real_t(1000);
 	} else if (cmd == "shader") {
 		const String effect = _get_string(p_command, "effect");
 		for (int i = 0; i < 6; i++) {
@@ -2321,20 +2379,11 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 		_play_sfx(_res_path(_get_string(p_command, "path"), MUSIC_DIR));
 	} else if (cmd == "cutscene") {
 		const String path = _get_string(p_command, "path");
-		Ref<VideoStream> video;
-		if (!path.is_empty() && ResourceLoader::exists(path, "VideoStream")) {
-			video = ResourceLoader::load(path, "VideoStream");
-		}
-		if (video.is_null()) {
+		if (!_play_video(path, _get_bool(p_command, "skippable", true))) {
 			_log(vformat(TTR("Can't load the cutscene %s; skipped."), path));
 			return;
 		}
-		cutscene_skippable = _get_bool(p_command, "skippable", true);
-		cutscene_player->set_stream(video);
-		cutscene_player->show();
-		cutscene_player->play();
 		event_wait = WAIT_CUTSCENE;
-		_log(vformat(TTR("Cutscene %s%s"), path.get_file(), cutscene_skippable ? TTR(" (E / Enter / Space skips)") : String()));
 	} else if (cmd == "minigame" || cmd == "save_screen" || cmd == "title_screen") {
 		_log(vformat(TTR("%s: logged only until minigames, saves and menus exist."), cmd));
 	} else {

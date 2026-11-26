@@ -75,7 +75,13 @@ public:
 		PARAM_INT,
 		PARAM_FLOAT,
 		PARAM_ENUM, // One of ParamSpec::choices ("a|b|c").
-		PARAM_FLAG, // A flag ID, with a picker from flags.json.
+		PARAM_FLAG, // A flag ID, with a picker from the Database (flags.json).
+		PARAM_COUNTER, // A counter ID, with a picker from the Database (flags.json).
+		PARAM_QUEST, // A quest ID, with a picker from the Database (quests.json).
+		PARAM_QUEST_STEP, // A step ID of the quest typed in the same popup.
+		PARAM_ITEM, // An item ID, with a picker from the Database (items.json).
+		PARAM_MOOD, // A mood preset ID (built-in or custom, mood_presets.json).
+		PARAM_CONDITION, // If Condition's key: flags, counters, items or quests, matching its "kind".
 		PARAM_WHO, // "player", a character ID or a display name, with a picker from characters.json.
 		PARAM_EVENT, // An event ID, with a picker from res://events.
 		PARAM_PATH, // A res:// file, with Browse. ParamSpec::choices holds the filter, ParamSpec::def_text the folder.
@@ -145,6 +151,10 @@ private:
 
 	// Project lists for the pickers, reloaded when the tab is shown.
 	PackedStringArray flag_ids;
+	PackedStringArray counter_ids;
+	PackedStringArray item_ids;
+	PackedStringArray quest_ids;
+	PackedStringArray mood_ids;
 	PackedStringArray who_names; // "player", then each character's display name (or ID).
 	PackedStringArray event_ids;
 	Array dialogues; // StudioDialogueEditor::list_dialogues().
@@ -183,6 +193,11 @@ private:
 	int param_edit_index = -1; // -1: inserting at insert_at.
 	EditorFileDialog *param_file_dialog = nullptr; // A child of param_dialog, so it can open over it.
 	LineEdit *param_browse_target = nullptr;
+	// Pickers that follow another field in the same popup (cleared each time the popup is built).
+	OptionButton *param_kind_option = nullptr; // If Condition's kind.
+	OptionButton *param_condition_picker = nullptr;
+	LineEdit *param_quest_edit = nullptr; // Update Quest's quest_id.
+	OptionButton *param_step_picker = nullptr;
 
 	// Dialogues & Text picker.
 	ConfirmationDialog *dialogue_picker = nullptr;
@@ -261,6 +276,10 @@ private:
 	void _open_param_dialog(const String &p_cmd, int p_edit_index);
 	void _param_confirmed();
 	void _param_pick(int p_index, LineEdit *p_target, OptionButton *p_picker);
+	void _fill_picker(OptionButton *p_picker, const PackedStringArray &p_ids);
+	PackedStringArray _condition_ids(const String &p_kind) const;
+	void _param_kind_selected(int p_index);
+	void _param_quest_changed(const String &p_text);
 	void _param_browse(LineEdit *p_target, const String &p_filter, const String &p_folder);
 	void _param_file_selected(const String &p_path);
 	void _insert_command(const Dictionary &p_command, int p_at);

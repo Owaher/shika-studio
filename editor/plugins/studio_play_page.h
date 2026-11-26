@@ -275,6 +275,11 @@ class StudioPlayPage : public HBoxContainer {
 	AudioStreamPlayer *voice_player = nullptr;
 	VideoStreamPlayer *cutscene_player = nullptr;
 	bool cutscene_skippable = true;
+	// A door's `video` transition: the video plays, then the area changes to this target.
+	bool video_transition = false;
+	String video_kind;
+	String video_id;
+	String video_door;
 
 	// Project data and launch bar.
 	void _load_project_data(bool p_rebuild_ui);
@@ -292,6 +297,8 @@ class StudioPlayPage : public HBoxContainer {
 	bool _enter_area(const String &p_kind, const String &p_id, const String &p_door);
 	void _request_area_change(const String &p_kind, const String &p_id, const String &p_door);
 	bool _transfer_to_door(const String &p_door_id);
+	bool _play_video(const String &p_path, bool p_command_skippable);
+	bool _play_transition_video(const String &p_path, const String &p_kind, const String &p_id, const String &p_door);
 	Dictionary _get_area_start() const;
 	Vector2 _area_point(int p_x, int p_y) const;
 	void _play_music(const String &p_path);

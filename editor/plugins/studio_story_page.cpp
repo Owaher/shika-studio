@@ -41,6 +41,7 @@
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
+#include "editor/plugins/studio_database_page.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioDoors, StudioDoorPicker.
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/aspect_ratio_container.h"
@@ -198,13 +199,14 @@ static const MoodPreset MOOD_PRESETS[] = {
 	{ "cold_blizzard", TTRC("Cold Blizzard"), { 0.5f, 0.6f, 0.5f, 0.0f, 0.7f, 0.2f } },
 };
 
-static int _find_mood_preset(const String &p_key) {
-	for (int i = 0; i < int(std_size(MOOD_PRESETS)); i++) {
-		if (p_key == MOOD_PRESETS[i].key) {
-			return i;
+// The dropdown label for a preset ID: the built-ins' names, or a custom preset's ID.
+static String _mood_preset_label(const String &p_key) {
+	for (const MoodPreset &preset : MOOD_PRESETS) {
+		if (p_key == preset.key) {
+			return TTRGET(preset.label);
 		}
 	}
-	return -1;
+	return p_key;
 }
 
 // Reading values from parsed JSON.
@@ -294,21 +296,26 @@ static void _normalize_layer(Dictionary &r_layer) {
 	r_layer["in_front"] = _get_bool(r_layer, "in_front", false);
 }
 
-static Dictionary _make_mood(int p_preset) {
+// A scene mood copied from a Database preset ({id, <effect>: {enabled, amount}}).
+static Dictionary _make_mood(const Dictionary &p_preset) {
 	Dictionary mood;
-	mood["preset"] = MOOD_PRESETS[p_preset].key;
+	const String id = _get_string(p_preset, "id");
+	mood["preset"] = id.is_empty() ? String("neutral") : id;
 	for (int i = 0; i < StudioStoryPage::MOOD_EFFECT_COUNT; i++) {
+		const Variant value = p_preset.get(MOOD_EFFECTS[i], Dictionary());
+		const Dictionary in = value.get_type() == Variant::DICTIONARY ? Dictionary(value) : Dictionary();
 		Dictionary effect;
-		effect["enabled"] = MOOD_PRESETS[p_preset].amounts[i] > 0.0f;
-		effect["amount"] = MOOD_PRESETS[p_preset].amounts[i];
+		effect["enabled"] = _get_bool(in, "enabled", false);
+		effect["amount"] = CLAMP(_get_float(in, "amount", 0.0), 0.0, 1.0);
 		mood[MOOD_EFFECTS[i]] = effect;
 	}
 	return mood;
 }
 
+// Any preset ID is kept, so a custom preset (or one that was deleted) survives a save.
 static void _normalize_mood(Dictionary &r_mood) {
 	const String preset = _get_string(r_mood, "preset");
-	r_mood["preset"] = _find_mood_preset(preset) >= 0 ? preset : String("neutral");
+	r_mood["preset"] = preset.is_empty() ? String("neutral") : preset;
 	for (int i = 0; i < StudioStoryPage::MOOD_EFFECT_COUNT; i++) {
 		const Variant effect_value = r_mood.get(MOOD_EFFECTS[i], Dictionary());
 		Dictionary effect = effect_value.get_type() == Variant::DICTIONARY ? Dictionary(effect_value) : Dictionary();
@@ -726,7 +733,7 @@ void StudioStoryPage::_create_new_scene() {
 	scene["camera_zoom"] = 1.0;
 	scene["camera_offset_y"] = 0;
 	scene["music"] = "";
-	scene["mood"] = _make_mood(0);
+	scene["mood"] = _make_mood(StudioDatabasePage::find_mood_preset("neutral"));
 	scene["layers"] = Array();
 	scene["props"] = Array();
 	scene["characters"] = Array();
@@ -1021,7 +1028,7 @@ void StudioStoryPage::_reload_prop_textures() {
 void StudioStoryPage::_fill_mood_fields() {
 	const Dictionary mood = scene["mood"];
 	updating_fields = true;
-	mood_option->select(MAX(0, _find_mood_preset(mood["preset"])));
+	_rebuild_mood_options(mood["preset"]);
 	for (int i = 0; i < MOOD_EFFECT_COUNT; i++) {
 		const Dictionary effect = mood[MOOD_EFFECTS[i]];
 		effect_checks[i]->set_pressed_no_signal(effect["enabled"]);
@@ -1335,11 +1342,33 @@ void StudioStoryPage::_layer_front_toggled(bool p_pressed) {
 // ---------------------------------------------------------------------------
 // Mood. Choosing a preset sets every effect; each effect can then be adjusted.
 
+// Built-in and custom presets from the Database. A preset the scene names that no longer exists is
+// listed as missing, so its name isn't lost.
+void StudioStoryPage::_rebuild_mood_options(const String &p_current) {
+	mood_option->clear();
+	int selected = -1;
+	for (int i = 0; i < mood_presets.size(); i++) {
+		const String id = _get_string(mood_presets[i], "id");
+		mood_option->add_item(_mood_preset_label(id));
+		mood_option->set_item_metadata(-1, i);
+		if (id == p_current) {
+			selected = mood_option->get_item_count() - 1;
+		}
+	}
+	if (selected < 0 && !p_current.is_empty()) {
+		mood_option->add_item(vformat(TTR("%s (missing from the Database)"), p_current));
+		mood_option->set_item_metadata(-1, -1);
+		selected = mood_option->get_item_count() - 1;
+	}
+	mood_option->select(MAX(0, selected));
+}
+
 void StudioStoryPage::_mood_preset_selected(int p_index) {
-	if (updating_fields || !scene_open || p_index < 0 || p_index >= int(std_size(MOOD_PRESETS))) {
+	const int preset = (p_index >= 0 && p_index < mood_option->get_item_count()) ? int(mood_option->get_item_metadata(p_index)) : -1;
+	if (updating_fields || !scene_open || preset < 0 || preset >= mood_presets.size()) {
 		return;
 	}
-	scene["mood"] = _make_mood(p_index);
+	scene["mood"] = _make_mood(mood_presets[preset]);
 	_fill_mood_fields();
 	canvas->queue_redraw();
 	_scene_changed();
@@ -1951,6 +1980,10 @@ void StudioStoryPage::_click_target_selected(int p_index) {
 
 void StudioStoryPage::_notification(int p_what) {
 	if (p_what == NOTIFICATION_VISIBILITY_CHANGED && is_visible_in_tree()) {
+		mood_presets = StudioDatabasePage::list_mood_presets(); // Custom presets from the Database tab.
+		if (scene_open) {
+			_fill_mood_fields();
+		}
 		_load_character_ids();
 		_refresh_scene_list();
 		if (scene_open && !dirty && !loaded_path.is_empty()) {
@@ -2165,11 +2198,8 @@ StudioStoryPage::StudioStoryPage() {
 	// Mood and shaders.
 	VBoxContainer *mood_section = _make_section(right, TTRC("Mood & Shaders"));
 	GridContainer *mood_grid = _make_grid(mood_section);
-	mood_option = memnew(OptionButton);
-	for (const MoodPreset &preset : MOOD_PRESETS) {
-		mood_option->add_item(preset.label);
-	}
-	mood_option->set_tooltip_text(TTRC("Choosing a preset sets every effect below. You can then adjust each one."));
+	mood_option = memnew(OptionButton); // Filled from the Database's mood presets by _rebuild_mood_options().
+	mood_option->set_tooltip_text(TTRC("Choosing a preset sets every effect below. You can then adjust each one. Add custom presets on the Database tab."));
 	mood_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioStoryPage::_mood_preset_selected));
 	_add_field_row(mood_grid, TTRC("Preset"), mood_option);
 

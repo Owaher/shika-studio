@@ -34,7 +34,7 @@ Scene format decisions (resolved 2026-11-25)
 - Positions: `x` and `y` are the bottom-center (feet) point, in scene pixels. The view is 1920x1080; wider scenes pan horizontally.
 - Scene framing: `player_scale` (0.25-4.0, default 1.0) scales only the player in sidescroller mode, so the player matches the background's perspective. The Story tab labels it **Player Size**. Placed cast use only their own `scale`, never `player_scale`. `camera_zoom` (0.5-2.5, default 1.0) and `camera_offset_y` (pixels, default 0) are the Play tab's starting camera for the scene. Files without these fields load with the defaults. An older file's `character_scale` loads as `player_scale` and is not written back.
 - `music`: an audio path (`.ogg`, `.mp3` or `.wav`). Empty keeps the previous scene's music playing.
-- `mood`: `{"preset": "<neutral | warm_evening | sterile_white | cold_blizzard>", "<effect>": {"enabled": bool, "amount": 0.0-1.0}}` for each effect: `vignette`, `fog`, `dust`, `rain`, `color_grade`, `glow`. Choosing a preset sets every effect; each one can then be adjusted.
+- `mood`: `{"preset": "<a mood preset ID: neutral, warm_evening, sterile_white, cold_blizzard, or a custom preset from the Database>", "<effect>": {"enabled": bool, "amount": 0.0-1.0}}` for each effect: `vignette`, `fog`, `dust`, `rain`, `color_grade`, `glow`. Choosing a preset sets every effect; each one can then be adjusted.
 - `layers`: drawn in list order, so the first is furthest back. Each has `name`, `texture` (a PNG path), `offset_x` (-4096 to 15360, default 0) and `offset_y` (-2160 to 2160, default 0) for the image's top-left corner in scene pixels, `scale` (0.05-10.0, default 1.0), `parallax_x` and `parallax_y` (0.0-2.0, where 1.0 moves with the scene and 0.0 stays fixed to the screen), `opacity` (0.0-1.0), and `in_front` (drawn over the player). A layer is drawn at `(offset_x - camera_x * parallax_x, offset_y)` with size `texture size * scale`. Files without the three new fields load with the defaults.
 - `props`: `id`, `texture` (a PNG path), `x`, `y` (bottom-center, scene pixels), `scale` (0.05-10.0, default 1.0), `in_front` (drawn over the player). Same shape as map props, so one prop editor serves both.
 - `characters` (placed cast): `character_id` (from `res://data/characters.json`), `x`, `y`, `facing` (`right` or `left`), `scale` (0.25-4.0, default 1.0; not affected by `player_scale`).
@@ -218,9 +218,31 @@ Cutscenes and audio
 - Player cannot open the menu during cutscenes; progress saves after a cutscene
 - Volume sliders for music, effects, and voice
 
+Cutscene decisions (resolved 2026-11-26, Stage 4A)
+- The **Cutscenes** tab lists every `.ogv` in `res://cutscenes/` (file-name order). Per-video settings live in `res://data/cutscenes.json`: `{ "schema_version": 1, "cutscenes": [ { "path", "title", "skippable", "volume" } ] }`, where `title` defaults to the file name, `skippable` to true and `volume` to 1.0 (0.0-1.0). A video without an entry uses the defaults; an entry whose file is gone is kept and listed as missing.
+- Layout, in framed `HSplitContainer` columns: the video list on the left; a 16:9 `VideoStreamPlayer` preview in the center with Play / Pause, a timeline scrubber (drag to seek) and a time readout; the selected video's Title, Skippable and Volume (slider + SpinBox) on the right. Edits are saved with Save All.
+- The Play tab plays real `.ogv` video, over the whole game view, for `cutscene` commands and for doors whose `transition` is `video` (`transition_video`, played before the area changes). A video can be skipped with E / Enter / Space only when both the command's `skippable` (doors have none) and the video's `skippable` allow it. The video's `volume` applies.
+
 Database
 - Tabs: Characters, Quests, Items, Music, Flags (more later)
 - Entries with readable IDs (for example `rm_ch01_scene_dorm_room`)
+
+Database decisions (resolved 2026-11-26, Stage 4A)
+- The **Database** tab manages five registries, all in `res://data/`. Characters stay on the Characters tab; Music is later.
+  1. **Flags** (`flags.json`, `flags`): each entry has `id`, `default` (bool) and `description`.
+  2. **Counters** (`flags.json`, `counters`): each entry has `id`, `default` (integer) and `description`.
+  3. **Items** (`items.json`): `{ "schema_version": 1, "items": [ { "id", "name", "icon" (optional PNG path), "description", "key_item" (bool) } ] }`.
+  4. **Quests** (`quests.json`): `{ "schema_version": 1, "quests": [ { "id", "title", "description", "steps": [ { "id", "text" } ] } ] }`. Steps are ordered.
+  5. **Mood Presets** (`mood_presets.json`): `{ "schema_version": 1, "presets": [ { "id", "builtin", "vignette", "fog", "dust", "rain", "color_grade", "glow" } ] }`, each effect `{ "enabled": bool, "amount": 0.0-1.0 }`. The four built-ins (`neutral`, `warm_evening`, `sterile_white`, `cold_blizzard`) are always listed, can be adjusted but not renamed or deleted, and fall back to Studio's defaults when the file doesn't have them. Custom presets are added and removed freely. Built-ins keep their color tint in the Play tab; custom presets tint white.
+- `flags.json` keeps its existing shape so every reader still works: `flags` maps each flag ID to its default (`{ "rm_ch01_met_nova": false }`) and `counters` maps each counter ID to its default integer. Descriptions sit beside them in `descriptions`: `{ "flags": { "<id>": "text" }, "counters": { "<id>": "text" } }`. Other keys in the file (such as `_comment` and `_example`) survive a save.
+- IDs are lowercase letters, digits and `_`, not starting with a digit, unique within their registry (and step IDs unique within their quest). The naming rule is `<installment>_ch<NN>_<kind>_<slug>` by convention, as a reminder only.
+- Layout, in framed `HSplitContainer` columns: the registry list (Flags, Counters, Items, Quests, Mood Presets) on the left; that registry's entries with `Insert +` in the center; the selected entry's fields on the right. Numbers use slider + SpinBox pairs. The red Delete button asks first with a `ConfirmationDialog`. A quest's steps have their own list with + Step, Remove (asks first), Up and Down.
+- Saving goes through Save All (Ctrl+S) and the tab shows ` *` with unsaved edits, like the other tabs. Saving refuses invalid or duplicate IDs, shows why, and Save All stops on the Database tab.
+- Other tabs read the registries when they're shown, so new entries appear in their pickers without restarting.
+
+Event Manager database pickers (resolved 2026-11-26, Stage 4A)
+- The parameter popups of Set Flag (`flag`), Set Counter (`counter`), Update Quest (`quest_id`, and `step` from the chosen quest's steps), Give / Take Item (`item_id`), If Condition (`key`, listing flags, counters, items or quests to match the chosen `kind`) and Set Mood Preset (`preset`, built-in and custom presets) have a **Pick...** dropdown filled from the Database registries beside a text box. Typing an ID that isn't in the Database yet is still allowed.
+- The Story tab's Mood preset dropdown lists the built-in and custom presets; choosing one copies its effect values into the scene's `mood`. A scene whose preset was deleted keeps its effect values and shows the preset name as missing.
 
 Playtest and testing
 - Play button that starts from the current scene
@@ -337,7 +359,7 @@ Studio UI conventions (resolved 2026-11-26)
 - Test preset format (fields for chapter, flags, items, location).
 - Final choice for the web export (cutting web was your decision; recheck if the decision changes).
 - RPG map: whether props have their own collision or only tiles do.
-- Where quest, item, minigame and mood-preset IDs come from for event commands. They are typed as text until the Database tab provides lists.
+- Where minigame IDs come from for event commands (typed as text until minigames exist). Quest, item, counter, flag and mood-preset IDs come from the Database tab (Stage 4A).
 - Whether a dialogue's `lock_movement` still matters once every dialogue is started by an event (events already lock movement while they run).
 - Cutscene export toolchain: DaVinci Resolve to .ogv (FFmpeg settings to verify before the first cutscene).
 

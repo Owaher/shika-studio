@@ -41,6 +41,8 @@
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/plugins/studio_characters_page.h"
+#include "editor/plugins/studio_cutscenes_page.h"
+#include "editor/plugins/studio_database_page.h"
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_events_page.h"
 #include "editor/plugins/studio_maps_page.h"
@@ -416,8 +418,12 @@ bool StudioEditorPlugin::_is_page_unsaved(int p_page) const {
 			return events_page && events_page->has_unsaved_changes();
 		case PAGE_DIALOGUE:
 			return dialogue_page && dialogue_page->has_unsaved_changes();
+		case PAGE_DATABASE:
+			return database_page && database_page->has_unsaved_changes();
 		case PAGE_CHARACTERS:
 			return characters_page && characters_page->has_unsaved_changes();
+		case PAGE_CUTSCENES:
+			return cutscenes_page && cutscenes_page->has_unsaved_changes();
 		default:
 			return false;
 	}
@@ -439,7 +445,7 @@ void StudioEditorPlugin::_refresh_tab_titles() {
 // Save All (Ctrl+S): saves every tab with unsaved edits, in tab order. A tab that refuses (a duplicate
 // Door ID, an empty Title, ...) has already shown why; Save All stops there and switches to that tab.
 void StudioEditorPlugin::_save_all() {
-	const int order[] = { PAGE_STORY, PAGE_MAPS, PAGE_EVENTS, PAGE_DIALOGUE, PAGE_CHARACTERS };
+	const int order[] = { PAGE_STORY, PAGE_MAPS, PAGE_EVENTS, PAGE_DIALOGUE, PAGE_DATABASE, PAGE_CHARACTERS, PAGE_CUTSCENES };
 	PackedStringArray saved;
 	for (const int page : order) {
 		if (!_is_page_unsaved(page)) {
@@ -455,6 +461,10 @@ void StudioEditorPlugin::_save_all() {
 			ok = events_page->save_if_dirty(summary);
 		} else if (page == PAGE_DIALOGUE) {
 			ok = dialogue_page->save_if_dirty(summary);
+		} else if (page == PAGE_DATABASE) {
+			ok = database_page->save_if_dirty(summary);
+		} else if (page == PAGE_CUTSCENES) {
+			ok = cutscenes_page->save_if_dirty(summary);
 		} else {
 			ok = characters_page->save_if_dirty(summary);
 		}
@@ -586,6 +596,9 @@ void StudioEditorPlugin::_refresh_installment_view() {
 	}
 	if (dialogue_page) {
 		dialogue_page->set_installment_id(active_installment_id);
+	}
+	if (database_page) {
+		database_page->set_installment_id(active_installment_id); // Prefix for new registry IDs.
 	}
 }
 
@@ -832,6 +845,12 @@ StudioEditorPlugin::StudioEditorPlugin() {
 		} else if (i == PAGE_CHARACTERS) {
 			characters_page = memnew(StudioCharactersPage);
 			page = characters_page;
+		} else if (i == PAGE_DATABASE) {
+			database_page = memnew(StudioDatabasePage);
+			page = database_page;
+		} else if (i == PAGE_CUTSCENES) {
+			cutscenes_page = memnew(StudioCutscenesPage);
+			page = cutscenes_page;
 		} else {
 			Label *placeholder = memnew(Label);
 			placeholder->set_text(String(page_names[i]) + "\n(placeholder)");
@@ -851,6 +870,8 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	events_page->set_dirty_callback(refresh_titles);
 	dialogue_page->set_dirty_callback(refresh_titles);
 	characters_page->set_dirty_callback(refresh_titles);
+	database_page->set_dirty_callback(refresh_titles);
+	cutscenes_page->set_dirty_callback(refresh_titles);
 	_refresh_tab_titles();
 	// Show only page 0 (Story) at launch, matching the TabBar's initial current tab.
 	_nav_tab_changed(nav_tabs->get_current_tab());

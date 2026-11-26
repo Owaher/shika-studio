@@ -38,6 +38,7 @@
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
+#include "editor/plugins/studio_database_page.h"
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/themes/editor_scale.h"
@@ -140,17 +141,17 @@ static const ParamSpec PARAMS[] = {
 	{ "bubble", "frames", TTRC("Frames"), StudioEventsPage::PARAM_INT, "120", 1, 1200, "" },
 	{ "set_flag", "flag", TTRC("Flag"), StudioEventsPage::PARAM_FLAG, "", 0, 0, "" },
 	{ "set_flag", "value", TTRC("Value (on)"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
-	{ "set_counter", "counter", TTRC("Counter"), StudioEventsPage::PARAM_STRING, "", 0, 0, "" },
+	{ "set_counter", "counter", TTRC("Counter"), StudioEventsPage::PARAM_COUNTER, "", 0, 0, "" },
 	{ "set_counter", "op", TTRC("Operation"), StudioEventsPage::PARAM_ENUM, "set", 0, 0, "set|add|sub" },
 	{ "set_counter", "value", TTRC("Value"), StudioEventsPage::PARAM_INT, "0", -9999, 9999, "" },
-	{ "quest", "quest_id", TTRC("Quest ID"), StudioEventsPage::PARAM_STRING, "", 0, 0, "" },
+	{ "quest", "quest_id", TTRC("Quest ID"), StudioEventsPage::PARAM_QUEST, "", 0, 0, "" },
 	{ "quest", "action", TTRC("Action"), StudioEventsPage::PARAM_ENUM, "start", 0, 0, "start|advance|complete|fail" },
-	{ "quest", "step", TTRC("Step"), StudioEventsPage::PARAM_STRING, "", 0, 0, "" },
-	{ "item", "item_id", TTRC("Item ID"), StudioEventsPage::PARAM_STRING, "", 0, 0, "" },
+	{ "quest", "step", TTRC("Step"), StudioEventsPage::PARAM_QUEST_STEP, "", 0, 0, "" },
+	{ "item", "item_id", TTRC("Item ID"), StudioEventsPage::PARAM_ITEM, "", 0, 0, "" },
 	{ "item", "action", TTRC("Action"), StudioEventsPage::PARAM_ENUM, "give", 0, 0, "give|take" },
 	{ "item", "count", TTRC("Count"), StudioEventsPage::PARAM_INT, "1", 1, 999, "" },
 	{ "if", "kind", TTRC("Check"), StudioEventsPage::PARAM_ENUM, "flag", 0, 0, "flag|counter|item|quest" },
-	{ "if", "key", TTRC("Flag / Counter / Item / Quest"), StudioEventsPage::PARAM_FLAG, "", 0, 0, "" },
+	{ "if", "key", TTRC("Flag / Counter / Item / Quest"), StudioEventsPage::PARAM_CONDITION, "", 0, 0, "" },
 	{ "if", "op", TTRC("Compare"), StudioEventsPage::PARAM_ENUM, "==", 0, 0, "==|!=|>=|<=|>|<" },
 	{ "if", "value", TTRC("Value"), StudioEventsPage::PARAM_STRING, "true", 0, 0, "" },
 	{ "if", "has_else", TTRC("Else Branch"), StudioEventsPage::PARAM_BOOL, "false", 0, 0, "" },
@@ -164,7 +165,7 @@ static const ParamSpec PARAMS[] = {
 	{ "camera_shake", "power", TTRC("Power"), StudioEventsPage::PARAM_INT, "5", 1, 9, "" },
 	{ "camera_shake", "frames", TTRC("Frames"), StudioEventsPage::PARAM_INT, "30", 1, 600, "" },
 	{ "camera_reset", "frames", TTRC("Frames"), StudioEventsPage::PARAM_INT, "30", 0, 600, "" },
-	{ "mood_preset", "preset", TTRC("Preset"), StudioEventsPage::PARAM_ENUM, "neutral", 0, 0, "neutral|warm_evening|sterile_white|cold_blizzard" },
+	{ "mood_preset", "preset", TTRC("Preset"), StudioEventsPage::PARAM_MOOD, "neutral", 0, 0, "" },
 	{ "mood_preset", "frames", TTRC("Blend Frames"), StudioEventsPage::PARAM_INT, "60", 0, 600, "" },
 	{ "shader", "effect", TTRC("Effect"), StudioEventsPage::PARAM_ENUM, "vignette", 0, 0, "vignette|fog|dust|rain|color_grade|glow" },
 	{ "shader", "enabled", TTRC("Enabled"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
@@ -460,13 +461,12 @@ void StudioEventsPage::_load_project_lists() {
 	event_ids.clear();
 	who_names.push_back("player");
 
-	const Variant flags = _read_json_object(FLAGS_PATH).get("flags", Variant());
-	if (flags.get_type() == Variant::DICTIONARY) {
-		const Array keys = Dictionary(flags).keys();
-		for (int i = 0; i < keys.size(); i++) {
-			flag_ids.push_back(keys[i]);
-		}
-	}
+	// Database registries (res://data), for the parameter popups' Pick... dropdowns.
+	flag_ids = StudioDatabasePage::list_ids(StudioDatabasePage::REG_FLAGS);
+	counter_ids = StudioDatabasePage::list_ids(StudioDatabasePage::REG_COUNTERS);
+	item_ids = StudioDatabasePage::list_ids(StudioDatabasePage::REG_ITEMS);
+	quest_ids = StudioDatabasePage::list_ids(StudioDatabasePage::REG_QUESTS);
+	mood_ids = StudioDatabasePage::list_ids(StudioDatabasePage::REG_MOODS);
 	const Variant list = _read_json_object(CHARACTERS_PATH).get("characters", Variant());
 	if (list.get_type() == Variant::ARRAY) {
 		const Array entries = list;
@@ -1513,6 +1513,10 @@ void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index)
 		child->queue_free();
 	}
 	param_fields.clear();
+	param_kind_option = nullptr;
+	param_condition_picker = nullptr;
+	param_quest_edit = nullptr;
+	param_step_picker = nullptr;
 
 	for (const ParamSpec &param : PARAMS) {
 		if (p_cmd != param.cmd) {
@@ -1558,6 +1562,11 @@ void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index)
 						option->select(c);
 					}
 				}
+				if (p_cmd == "if" && String(param.key) == "kind") {
+					// The key's Pick... list follows the kind.
+					param_kind_option = option;
+					option->connect(SceneStringName(item_selected), callable_mp(this, &StudioEventsPage::_param_kind_selected));
+				}
 				field = option;
 			} break;
 			case PARAM_TEXT:
@@ -1583,6 +1592,12 @@ void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index)
 				field = color;
 			} break;
 			case PARAM_FLAG:
+			case PARAM_COUNTER:
+			case PARAM_QUEST:
+			case PARAM_QUEST_STEP:
+			case PARAM_ITEM:
+			case PARAM_MOOD:
+			case PARAM_CONDITION:
 			case PARAM_WHO:
 			case PARAM_EVENT:
 			case PARAM_PATH: {
@@ -1598,19 +1613,48 @@ void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index)
 					browse->connect(SceneStringName(pressed), callable_mp(this, &StudioEventsPage::_param_browse).bind(edit, String(param.choices), String(param.def_text)));
 					row->add_child(browse);
 				} else {
-					// A picker that fills the box; typing a value that isn't listed is fine too.
-					const PackedStringArray &known = param.type == PARAM_FLAG ? flag_ids : (param.type == PARAM_WHO ? who_names : event_ids);
+					// A picker that fills the box; typing a value that isn't in the Database yet is fine too.
+					PackedStringArray known;
+					switch (param.type) {
+						case PARAM_FLAG:
+							known = flag_ids;
+							break;
+						case PARAM_COUNTER:
+							known = counter_ids;
+							break;
+						case PARAM_QUEST:
+							known = quest_ids;
+							param_quest_edit = edit;
+							edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioEventsPage::_param_quest_changed));
+							break;
+						case PARAM_QUEST_STEP:
+							known = StudioDatabasePage::list_quest_steps(_get_string(current, "quest_id"));
+							break;
+						case PARAM_ITEM:
+							known = item_ids;
+							break;
+						case PARAM_MOOD:
+							known = mood_ids;
+							break;
+						case PARAM_CONDITION:
+							known = _condition_ids(_get_string(current, "kind"));
+							break;
+						case PARAM_WHO:
+							known = who_names;
+							break;
+						default:
+							known = event_ids;
+							break;
+					}
 					OptionButton *picker = memnew(OptionButton);
-					picker->add_item(TTR("Pick..."));
-					for (const String &entry : known) {
-						picker->add_item(entry);
-					}
-					if (known.is_empty()) {
-						picker->add_item(TTR("(none yet)"));
-						picker->set_item_disabled(1, true);
-					}
+					_fill_picker(picker, known);
 					picker->connect(SceneStringName(item_selected), callable_mp(this, &StudioEventsPage::_param_pick).bind(edit, picker));
 					row->add_child(picker);
+					if (param.type == PARAM_QUEST_STEP) {
+						param_step_picker = picker;
+					} else if (param.type == PARAM_CONDITION) {
+						param_condition_picker = picker;
+					}
 				}
 				field = edit;
 				cell = row;
@@ -1637,6 +1681,43 @@ void StudioEventsPage::_param_pick(int p_index, LineEdit *p_target, OptionButton
 		p_target->set_text(p_picker->get_item_text(p_index));
 	}
 	p_picker->select(0);
+}
+
+void StudioEventsPage::_fill_picker(OptionButton *p_picker, const PackedStringArray &p_ids) {
+	p_picker->clear();
+	p_picker->add_item(TTR("Pick..."));
+	for (const String &id : p_ids) {
+		p_picker->add_item(id);
+	}
+	if (p_ids.is_empty()) {
+		p_picker->add_item(TTR("(none in the Database yet)"));
+		p_picker->set_item_disabled(1, true);
+	}
+	p_picker->select(0);
+}
+
+// The Database IDs an If Condition of p_kind compares.
+PackedStringArray StudioEventsPage::_condition_ids(const String &p_kind) const {
+	if (p_kind == "counter") {
+		return counter_ids;
+	} else if (p_kind == "item") {
+		return item_ids;
+	} else if (p_kind == "quest") {
+		return quest_ids;
+	}
+	return flag_ids;
+}
+
+void StudioEventsPage::_param_kind_selected(int p_index) {
+	if (param_kind_option && param_condition_picker) {
+		_fill_picker(param_condition_picker, _condition_ids(param_kind_option->get_item_text(p_index)));
+	}
+}
+
+void StudioEventsPage::_param_quest_changed(const String &p_text) {
+	if (param_step_picker) {
+		_fill_picker(param_step_picker, StudioDatabasePage::list_quest_steps(p_text.strip_edges()));
+	}
 }
 
 void StudioEventsPage::_param_browse(LineEdit *p_target, const String &p_filter, const String &p_folder) {
