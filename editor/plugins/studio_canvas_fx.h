@@ -44,11 +44,19 @@ void draw_nameplate(Control *p_canvas, const Vector2 &p_cursor, const String &p_
 Color get_color(const Dictionary &p_entity, const String &p_key, const Color &p_default);
 // A light's flicker multiplier (0-1) at p_time; 1 when flicker_amount or flicker_speed is 0.
 real_t light_flicker(const Dictionary &p_light, real_t p_time, int p_seed);
-// A soft round glow around p_center (canvas pixels).
-void draw_light(CanvasItem *p_canvas, const Vector2 &p_center, real_t p_radius, const Color &p_color, real_t p_intensity);
-// A beam from p_origin, p_angle_degrees from straight down (positive leans right), widening from 30% of
-// p_width at the origin to p_width at p_length and fading out (canvas pixels).
-void draw_god_ray(CanvasItem *p_canvas, const Vector2 &p_origin, real_t p_angle_degrees, real_t p_width, real_t p_length, const Color &p_color, real_t p_intensity);
+// Lights and god rays are drawn per pixel by shaders (smooth, add-blended): each one is a single quad
+// on a layer made by add_light_layer(), with its settings packed into the quad's UVs.
+// p_rays: the god ray shader, else the point light shader. The layer is a full-rect child of p_parent
+// that ignores the mouse; the caller connects its draw signal and draws quads with the calls below.
+Control *add_light_layer(Control *p_parent, bool p_rays);
+// Light styles, as stored in a light's "style".
+int get_light_style(const Dictionary &p_light); // 0 smooth, 1 warm_glow, 2 spotlight.
+// A point light around p_center (canvas pixels): p_softness 0.1-2.0 widens the falloff, p_intensity 0-2.
+void draw_light(CanvasItem *p_layer, const Vector2 &p_center, real_t p_radius, const Color &p_color, real_t p_intensity, real_t p_softness, int p_style);
+// A god ray from p_origin, p_angle_degrees from straight down (positive leans right): widening from 30%
+// of p_width at the origin to p_width, fading exponentially along p_length, with feathered sides
+// (p_softness), drifting dust and streaks (p_dust 0-1) and a slow shimmer (p_shimmer 0-1).
+void draw_god_ray(CanvasItem *p_layer, const Vector2 &p_origin, real_t p_angle_degrees, real_t p_width, real_t p_length, const Color &p_color, real_t p_intensity, real_t p_softness, real_t p_dust, real_t p_shimmer);
 // A ray's shimmer multiplier (0-1) at p_time.
 real_t ray_shimmer(const Dictionary &p_ray, real_t p_time, int p_seed);
 // How the lights with affect_characters tint something standing at p_world (same units as the lights'

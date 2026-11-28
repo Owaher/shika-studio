@@ -90,43 +90,142 @@ real_t StudioFx::light_flicker(const Dictionary &p_light, real_t p_time, int p_s
 	return 1 - amount * wave;
 }
 
-void StudioFx::draw_light(CanvasItem *p_canvas, const Vector2 &p_center, real_t p_radius, const Color &p_color, real_t p_intensity) {
-	if (!p_canvas || p_radius <= 0 || p_intensity <= 0) {
-		return;
+// Per-light settings ride in the quad's UVs: UV = local (0-1) + 10 * a code that is the same on all four
+// corners, so it survives interpolation. Intensity (0-2) is halved into the vertex alpha.
+static const char *LIGHT_SHADER = R"(
+shader_type canvas_item;
+render_mode blend_add, unshaded;
+
+void fragment() {
+	float style = floor(UV.x / 10.0);
+	float softness = max(floor(UV.y / 10.0) / 10.0, 0.1);
+	vec2 local = vec2(UV.x - style * 10.0, UV.y - floor(UV.y / 10.0) * 10.0);
+	vec2 p = local * 2.0 - 1.0;
+	float d = length(p);
+	float intensity = COLOR.a * 2.0;
+	vec3 tint = COLOR.rgb;
+	float falloff;
+	if (style < 0.5) {
+		// Smooth: an inverse-square-like falloff that reaches exactly zero at the radius.
+		float t = clamp(1.0 - d, 0.0, 1.0);
+		falloff = pow(t, 2.0 / softness);
+	} else if (style < 1.5) {
+		// Warm glow: a wide exponential halo, warmer toward its edge.
+		falloff = exp(-d * d * 3.5 / softness) * (1.0 - smoothstep(0.8, 1.0, d));
+		tint = mix(COLOR.rgb, COLOR.rgb * vec3(1.0, 0.78, 0.55), smoothstep(0.0, 1.0, d));
+	} else {
+		// Spotlight: an even pool with a soft rim.
+		falloff = 1.0 - smoothstep(1.0 - 0.35 * softness, 1.0, d);
+		falloff *= 0.75 + 0.25 * (1.0 - d);
 	}
-	// Stacked circles: brightest in the middle, fading to nothing at the radius.
-	static constexpr int STEPS = 12;
-	for (int s = 0; s < STEPS; s++) {
-		const real_t t = 1.0 - real_t(s) / STEPS;
-		p_canvas->draw_circle(p_center, p_radius * t, Color(p_color.r, p_color.g, p_color.b, CLAMP(p_intensity * 0.07, real_t(0), real_t(1))));
-	}
+	// A soft hotspot in the middle.
+	float core = exp(-d * d * 45.0 / softness);
+	vec3 color = mix(tint, vec3(1.0), core * 0.35);
+	float alpha = clamp((falloff * 0.8 + core * 0.35) * intensity, 0.0, 1.0);
+	COLOR = vec4(color, alpha);
+}
+)";
+
+static const char *RAY_SHADER = R"(
+shader_type canvas_item;
+render_mode blend_add, unshaded;
+
+float hash(vec2 p) {
+	return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
 }
 
-void StudioFx::draw_god_ray(CanvasItem *p_canvas, const Vector2 &p_origin, real_t p_angle_degrees, real_t p_width, real_t p_length, const Color &p_color, real_t p_intensity) {
-	if (!p_canvas || p_width <= 0 || p_length <= 0 || p_intensity <= 0) {
+void fragment() {
+	float k1 = floor(UV.x / 10.0);
+	float k2 = floor(UV.y / 10.0);
+	float u = UV.x - k1 * 10.0; // Across the beam, 0-1.
+	float v = UV.y - k2 * 10.0; // Along the beam, 0 at the origin.
+	float softness = max(k1 / 10.0, 0.1);
+	float shimmer = floor(k2 / 11.0) / 10.0;
+	float dust = (k2 - floor(k2 / 11.0) * 11.0) / 10.0;
+	float intensity = COLOR.a * 2.0;
+
+	// The beam widens from 30% to 100% of the quad and feathers at its sides.
+	float x = abs(u - 0.5) * 2.0;
+	float half_width = mix(0.3, 1.0, v);
+	float feather = clamp(0.45 * softness, 0.02, 0.98) * half_width;
+	float side = 1.0 - smoothstep(half_width - feather, half_width, x);
+	side *= side;
+	// Fades into the air: a soft start, then exponential falloff.
+	float along = smoothstep(0.0, 0.08, v) * exp(-v * 2.6 / softness);
+	// Streaks of light down the shaft, drifting slowly.
+	float across = u / max(half_width, 0.05);
+	float streaks = 0.7 + 0.3 * sin(across * 37.0 + sin(across * 11.0 + TIME * 0.35) * 2.5);
+	streaks = mix(1.0, streaks, dust);
+	// Dust motes floating through the light.
+	vec2 cell = vec2(u * 26.0, v * 14.0 - TIME * 0.25);
+	vec2 id = floor(cell);
+	vec2 f = fract(cell) - 0.5 + (vec2(hash(id), hash(id + 7.0)) - 0.5) * 0.6;
+	float motes = step(0.93, hash(id + 3.0)) * smoothstep(0.18, 0.0, length(f)) * dust;
+	// A slow shimmer, as if the light passes through moving leaves or glass.
+	float flicker = 1.0 - shimmer * 0.45 * (0.5 + 0.5 * sin(TIME * 1.3 + u * 5.0 + v * 2.0));
+
+	float alpha = clamp((side * along * streaks * flicker * 0.55 + motes * along * side) * intensity, 0.0, 1.0);
+	COLOR = vec4(COLOR.rgb, alpha);
+}
+)";
+
+static void _quad(CanvasItem *p_layer, const Vector2 *p_points, const Color &p_color, real_t p_code_u, real_t p_code_v) {
+	PackedVector2Array points;
+	PackedColorArray colors;
+	PackedVector2Array uvs;
+	const Vector2 local[] = { Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1) };
+	for (int i = 0; i < 4; i++) {
+		points.push_back(p_points[i]);
+		colors.push_back(p_color);
+		uvs.push_back(local[i] + Vector2(p_code_u, p_code_v) * 10.0);
+	}
+	p_layer->draw_polygon(points, colors, uvs);
+}
+
+Control *StudioFx::add_light_layer(Control *p_parent, bool p_rays) {
+	Control *layer = memnew(Control);
+	layer->set_mouse_filter(Control::MOUSE_FILTER_IGNORE);
+	Ref<Shader> shader;
+	shader.instantiate();
+	shader->set_code(p_rays ? RAY_SHADER : LIGHT_SHADER);
+	Ref<ShaderMaterial> material;
+	material.instantiate();
+	material->set_shader(shader);
+	layer->set_material(material);
+	p_parent->add_child(layer);
+	layer->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT);
+	return layer;
+}
+
+int StudioFx::get_light_style(const Dictionary &p_light) {
+	const Variant style = p_light.get("style", String());
+	const String name = style.get_type() == Variant::STRING ? String(style) : String();
+	return name == "spotlight" ? 2 : (name == "warm_glow" ? 1 : 0);
+}
+
+void StudioFx::draw_light(CanvasItem *p_layer, const Vector2 &p_center, real_t p_radius, const Color &p_color, real_t p_intensity, real_t p_softness, int p_style) {
+	if (!p_layer || p_radius <= 0 || p_intensity <= 0) {
+		return;
+	}
+	const Vector2 points[] = { p_center + Vector2(-p_radius, -p_radius), p_center + Vector2(p_radius, -p_radius), p_center + Vector2(p_radius, p_radius), p_center + Vector2(-p_radius, p_radius) };
+	const real_t softness = Math::round(CLAMP(p_softness, real_t(0.1), real_t(2.0)) * 10);
+	_quad(p_layer, points, Color(p_color.r, p_color.g, p_color.b, CLAMP(p_intensity * 0.5, real_t(0), real_t(1))), CLAMP(p_style, 0, 2), softness);
+}
+
+void StudioFx::draw_god_ray(CanvasItem *p_layer, const Vector2 &p_origin, real_t p_angle_degrees, real_t p_width, real_t p_length, const Color &p_color, real_t p_intensity, real_t p_softness, real_t p_dust, real_t p_shimmer) {
+	if (!p_layer || p_width <= 0 || p_length <= 0 || p_intensity <= 0) {
 		return;
 	}
 	const real_t angle = Math::deg_to_rad(p_angle_degrees);
 	const Vector2 direction(-Math::sin(angle), Math::cos(angle)); // 0: straight down; positive leans right.
 	const Vector2 across(direction.y, -direction.x);
 	const Vector2 end = p_origin + direction * p_length;
-	// Three nested beams, so the edges are soft.
-	const real_t bands[] = { 1.0, 0.66, 0.33 };
-	for (real_t band : bands) {
-		const Color near(p_color.r, p_color.g, p_color.b, CLAMP(p_intensity * 0.22, real_t(0), real_t(1)));
-		const Color far(p_color.r, p_color.g, p_color.b, 0);
-		PackedVector2Array points;
-		points.push_back(p_origin - across * p_width * 0.15 * band);
-		points.push_back(p_origin + across * p_width * 0.15 * band);
-		points.push_back(end + across * p_width * 0.5 * band);
-		points.push_back(end - across * p_width * 0.5 * band);
-		PackedColorArray colors;
-		colors.push_back(near);
-		colors.push_back(near);
-		colors.push_back(far);
-		colors.push_back(far);
-		p_canvas->draw_polygon(points, colors);
-	}
+	const Vector2 half = across * p_width * 0.5;
+	// A rectangle the full width; the shader tapers it, so the gradients don't distort.
+	const Vector2 points[] = { p_origin + half, p_origin - half, end - half, end + half };
+	const real_t softness = Math::round(CLAMP(p_softness, real_t(0.1), real_t(2.0)) * 10);
+	const real_t code_v = Math::round(CLAMP(p_dust, real_t(0), real_t(1)) * 10) + 11 * Math::round(CLAMP(p_shimmer, real_t(0), real_t(1)) * 10);
+	_quad(p_layer, points, Color(p_color.r, p_color.g, p_color.b, CLAMP(p_intensity * 0.5, real_t(0), real_t(1))), softness, code_v);
 }
 
 real_t StudioFx::ray_shimmer(const Dictionary &p_ray, real_t p_time, int p_seed) {

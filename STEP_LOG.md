@@ -906,3 +906,45 @@ Built on Stage 4C.5 Part 3 (`643e8cf`). Each part is left ready for the user to 
   - Play: lights and rays add light, flicker and shimmer, and shake with the camera. Tint Characters colors the cast, the player, prop NPCs and walkers inside the radius. The atmosphere covers the view, but nameplates and fades stay sharp.
   - Play nameplates: next to the cursor, full opacity in reach and 40% out of reach. Doors show "To <area>". Nothing shows during dialogue, cutscenes, fades or events.
   - Story Camera Guides: the frame follows Camera Zoom and Offset Y. Horizon Y moves the horizon and vanishing point, and the toggle and value survive restarting the editor.
+
+## Stage 4D Part 1 fix: entity popup crash (applied 2026-11-28, not built)
+
+- [x] **Root cause:** Stage 4D's script added `case FIELD_COLOR:` between `case FIELD_ENUM:` and the dropdown block when building the entity popups, in both `studio_story_page.cpp` and `studio_maps_page.cpp`. Every Enum field (Facing, Switch Is, door and trigger Type, Transition) fell through and was built as a `ColorPickerButton`. Selecting an entry, which is the first click of a double-click and also what the Problem Checker / Search reveal does, runs `_fill_entity_fields()`. Its `FIELD_ENUM` branch did `Object::cast_to<OptionButton>(widget)->select(...)` on that ColorPickerButton, which dereferences null and crashes. Choosing a value would have crashed the same way in `_entity_option_selected()`.
+- [x] **Fix:** `FIELD_ENUM` builds an `OptionButton` again, and `FIELD_COLOR` keeps its own `ColorPickerButton` case.
+- [x] **Hardening:**
+  - `_fill_entity_fields()` skips a missing widget and checks every cast (LineEdit, SpinBox, CheckBox, ColorPickerButton and the four dropdown kinds) before using it.
+  - `_entity_option_selected()` bounds-checks the widget index and returns if it isn't an OptionButton.
+- [x] **Checked, no change needed:**
+  - Every kind-indexed table (`KIND_KEYS`, `KIND_TITLES`, `KIND_ID_PREFIXES`, `KIND_COLORS`) has 7 entries, `current_entity[KIND_MAX]` has 7 initializers, `_get_fields()` covers `KIND_LIGHT` / `KIND_RAY`, and the popup build, list and tab loops run to `KIND_MAX`.
+  - The State Pages button, NPC Preset dropdown, Display Name LineEdit and `StudioPropPagesDialog` (a child of the entity popup) are created before use.
+  - The popup opens from two places: a double-click in the entity list (`item_activated`) and the Problem Checker / Search reveal. There's no canvas double-click or Edit button. Both go through `_entity_activated()` -> `_select_entity()` -> `_fill_entity_fields()`, so both are covered.
+- [ ] **Build (user):** `scons platform=windows target=editor accesskit=no d3d12=no -j12`.
+- [ ] **Test (user):**
+  - In Story and Maps, double-click a Cast, Prop, prop NPC, Door, Trigger, Light and God Ray entry, plus the Player (Spawns). Each popup opens, and the Facing / Type / Switch Is dropdowns list their options and save.
+  - Light and ray Color buttons edit their colors.
+  - A Problem Checker or Search jump to an entity opens its popup.
+
+## Stage 4D Part 1 polish: shader lights and god rays, Play mouse controls (applied 2026-11-28, not built)
+
+- [x] **`studio_canvas_fx.*`:**
+  - `add_light_layer(parent, rays)`: a full-rect child with a `blend_add` canvas shader (`LIGHT_SHADER` / `RAY_SHADER`).
+  - `draw_light()` / `draw_god_ray()` now draw one quad each, with style / softness / dust / shimmer packed into the UVs (`local + 10 * code`) and intensity halved into the vertex alpha. The stacked circles and polygon bands are gone.
+  - `get_light_style()` added.
+- [x] **Lights and god rays:**
+  - Lights: smooth (`pow(1 - d, 2 / softness)`), warm_glow (exponential halo, warmer edge) and spotlight (even pool, soft rim) styles, each with a soft core hotspot.
+  - Rays: a full-width rectangle tapered in the shader, with smoothstep-feathered sides, `exp(-v * 2.6 / softness)` lengthwise fade, sine streaks, hashed dust motes drifting with TIME, and a shimmer pulse.
+- [x] **Story and Maps:**
+  - New fields: Light `softness` / `style`, God Ray `softness` / `dust`.
+  - `ray_fx_layer` and `light_fx_layer` sit under the atmosphere overlay, drawn by `_draw_fx_layer()`. `_draw_lights_and_rays()` now only refreshes them and draws the handles.
+- [x] **Play:**
+  - Layers: `ray_layer` and `light_layer` (shader layers, `_draw_ray_layer()` / `_draw_light_layer()`, sharing `_set_shake_transform()`) replace the CanvasItemMaterial add layer.
+  - Hover picking moved into `_pick_interactable()` (a `HoverTarget`), shared by `_draw_play_nameplates()` and the new `_click_interact()`.
+  - `_canvas_gui_input()`: left-click advances dialogue or skips a skippable cutscene, else clicks the thing under the cursor. The first click still only takes focus.
+  - The out-of-reach note (`reach_hint_*`) draws on the HUD.
+- [x] **Spec:** "Lights and god rays" (softness, style, dust, shader rendering) and a new "Play mouse controls".
+- [ ] **Build (user):** `scons platform=windows target=editor accesskit=no d3d12=no -j12`.
+- [ ] **Test (user):**
+  - Lights in each style and at softness 0.1 / 1 / 2: smooth gradients with no rings, in the Story and Maps previews and in Play.
+  - God rays: feathered sides, a fade into the air with no hard end, and dust motes and streaks that move; Softness, Dust and Shimmer change them.
+  - Play: click to advance a dialogue (mid-typing finishes the line) and to skip a skippable cutscene.
+  - Play: click a prop with Quick Talk, a door, an interact trigger and a cast member standing in one, in reach. Out of reach, the "out of reach" note shows by the cursor and fades. The keyboard works as before, and the first click only focuses.

@@ -180,6 +180,8 @@ static const MapFieldSpec LIGHT_FIELDS[] = {
 	{ "color", TTRC("Color"), FIELD_COLOR, 0, 0, 0, "ffd9a0" },
 	{ "radius", TTRC("Radius (px)"), FIELD_FLOAT, 16, 4000, 280, "" },
 	{ "intensity", TTRC("Intensity"), FIELD_FLOAT, 0, 2, 1, "" },
+	{ "softness", TTRC("Softness"), FIELD_FLOAT, 0.1, 2, 1, "" }, // Wider, gentler falloff above 1.
+	{ "style", TTRC("Style"), FIELD_ENUM, 0, 0, 0, "smooth,warm_glow,spotlight" },
 	{ "flicker_speed", TTRC("Flicker Speed"), FIELD_FLOAT, 0, 10, 0, "" },
 	{ "flicker_amount", TTRC("Flicker Amount"), FIELD_FLOAT, 0, 1, 0, "" },
 	{ "affect_characters", TTRC("Tint Characters"), FIELD_BOOL, 0, 0, 1, "" }, // Play tints cast, prop NPCs, walkers and the player inside the radius.
@@ -195,6 +197,8 @@ static const MapFieldSpec RAY_FIELDS[] = {
 	{ "color", TTRC("Color"), FIELD_COLOR, 0, 0, 0, "fff2c0" },
 	{ "intensity", TTRC("Intensity"), FIELD_FLOAT, 0, 2, 0.7, "" },
 	{ "shimmer", TTRC("Shimmer"), FIELD_FLOAT, 0, 1, 0.3, "" },
+	{ "softness", TTRC("Softness"), FIELD_FLOAT, 0.1, 2, 1, "" }, // Softer sides and a longer fade above 1.
+	{ "dust", TTRC("Dust"), FIELD_FLOAT, 0, 1, 0.4, "" }, // Streaks and floating motes in the shaft.
 };
 
 struct MapFieldList {
@@ -1620,11 +1624,19 @@ void StudioMapsPage::_fill_entity_fields(int p_kind) {
 	updating_fields = true;
 	for (int i = 0; i < list.count; i++) {
 		const MapFieldSpec &field = list.fields[i];
+		if (i >= entity_widgets[p_kind].size()) {
+			break; // Widgets are built from the same spec, so this only guards against a mismatch.
+		}
 		Control *widget = entity_widgets[p_kind][i];
+		if (!widget && field.type != FIELD_DOOR) {
+			continue;
+		}
 		switch (field.type) {
 			case FIELD_TEXT:
 			case FIELD_PATH:
-				Object::cast_to<LineEdit>(widget)->set_text(entity[field.key]);
+				if (LineEdit *edit = Object::cast_to<LineEdit>(widget)) {
+					edit->set_text(entity[field.key]);
+				}
 				break;
 			case FIELD_DOOR:
 				// An older exit's target_id preselects the Target Area until a Target Door is set.
@@ -1632,22 +1644,34 @@ void StudioMapsPage::_fill_entity_fields(int p_kind) {
 				break;
 			case FIELD_INT:
 			case FIELD_FLOAT:
-				Object::cast_to<SpinBox>(widget)->set_value_no_signal(entity[field.key]);
+				if (SpinBox *spin = Object::cast_to<SpinBox>(widget)) {
+					spin->set_value_no_signal(entity[field.key]);
+				}
 				break;
 			case FIELD_BOOL:
-				Object::cast_to<CheckBox>(widget)->set_pressed_no_signal(entity[field.key]);
+				if (CheckBox *check = Object::cast_to<CheckBox>(widget)) {
+					check->set_pressed_no_signal(entity[field.key]);
+				}
 				break;
 			case FIELD_ENUM: {
 				OptionButton *option = Object::cast_to<OptionButton>(widget);
+				if (!option) {
+					break;
+				}
 				const PackedStringArray options = String(field.options).split(",");
 				option->select(MAX(0, options.find(entity[field.key])));
 			} break;
 			case FIELD_COLOR:
-				Object::cast_to<ColorPickerButton>(widget)->set_pick_color(Color::html(String(entity[field.key])));
+				if (ColorPickerButton *picker = Object::cast_to<ColorPickerButton>(widget)) {
+					picker->set_pick_color(Color::html(String(entity[field.key])));
+				}
 				break;
 			case FIELD_NPC: {
 				// "(none)" first (a static image prop), then the NPC Generator's presets; keep a missing ID.
 				OptionButton *option = Object::cast_to<OptionButton>(widget);
+				if (!option) {
+					break;
+				}
 				const String current = entity[field.key];
 				const PackedStringArray ids = StudioNpc::list_ids();
 				option->clear();
@@ -1672,6 +1696,9 @@ void StudioMapsPage::_fill_entity_fields(int p_kind) {
 			case FIELD_SWITCH: {
 				// "(always)" first, then the Database's Switches; keep an ID that isn't there so it isn't lost.
 				OptionButton *option = Object::cast_to<OptionButton>(widget);
+				if (!option) {
+					break;
+				}
 				const String current = entity[field.key];
 				const PackedStringArray switches = StudioDatabasePage::list_ids(StudioDatabasePage::REG_FLAGS);
 				option->clear();
@@ -1696,6 +1723,9 @@ void StudioMapsPage::_fill_entity_fields(int p_kind) {
 			case FIELD_CHARACTER: {
 				// Rebuild from characters.json each time; keep an ID that's no longer there so it isn't lost.
 				OptionButton *option = Object::cast_to<OptionButton>(widget);
+				if (!option) {
+					break;
+				}
 				const String current = entity[field.key];
 				option->clear();
 				for (const String &id : character_ids) {
@@ -1884,23 +1914,14 @@ void StudioMapsPage::_draw_nameplates() {
 	}
 }
 
-// Lights glow and god rays shine over the preview; with p_markers, a small handle and the ID mark each.
+// Lights and god rays are drawn per pixel by the shader layers over the canvas (_draw_fx_layer). Here the
+// layers are asked to follow the canvas, and with p_markers a small handle and the ID mark each one.
 void StudioMapsPage::_draw_lights_and_rays(bool p_markers) {
-	const real_t world_scale = zoom;
-	const auto to_canvas = [&](const Vector2 &p_world) {
-		return p_world * zoom;
-	};
-	const Array rays = _get_entities(KIND_RAY);
-	for (int i = 0; i < rays.size(); i++) {
-		const Dictionary ray = rays[i];
-		const Vector2 origin = to_canvas(Vector2(_get_int(ray, "x", 0), _get_int(ray, "y", 0)));
-		StudioFx::draw_god_ray(canvas, origin, _get_float(ray, "angle", 15), _get_float(ray, "width", 220) * world_scale, _get_float(ray, "length", 700) * world_scale, StudioFx::get_color(ray, "color", Color(1.0, 0.95, 0.75)), _get_float(ray, "intensity", 0.7));
+	if (ray_fx_layer) {
+		ray_fx_layer->queue_redraw();
 	}
-	const Array lights = _get_entities(KIND_LIGHT);
-	for (int i = 0; i < lights.size(); i++) {
-		const Dictionary light = lights[i];
-		const Vector2 center = to_canvas(Vector2(_get_int(light, "x", 0), _get_int(light, "y", 0)));
-		StudioFx::draw_light(canvas, center, _get_float(light, "radius", 280) * world_scale, StudioFx::get_color(light, "color", Color(1.0, 0.85, 0.6)), _get_float(light, "intensity", 1.0));
+	if (light_fx_layer) {
+		light_fx_layer->queue_redraw();
 	}
 	if (!p_markers) {
 		return;
@@ -1922,6 +1943,28 @@ void StudioMapsPage::_draw_lights_and_rays(bool p_markers) {
 			if (font.is_valid()) {
 				canvas->draw_string(font, rect.get_end() + Vector2(2, 0) * EDSCALE, _get_string(entities[i], "id"), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, KIND_COLORS[kind]);
 			}
+		}
+	}
+}
+
+// One layer draws every god ray, the other every point light, with the Play tab's shaders.
+void StudioMapsPage::_draw_fx_layer(bool p_rays) {
+	if (!map_open) {
+		return;
+	}
+	CanvasItem *layer = p_rays ? ray_fx_layer : light_fx_layer;
+	const real_t world_scale = zoom;
+	const auto to_canvas = [&](const Vector2 &p_world) {
+		return p_world * zoom;
+	};
+	const Array entities = _get_entities(p_rays ? KIND_RAY : KIND_LIGHT);
+	for (int i = 0; i < entities.size(); i++) {
+		const Dictionary entity = entities[i];
+		const Vector2 at = to_canvas(Vector2(_get_int(entity, "x", 0), _get_int(entity, "y", 0)));
+		if (p_rays) {
+			StudioFx::draw_god_ray(layer, at, _get_float(entity, "angle", 15), _get_float(entity, "width", 220) * world_scale, _get_float(entity, "length", 700) * world_scale, StudioFx::get_color(entity, "color", Color(1.0, 0.95, 0.75)), _get_float(entity, "intensity", 0.7), _get_float(entity, "softness", 1.0), _get_float(entity, "dust", 0.4), _get_float(entity, "shimmer", 0.3));
+		} else {
+			StudioFx::draw_light(layer, at, _get_float(entity, "radius", 280) * world_scale, StudioFx::get_color(entity, "color", Color(1.0, 0.85, 0.6)), _get_float(entity, "intensity", 1.0), _get_float(entity, "softness", 1.0), StudioFx::get_light_style(entity));
 		}
 	}
 }
@@ -2180,7 +2223,10 @@ void StudioMapsPage::_entity_toggled(bool p_pressed, int p_kind, int p_field) {
 void StudioMapsPage::_entity_option_selected(int p_index, int p_kind, int p_field) {
 	const MapFieldSpec &field = _get_fields(p_kind).fields[p_field];
 	if (field.type == FIELD_CHARACTER || field.type == FIELD_SWITCH || field.type == FIELD_NPC) {
-		OptionButton *option = Object::cast_to<OptionButton>(entity_widgets[p_kind][p_field]);
+		OptionButton *option = p_field < entity_widgets[p_kind].size() ? Object::cast_to<OptionButton>(entity_widgets[p_kind][p_field]) : nullptr;
+		if (!option) {
+			return;
+		}
 		_set_entity_field(p_kind, p_field, String(option->get_item_metadata(p_index)));
 	} else {
 		_set_entity_field(p_kind, p_field, String(field.options).split(",")[p_index]);
@@ -3013,6 +3059,11 @@ StudioMapsPage::StudioMapsPage() {
 	canvas->connect(SceneStringName(gui_input), callable_mp(this, &StudioMapsPage::_canvas_gui_input));
 	canvas->connect(SceneStringName(mouse_exited), callable_mp(this, &StudioMapsPage::_canvas_mouse_exited));
 	canvas_scroll->add_child(canvas);
+	// Stage 4D: shader-drawn god rays and lights, then the atmosphere preview, over the canvas.
+	ray_fx_layer = StudioFx::add_light_layer(canvas, true);
+	ray_fx_layer->connect(SceneStringName(draw), callable_mp(this, &StudioMapsPage::_draw_fx_layer).bind(true));
+	light_fx_layer = StudioFx::add_light_layer(canvas, false);
+	light_fx_layer->connect(SceneStringName(draw), callable_mp(this, &StudioMapsPage::_draw_fx_layer).bind(false));
 	atmosphere_overlay = StudioFx::add_atmosphere_overlay(canvas);
 	// The canvas only draws the cells in view, so redraw when the view scrolls.
 	canvas_scroll->get_h_scroll_bar()->connect(SceneStringName(value_changed), callable_mp((CanvasItem *)canvas, &CanvasItem::queue_redraw).unbind(1));
@@ -3305,7 +3356,6 @@ StudioMapsPage::StudioMapsPage() {
 					check->connect(SceneStringName(toggled), callable_mp(this, &StudioMapsPage::_entity_toggled).bind(kind, i));
 					widget = check;
 				} break;
-				case FIELD_ENUM:
 				case FIELD_COLOR: {
 					ColorPickerButton *picker = memnew(ColorPickerButton);
 					picker->set_edit_alpha(false);
@@ -3313,6 +3363,7 @@ StudioMapsPage::StudioMapsPage() {
 					picker->connect("color_changed", callable_mp(this, &StudioMapsPage::_entity_color_changed).bind(kind, i));
 					widget = picker;
 				} break;
+				case FIELD_ENUM:
 				case FIELD_CHARACTER:
 				case FIELD_SWITCH:
 				case FIELD_NPC: {

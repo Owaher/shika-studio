@@ -48,7 +48,6 @@
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc: presets for ambience walkers and prop NPCs.
 #include "editor/plugins/studio_prop_pages.h"
 #include "editor/plugins/studio_canvas_fx.h"
-#include "scene/resources/canvas_item_material.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/audio/audio_stream_player.h"
 #include "scene/gui/aspect_ratio_container.h"
@@ -950,6 +949,7 @@ void StudioPlayPage::_update(double p_delta) {
 		_move_map_player(input, p_delta);
 	}
 	anim_time += p_delta;
+	reach_hint_time = MAX(real_t(0), reach_hint_time - real_t(p_delta));
 	if (fade_state == FADE_NONE && !dialogue_active && event_stack.is_empty() && !cutscene_player->is_visible()) {
 		_check_zones();
 	}
@@ -1451,6 +1451,9 @@ void StudioPlayPage::_canvas_draw() {
 
 void StudioPlayPage::_redraw_layers() {
 	canvas->queue_redraw();
+	if (ray_layer) {
+		ray_layer->queue_redraw();
+	}
 	if (light_layer) {
 		light_layer->queue_redraw();
 	}
@@ -1463,16 +1466,21 @@ Color StudioPlayPage::_light_tint(const Vector2 &p_world) const {
 	return StudioFx::light_tint_at(_get_array(area, "lights"), p_world, anim_time);
 }
 
-// Add-blended over the world (shaking with it), so lights brighten what's under them.
-void StudioPlayPage::_draw_light_layer() {
+void StudioPlayPage::_set_shake_transform(CanvasItem *p_layer) const {
+	if (shake_time > 0) {
+		const real_t strength = shake_power * 2 * (shake_time / MAX(real_t(0.01), shake_duration));
+		p_layer->draw_set_transform(Vector2(Math::sin(anim_time * 90.0), Math::cos(anim_time * 75.0)) * strength * EDSCALE);
+	}
+}
+
+// God rays: per-pixel shader beams (feathered sides, exponential fade, dust and shimmer animated by the
+// shader), add-blended over the world and shaking with it.
+void StudioPlayPage::_draw_ray_layer() {
 	if (!playing || mode == MODE_NONE) {
 		return;
 	}
 	const real_t scale = canvas->get_size().x / _get_view_size().x;
-	if (shake_time > 0) {
-		const real_t strength = shake_power * 2 * (shake_time / MAX(real_t(0.01), shake_duration));
-		light_layer->draw_set_transform(Vector2(Math::sin(anim_time * 90.0), Math::cos(anim_time * 75.0)) * strength * EDSCALE);
-	}
+	_set_shake_transform(ray_layer);
 	const Array rays = _get_array(area, "god_rays");
 	for (int i = 0; i < rays.size(); i++) {
 		if (rays[i].get_type() != Variant::DICTIONARY) {
@@ -1480,8 +1488,18 @@ void StudioPlayPage::_draw_light_layer() {
 		}
 		const Dictionary ray = rays[i];
 		const Vector2 origin = (Vector2(_get_int(ray, "x", 0), _get_int(ray, "y", 0)) - camera) * scale;
-		StudioFx::draw_god_ray(light_layer, origin, _get_float(ray, "angle", 15), _get_float(ray, "width", 220) * scale, _get_float(ray, "length", 700) * scale, StudioFx::get_color(ray, "color", Color(1.0, 0.95, 0.75)), _get_float(ray, "intensity", 0.7) * StudioFx::ray_shimmer(ray, anim_time, i));
+		StudioFx::draw_god_ray(ray_layer, origin, _get_float(ray, "angle", 15), _get_float(ray, "width", 220) * scale, _get_float(ray, "length", 700) * scale, StudioFx::get_color(ray, "color", Color(1.0, 0.95, 0.75)), _get_float(ray, "intensity", 0.7), _get_float(ray, "softness", 1.0), _get_float(ray, "dust", 0.4), _get_float(ray, "shimmer", 0.3));
 	}
+	ray_layer->draw_set_transform(Vector2());
+}
+
+// Point lights: per-pixel shader glows in their style and softness, flickering, add-blended.
+void StudioPlayPage::_draw_light_layer() {
+	if (!playing || mode == MODE_NONE) {
+		return;
+	}
+	const real_t scale = canvas->get_size().x / _get_view_size().x;
+	_set_shake_transform(light_layer);
 	const Array lights = _get_array(area, "lights");
 	for (int i = 0; i < lights.size(); i++) {
 		if (lights[i].get_type() != Variant::DICTIONARY) {
@@ -1489,7 +1507,7 @@ void StudioPlayPage::_draw_light_layer() {
 		}
 		const Dictionary light = lights[i];
 		const Vector2 center = (Vector2(_get_int(light, "x", 0), _get_int(light, "y", 0)) - camera) * scale;
-		StudioFx::draw_light(light_layer, center, _get_float(light, "radius", 280) * scale, StudioFx::get_color(light, "color", Color(1.0, 0.85, 0.6)), _get_float(light, "intensity", 1.0) * StudioFx::light_flicker(light, anim_time, i));
+		StudioFx::draw_light(light_layer, center, _get_float(light, "radius", 280) * scale, StudioFx::get_color(light, "color", Color(1.0, 0.85, 0.6)), _get_float(light, "intensity", 1.0) * StudioFx::light_flicker(light, anim_time, i), _get_float(light, "softness", 1.0), StudioFx::get_light_style(light));
 	}
 	light_layer->draw_set_transform(Vector2());
 }
@@ -1500,6 +1518,9 @@ void StudioPlayPage::_draw_hud() {
 	}
 	const Size2 size = hud_layer->get_size();
 	_draw_play_nameplates(size.x / _get_view_size().x);
+	if (reach_hint_time > 0 && !reach_hint_text.is_empty()) {
+		StudioFx::draw_nameplate(hud_layer, reach_hint_point + Vector2(0, 22) * EDSCALE, reach_hint_text, MIN(real_t(1), reach_hint_time) * 0.85, Rect2(Point2(), size));
+	}
 	if (story_fade > 0) {
 		hud_layer->draw_rect(Rect2(Point2(), size), Color(story_fade_color, story_fade * story_fade_color.a));
 	}
@@ -1514,34 +1535,27 @@ void StudioPlayPage::_draw_hud() {
 	}
 }
 
-// The interactable thing under the mouse: a shown cast member, a prop with Quick Talk, a door, or an
-// interact trigger. Its name shows next to the cursor: full when the player can reach it, faint (40%)
-// when not.
-// Nothing shows during dialogue, cutscenes, fades or events.
-void StudioPlayPage::_draw_play_nameplates(real_t p_scale) {
-	if (p_scale <= 0 || dialogue_active || cutscene_player->is_visible() || fade_state != FADE_NONE || !event_stack.is_empty()) {
-		return;
-	}
-	const Vector2 mouse = hud_layer->get_local_mouse_position();
-	if (!Rect2(Point2(), hud_layer->get_size()).has_point(mouse)) {
-		return;
-	}
-	const Vector2 world = mouse / p_scale + camera;
+bool StudioPlayPage::_can_point_and_click() const {
+	return playing && mode != MODE_NONE && !dialogue_active && !cutscene_player->is_visible() && fade_state == FADE_NONE && event_stack.is_empty();
+}
+
+// The interactable thing at p_world: a shown cast member, a prop with Quick Talk, a door, or an
+// interact trigger whose Switch condition matches. The smallest box wins, so a cast member beats the
+// zone it stands in.
+StudioPlayPage::HoverTarget StudioPlayPage::_pick_interactable(const Vector2 &p_world) const {
+	HoverTarget best;
 	const bool is_map = mode == MODE_MAP;
 	const real_t tile = MAX(1, _get_int(area, "tile_size", 48));
-	String best_name;
-	Rect2 best_rect;
-	real_t best_area = 0;
-	bool best_reach = false;
-	// The smallest box under the mouse wins, so a cast member beats the zone it stands in.
-	const auto consider = [&](const Rect2 &p_rect, const String &p_name, bool p_reach) {
-		if (p_name.is_empty() || !p_rect.has_point(world) || (!best_name.is_empty() && p_rect.get_area() >= best_area)) {
+	const auto consider = [&](int p_kind, int p_index, const String &p_actor, const Rect2 &p_rect, const String &p_name, bool p_reach) {
+		if (p_name.is_empty() || !p_rect.has_point(p_world) || (best.kind >= 0 && p_rect.get_area() >= best.rect.get_area())) {
 			return;
 		}
-		best_name = p_name;
-		best_rect = p_rect;
-		best_area = p_rect.get_area();
-		best_reach = p_reach;
+		best.kind = p_kind;
+		best.index = p_index;
+		best.actor = p_actor;
+		best.name = p_name;
+		best.rect = p_rect;
+		best.reach = p_reach;
 	};
 
 	for (const KeyValue<String, Actor> &E : actors) {
@@ -1563,7 +1577,7 @@ void StudioPlayPage::_draw_play_nameplates(real_t p_scale) {
 		}
 		const Vector2 offset = actor.feet - player_position;
 		const bool reach = is_map ? offset.length() <= tile * 1.5 : (Math::abs(offset.x) <= 150 && Math::abs(offset.y) <= 240);
-		consider(Rect2(actor.feet - Vector2(box_size.x * 0.5, box_size.y), box_size), name, reach);
+		consider(HOVER_CAST, -1, E.key, Rect2(actor.feet - Vector2(box_size.x * 0.5, box_size.y), box_size), name, reach);
 	}
 
 	const Array props = _get_array(area, "props");
@@ -1596,7 +1610,7 @@ void StudioPlayPage::_draw_play_nameplates(real_t p_scale) {
 		if (name.is_empty()) {
 			name = _get_string(prop, "id");
 		}
-		consider(Rect2(feet - Vector2(size.x * 0.5, size.y), size), name, _is_prop_in_reach(i, state));
+		consider(HOVER_PROP, i, String(), Rect2(feet - Vector2(size.x * 0.5, size.y), size), name, _is_prop_in_reach(i, state));
 	}
 
 	const Array exits = _get_array(area, "exits");
@@ -1613,7 +1627,7 @@ void StudioPlayPage::_draw_play_nameplates(real_t p_scale) {
 		if (_get_string(exit, "type") == "locked") {
 			name += TTR(" (locked)");
 		}
-		consider(_get_zone_rect(exit), name, _player_in_zone(exit));
+		consider(HOVER_EXIT, i, String(), _get_zone_rect(exit), name, _player_in_zone(exit));
 	}
 
 	const Array triggers = _get_array(area, "triggers");
@@ -1622,11 +1636,83 @@ void StudioPlayPage::_draw_play_nameplates(real_t p_scale) {
 			continue;
 		}
 		const String custom = _get_string(triggers[i], "display_name");
-		consider(_get_zone_rect(triggers[i]), custom.is_empty() ? _get_string(triggers[i], "id") : custom, _player_in_zone(triggers[i]));
+		consider(HOVER_TRIGGER, i, String(), _get_zone_rect(triggers[i]), custom.is_empty() ? _get_string(triggers[i], "id") : custom, _player_in_zone(triggers[i]));
 	}
+	return best;
+}
 
-	if (!best_name.is_empty()) {
-		StudioFx::draw_nameplate(hud_layer, mouse, best_name, best_reach ? 1.0 : 0.4, Rect2(Point2(), hud_layer->get_size()));
+// The name of the thing under the mouse, next to the cursor: full when the player can reach it, faint
+// (40%) when not.
+void StudioPlayPage::_draw_play_nameplates(real_t p_scale) {
+	if (p_scale <= 0 || !_can_point_and_click()) {
+		return;
+	}
+	const Vector2 mouse = hud_layer->get_local_mouse_position();
+	if (!Rect2(Point2(), hud_layer->get_size()).has_point(mouse)) {
+		return;
+	}
+	const HoverTarget target = _pick_interactable(mouse / p_scale + camera);
+	if (target.kind >= 0) {
+		StudioFx::draw_nameplate(hud_layer, mouse, target.name, target.reach ? 1.0 : 0.4, Rect2(Point2(), hud_layer->get_size()));
+	}
+}
+
+// Left-click on something in reach does what E / Enter / Space would do next to it: a cast member runs
+// the interact trigger it stands in, a prop runs its Quick Talk, a door transfers, a trigger fires. Out
+// of reach, a short note says so. The player turns to face it either way.
+void StudioPlayPage::_click_interact(const Vector2 &p_canvas_point) {
+	if (!_can_point_and_click()) {
+		return;
+	}
+	const real_t scale = canvas->get_size().x / _get_view_size().x;
+	if (scale <= 0) {
+		return;
+	}
+	const HoverTarget target = _pick_interactable(p_canvas_point / scale + camera);
+	if (target.kind < 0) {
+		return;
+	}
+	const Vector2 offset = Vector2(target.rect.get_center().x, target.rect.get_end().y) - player_position;
+	if (mode == MODE_MAP) {
+		facing = Math::abs(offset.x) > Math::abs(offset.y) ? (offset.x < 0 ? "left" : "right") : (offset.y < 0 ? "up" : "down");
+	} else if (offset.x != 0) {
+		facing = offset.x < 0 ? "left" : "right";
+	}
+	if (!target.reach) {
+		reach_hint_text = vformat(TTR("%s is out of reach. Walk closer."), target.name);
+		reach_hint_point = p_canvas_point;
+		reach_hint_time = 1.6;
+		return;
+	}
+	switch (target.kind) {
+		case HOVER_CAST: {
+			const Actor *actor = actors.getptr(target.actor);
+			const Array triggers = _get_array(area, "triggers");
+			for (int i = 0; i < triggers.size() && actor; i++) {
+				if (triggers[i].get_type() == Variant::DICTIONARY && _get_string(triggers[i], "type") == "interact" && _condition_met(triggers[i]) && _get_zone_rect(triggers[i]).has_point(actor->feet - Vector2(0, 1))) {
+					_fire_trigger(triggers[i], false);
+					return;
+				}
+			}
+			reach_hint_text = vformat(TTR("%s has nothing to say right now."), target.name);
+			reach_hint_point = p_canvas_point;
+			reach_hint_time = 1.6;
+		} break;
+		case HOVER_PROP:
+			_start_prop_talk(target.index);
+			break;
+		case HOVER_EXIT: {
+			const Array exits = _get_array(area, "exits");
+			if (target.index >= 0 && target.index < exits.size()) {
+				_take_exit(exits[target.index]);
+			}
+		} break;
+		case HOVER_TRIGGER: {
+			const Array triggers = _get_array(area, "triggers");
+			if (target.index >= 0 && target.index < triggers.size()) {
+				_fire_trigger(triggers[target.index], false);
+			}
+		} break;
 	}
 }
 
@@ -1944,7 +2030,25 @@ void StudioPlayPage::_draw_mood(real_t p_scale) {
 void StudioPlayPage::_canvas_gui_input(const Ref<InputEvent> &p_event) {
 	const Ref<InputEventMouseButton> mb = p_event;
 	if (mb.is_valid() && mb->is_pressed()) {
+		// The first click only takes focus ("Click here to control the player"); later left-clicks act.
+		const bool had_focus = canvas->has_focus();
 		canvas->grab_focus();
+		if (!playing || !had_focus || mb->get_button_index() != MouseButton::LEFT) {
+			return;
+		}
+		if (cutscene_player->is_visible()) {
+			if (cutscene_skippable) {
+				cutscene_player->stop(); // Like E / Enter / Space.
+				_log(TTR("Cutscene skipped."), LOG_FX);
+			}
+		} else if (dialogue_active) {
+			if (!awaiting_choice) {
+				_advance(); // Finishes the typing line, else shows the next one; choices stay buttons.
+			}
+		} else {
+			_click_interact(mb->get_position());
+		}
+		canvas->accept_event();
 		return;
 	}
 	const Ref<InputEventKey> key = p_event;
@@ -4161,16 +4265,12 @@ StudioPlayPage::StudioPlayPage() {
 	canvas->connect(SceneStringName(focus_entered), callable_mp((CanvasItem *)canvas, &CanvasItem::queue_redraw));
 	canvas->connect(SceneStringName(focus_exited), callable_mp((CanvasItem *)canvas, &CanvasItem::queue_redraw));
 	frame->add_child(canvas);
-	// Stage 4D: add-blended lights, then the atmosphere shader, then the sharp HUD, all over the canvas.
-	light_layer = memnew(Control);
-	light_layer->set_mouse_filter(MOUSE_FILTER_IGNORE);
-	Ref<CanvasItemMaterial> additive;
-	additive.instantiate();
-	additive->set_blend_mode(CanvasItemMaterial::BLEND_MODE_ADD);
-	light_layer->set_material(additive);
+	// Stage 4D: shader-drawn god rays and lights (add-blended), then the atmosphere shader, then the
+	// sharp HUD, all over the canvas.
+	ray_layer = StudioFx::add_light_layer(canvas, true);
+	ray_layer->connect(SceneStringName(draw), callable_mp(this, &StudioPlayPage::_draw_ray_layer));
+	light_layer = StudioFx::add_light_layer(canvas, false);
 	light_layer->connect(SceneStringName(draw), callable_mp(this, &StudioPlayPage::_draw_light_layer));
-	canvas->add_child(light_layer);
-	light_layer->set_anchors_and_offsets_preset(PRESET_FULL_RECT);
 	atmosphere_overlay = StudioFx::add_atmosphere_overlay(canvas);
 	hud_layer = memnew(Control);
 	hud_layer->set_mouse_filter(MOUSE_FILTER_IGNORE);

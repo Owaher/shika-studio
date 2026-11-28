@@ -493,18 +493,35 @@ Lights and god rays (resolved 2026-11-28, Stage 4D Part 1)
   - `id` (`light_<n>`), `x`, `y`
   - `color` (`rrggbb`, default `ffd9a0`, edited with a color button)
   - `radius` (16-4000 px, default 280) and `intensity` (0-2, default 1)
+  - `softness` (0.1-2.0, default 1.0): higher widens and softens the falloff
+  - `style`: `smooth` (the default: a smooth falloff to zero at the radius), `warm_glow` (a wide exponential halo that warms toward its edge) or `spotlight` (an even pool with a soft rim)
   - `flicker_speed` (0-10) and `flicker_amount` (0-1), both default 0
   - `affect_characters` (**Tint Characters**, default on)
 - God rays shine from (x, y), and new ones in scenes start at the top. Fields:
   - `id` (`ray_<n>`), `x`, `y`
   - `angle` (degrees from straight down, -180 to 180, positive leans right, default 15)
   - `width` (8-4000 px, default 220) and `length` (16-8000 px, default 700)
-  - `color` (default `fff2c0`), `intensity` (0-2, default 0.7) and `shimmer` (0-1, default 0.3)
-- Editors: lights draw as soft round glows and rays as beams that widen and fade along their length. Each has a small handle with its ID; rays add a tick showing their direction. In Story the handles are hit-tested first for the right-click menu.
+  - `color` (default `fff2c0`), `intensity` (0-2, default 0.7) and `shimmer` (0-1, default 0.3: a slow pulse, as through moving leaves)
+  - `softness` (0.1-2.0, default 1.0): softer sides and a longer fade
+  - `dust` (0-1, default 0.4): light streaks down the shaft and floating motes
+- Rendering: lights and rays are drawn per pixel by shaders, add-blended, the same in the Story and Maps previews and in Play. There are two layers over the view, rays and then lights, under the atmosphere overlay.
+  - Each light or ray is one quad, with its settings packed into the quad's UVs.
+  - Lights: the style's falloff plus a soft hotspot in the middle, with no banding.
+  - Rays: a rectangle the shader tapers from 30% to full width, with feathered sides, a soft start, an exponential fade into the air, and drifting streaks and dust motes. Dust and shimmer animate in the shader.
+- Editors: each light and ray has a small handle with its ID, and rays add a tick showing their direction. In Story the handles are hit-tested first for the right-click menu.
 - Play:
-  - Lights and rays draw on an add-blended layer over the world, so they brighten what's under them, and they shake with the camera.
-  - Lights flicker by `flicker_speed` / `flicker_amount`, and rays pulse by `shimmer`.
+  - Lights and rays shake with the camera.
+  - Lights flicker by `flicker_speed` / `flicker_amount`.
   - A light with Tint Characters tints the cast members, prop NPCs, ambience walkers and player standing inside its radius toward its color, by up to 60%, strongest at the center and weighted by intensity and flicker.
+
+Play mouse controls (resolved 2026-11-28, Stage 4D Part 1)
+- The first click on the game view only takes keyboard focus ("Click here to control the player"). After that, left-clicks act:
+  - During dialogue: a click advances like E / Enter / Space. It finishes the line being typed (unless it's unskippable), else shows the next one. Choices still need their buttons or 1-9.
+  - During a skippable cutscene: a click skips it, like the keys.
+  - Otherwise, on an interactable thing (the same targets as the hover nameplates), the player turns to face it, then:
+    - in reach: a prop runs its Quick Talk, a door transfers (or shows its locked message), an interact trigger fires, and a cast member fires the interact trigger it stands in. A cast member without one shows "<name> has nothing to say right now".
+    - out of reach: "<name> is out of reach. Walk closer." shows next to the cursor for about 1.5 seconds, fading. The player doesn't walk there.
+- Clicks do nothing during fades or while an event runs. Keyboard controls are unchanged.
 
 Atmosphere effects (resolved 2026-11-28, Stage 4D Part 1)
 - Scenes and maps have `atmo_blur`, `atmo_heat` and `atmo_grain` (0-1, default 0, written only above 0). They're edited as **Blur**, **Heat Shimmer** and **Film Grain** in an **Atmosphere** section, after Scene & Audio on Story and Map Settings on Maps.

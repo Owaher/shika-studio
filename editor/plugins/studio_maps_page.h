@@ -300,6 +300,9 @@ private:
 	String _entity_display_name(int p_kind, const Dictionary &p_entity) const;
 	void _draw_nameplates();
 	void _draw_lights_and_rays(bool p_markers);
+	Control *ray_fx_layer = nullptr; // Shader-drawn god rays over the canvas (StudioFx::add_light_layer).
+	Control *light_fx_layer = nullptr; // Shader-drawn point lights over the canvas.
+	void _draw_fx_layer(bool p_rays);
 	void _fill_atmosphere_fields();
 	void _atmosphere_changed(double p_value);
 	void _entity_color_changed(const Color &p_color, int p_kind, int p_field);

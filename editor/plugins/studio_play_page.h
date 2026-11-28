@@ -434,11 +434,37 @@ class StudioPlayPage : public HBoxContainer {
 	// Stage 4D Part 1 (see STUDIO_SPEC.md, "Hover nameplates", "Lights and god rays", "Atmosphere effects").
 	// Over the canvas, in this order: lights and god rays (add-blended), the atmosphere shader, then the
 	// HUD (fades, nameplates, the focus hint), which stays sharp.
-	Control *light_layer = nullptr;
+	Control *ray_layer = nullptr; // Shader-drawn god rays (StudioFx::add_light_layer).
+	Control *light_layer = nullptr; // Shader-drawn point lights.
 	Control *atmosphere_overlay = nullptr;
 	Control *hud_layer = nullptr;
 	Dictionary door_titles; // Door ID -> the title of the area it's in, for door nameplates.
 	void _draw_light_layer();
+	void _draw_ray_layer();
+	void _set_shake_transform(CanvasItem *p_layer) const; // The camera shake, for a layer over the canvas.
+
+	// Hover and click targets in Play: a shown cast member, a prop with Quick Talk, a door, or an
+	// interact trigger (the smallest box under the mouse).
+	enum HoverKind {
+		HOVER_CAST,
+		HOVER_PROP,
+		HOVER_EXIT,
+		HOVER_TRIGGER,
+	};
+	struct HoverTarget {
+		int kind = -1;
+		int index = -1; // Into props, exits or triggers.
+		String actor; // The cast member's character ID.
+		String name;
+		Rect2 rect; // World pixels.
+		bool reach = false;
+	};
+	HoverTarget _pick_interactable(const Vector2 &p_world) const;
+	bool _can_point_and_click() const; // No dialogue, cutscene, fade or running event.
+	void _click_interact(const Vector2 &p_canvas_point);
+	String reach_hint_text; // "Out of reach" note near the cursor after clicking something too far away.
+	Vector2 reach_hint_point;
+	real_t reach_hint_time = 0;
 	void _draw_hud();
 	void _draw_play_nameplates(real_t p_scale);
 	Color _light_tint(const Vector2 &p_world) const; // Lights with Tint Characters, at a character's feet.
