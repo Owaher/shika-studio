@@ -40,6 +40,7 @@ class ConfirmationDialog;
 class EditorFileDialog;
 class GridContainer;
 class ItemList;
+class StudioFolderTree;
 class Label;
 class LineEdit;
 class OptionButton;
@@ -128,7 +129,7 @@ class StudioCharactersPage : public HBoxContainer {
 	BrowseTarget browse_target = BROWSE_STORY_SHEET;
 
 	// Left column.
-	ItemList *character_list = nullptr;
+	StudioFolderTree *character_tree = nullptr; // With folders (see STUDIO_SPEC.md, "Folders and sorting").
 	Button *new_character_button = nullptr;
 	Button *delete_character_button = nullptr;
 	Label *status_label = nullptr;
@@ -185,6 +186,9 @@ class StudioCharactersPage : public HBoxContainer {
 	// Roster.
 	void _load_from_disk();
 	void _rebuild_character_list();
+	void _move_characters(const PackedInt32Array &p_indices, const String &p_folder);
+	void _duplicate_characters(const PackedInt32Array &p_indices); // The tree's Duplicate (Ctrl+D).
+	void _delete_characters(const PackedInt32Array &p_indices); // The tree's Delete, already confirmed.
 	void _select_character(int p_index);
 	void _character_selected(int p_index);
 	void _new_character();

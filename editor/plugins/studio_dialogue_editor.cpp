@@ -40,6 +40,7 @@
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
+#include "editor/plugins/studio_folder_tree.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/audio/audio_stream_player.h"
 #include "scene/gui/button.h"
@@ -357,6 +358,8 @@ Array StudioDialogueEditor::list_dialogues() {
 		entry["notes"] = data.is_empty() ? TTR("(This file can't be read.)") : _get_string(data, "notes");
 		const Variant script = data.get("script", Array());
 		entry["script"] = script.get_type() == Variant::ARRAY ? Array(script) : Array();
+		entry["folder"] = _get_string(data, "folder");
+		entry["created"] = StudioFolders::get_created(data, int64_t(FileAccess::get_modified_time(path)));
 		result.push_back(entry);
 	}
 	return result;
@@ -410,15 +413,21 @@ PackedStringArray StudioDialogueEditor::find_events_using(const String &p_title)
 
 void StudioDialogueEditor::_refresh_dialogue_list() {
 	dialogue_files.clear();
-	dialogue_list->clear();
 	const bool folder_exists = DirAccess::dir_exists_absolute(DIALOGUE_DIR);
 	const Array dialogues = list_dialogues();
+	Array entries;
 	for (int i = 0; i < dialogues.size(); i++) {
-		const Dictionary entry = dialogues[i];
-		dialogue_files.push_back(entry["path"]);
-		dialogue_list->add_item(entry["title"]);
-		dialogue_list->set_item_tooltip(dialogue_list->get_item_count() - 1, entry["path"]);
+		const Dictionary dialogue_entry = dialogues[i];
+		dialogue_files.push_back(dialogue_entry["path"]);
+		Dictionary entry;
+		entry["label"] = dialogue_entry["title"];
+		entry["key"] = dialogue_entry["path"];
+		entry["folder"] = dialogue_entry["folder"];
+		entry["created"] = dialogue_entry["created"];
+		entry["tooltip"] = dialogue_entry["path"];
+		entries.push_back(entry);
 	}
+	dialogue_tree->set_entries(entries);
 	new_button->set_disabled(!folder_exists);
 	if (!folder_exists) {
 		_set_status(TTR("There's no res://dialogue folder yet. Use \"Initialize Installment\" in the bar above."));
@@ -427,12 +436,135 @@ void StudioDialogueEditor::_refresh_dialogue_list() {
 }
 
 void StudioDialogueEditor::_select_loaded_in_list() {
-	dialogue_list->deselect_all();
-	const int index = dialogue_files.find(loaded_path);
-	if (!loaded_path.is_empty() && index >= 0) {
-		dialogue_list->select(index);
-		dialogue_list->ensure_current_is_visible();
+	dialogue_tree->select_index(loaded_path.is_empty() ? -1 : dialogue_files.find(loaded_path));
+}
+
+// Moving writes "folder" straight to each file; the open dialogue gets it in memory too, so its other
+// unsaved edits stay unsaved and a later save keeps the folder.
+static String _write_dialogue_json(const String &p_path, const Dictionary &p_data) {
+	Error err = OK;
+	Ref<FileAccess> file = FileAccess::open(p_path, FileAccess::WRITE, &err);
+	if (file.is_null() || !file->store_string(JSON::stringify(p_data, "\t", false) + "\n")) {
+		return vformat(TTR("Couldn't write %s (error %d)."), p_path, file.is_null() ? err : ERR_FILE_CANT_WRITE);
 	}
+	file->close();
+	if (EditorFileSystem::get_singleton()) {
+		EditorFileSystem::get_singleton()->update_file(p_path);
+	}
+	return String();
+}
+
+// Copies each dialogue with "<Title> (Copy)" (then "(Copy 2)", ...) as its title, which is its ID, saved
+// to the file that title names. An open dialogue's unsaved edits aren't copied.
+void StudioDialogueEditor::_duplicate_dialogues(const PackedInt32Array &p_indices) {
+	PackedStringArray made;
+	PackedStringArray errors;
+	bool unsaved = false;
+	for (int index : p_indices) {
+		if (index < 0 || index >= dialogue_files.size()) {
+			continue;
+		}
+		const String path = dialogue_files[index];
+		Dictionary data = _read_json_object(path);
+		if (data.is_empty()) {
+			errors.push_back(vformat(TTR("%s can't be read, so it wasn't copied."), path));
+			continue;
+		}
+		const String old_title = _get_string(data, "title").is_empty() ? path.get_file().get_basename() : _get_string(data, "title");
+		String title = vformat(TTR("%s (Copy)"), old_title);
+		for (int n = 2; !find_dialogue_path(title).is_empty() || FileAccess::exists(String(DIALOGUE_DIR).path_join(slugify_title(title) + ".json")); n++) {
+			title = vformat(TTR("%s (Copy %d)"), old_title, n);
+		}
+		data["title"] = title;
+		data["created"] = StudioFolders::now();
+		const String new_path = String(DIALOGUE_DIR).path_join(slugify_title(title) + ".json");
+		const String error = _write_dialogue_json(new_path, data);
+		if (error.is_empty()) {
+			made.push_back(title);
+			unsaved = unsaved || (dirty && path == loaded_path);
+		} else {
+			errors.push_back(error);
+		}
+	}
+	_refresh_dialogue_list();
+	String status = vformat(TTR("Duplicated %d dialogue(s): %s"), made.size(), String(", ").join(made));
+	if (unsaved) {
+		status += "\n" + TTR("The open dialogue's unsaved edits weren't copied; the copy is its saved file.");
+	}
+	if (!errors.is_empty()) {
+		status += "\n" + String("\n").join(errors);
+	}
+	_set_status(status);
+}
+
+// Deletes each dialogue file (to the system trash when it can). The open dialogue closes if deleted.
+void StudioDialogueEditor::_delete_dialogues(const PackedInt32Array &p_indices) {
+	PackedStringArray paths;
+	for (int index : p_indices) {
+		if (index >= 0 && index < dialogue_files.size()) {
+			paths.push_back(dialogue_files[index]);
+		}
+	}
+	PackedStringArray deleted;
+	PackedStringArray errors;
+	int referenced = 0;
+	for (const String &path : paths) {
+		const String title = _get_string(_read_json_object(path), "title");
+		const String error = StudioAreas::remove(path);
+		if (error.is_empty()) {
+			deleted.push_back(path);
+			referenced += title.is_empty() ? 0 : find_events_using(title).size();
+		} else {
+			errors.push_back(error);
+		}
+	}
+	if (dialogue_open && !loaded_path.is_empty() && deleted.has(loaded_path)) {
+		dialogue = Dictionary();
+		loaded_path = String();
+		loaded_title = String();
+		dialogue_open = false;
+		_set_dirty(false);
+		_fill_fields();
+	}
+	_refresh_dialogue_list();
+	String status = vformat(TTR("Deleted %d dialogue(s)."), deleted.size());
+	if (referenced > 0) {
+		status += "\n" + vformat(TTR("%d event command(s) still name a deleted title. Update them in the Events tab."), referenced);
+	}
+	if (!errors.is_empty()) {
+		status += "\n" + String("\n").join(errors);
+	}
+	_set_status(status);
+}
+
+void StudioDialogueEditor::_move_dialogues(const PackedInt32Array &p_indices, const String &p_folder) {
+	PackedStringArray errors;
+	int moved = 0;
+	for (int index : p_indices) {
+		if (index < 0 || index >= dialogue_files.size()) {
+			continue;
+		}
+		const String path = dialogue_files[index];
+		if (dialogue_open && path == loaded_path) {
+			if (p_folder.is_empty()) {
+				dialogue.erase("folder");
+			} else {
+				dialogue["folder"] = p_folder;
+			}
+		}
+		const String error = StudioFolders::set_file_folder(path, p_folder);
+		if (error.is_empty()) {
+			moved++;
+		} else {
+			errors.push_back(error);
+		}
+	}
+	_refresh_dialogue_list();
+	String status = p_folder.is_empty() ? vformat(TTR("Moved %d dialogue(s) out of their folder."), moved) : vformat(TTR("Moved %d dialogue(s) to %s."), moved, p_folder);
+	if (!errors.is_empty()) {
+		status += "\n" + String("\n").join(errors);
+	}
+	_set_status(status);
 }
 
 void StudioDialogueEditor::_open_dialogue_file(const String &p_path) {
@@ -510,6 +642,7 @@ void StudioDialogueEditor::_create_dialogue(const String &p_title) {
 	dialogue["lock_movement"] = true;
 	dialogue["notes"] = "";
 	dialogue["script"] = script;
+	dialogue["created"] = StudioFolders::now(); // For the Most Recent sort.
 
 	loaded_path = String();
 	loaded_title = String();
@@ -1589,10 +1722,16 @@ StudioDialogueEditor::StudioDialogueEditor() {
 	list_heading->set_text(TTRC("Dialogues"));
 	left->add_child(list_heading);
 
-	dialogue_list = memnew(ItemList);
-	dialogue_list->set_v_size_flags(SIZE_EXPAND_FILL);
-	dialogue_list->connect(SceneStringName(item_selected), callable_mp(this, &StudioDialogueEditor::_dialogue_list_selected));
-	left->add_child(dialogue_list);
+	dialogue_tree = memnew(StudioFolderTree);
+	dialogue_tree->set_v_size_flags(SIZE_EXPAND_FILL);
+	dialogue_tree->set_tooltip_text(TTRC("Ctrl+Click or Shift+Click selects several dialogues; drag them onto a folder."));
+	dialogue_tree->connect("entry_selected", callable_mp(this, &StudioDialogueEditor::_dialogue_list_selected));
+	dialogue_tree->connect("move_requested", callable_mp(this, &StudioDialogueEditor::_move_dialogues));
+	dialogue_tree->connect("duplicate_requested", callable_mp(this, &StudioDialogueEditor::_duplicate_dialogues));
+	dialogue_tree->connect("delete_requested", callable_mp(this, &StudioDialogueEditor::_delete_dialogues));
+	dialogue_tree->set_delete_confirmation(true, TTRC("The files go to the system trash. Events that name these titles will need another dialogue, and a deleted open dialogue's unsaved edits are lost."));
+	dialogue_tree->set_list_key("dialogue");
+	left->add_child(dialogue_tree);
 
 	new_button = memnew(Button);
 	new_button->set_text(TTRC("+ New Dialogue"));

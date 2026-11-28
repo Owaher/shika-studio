@@ -47,11 +47,14 @@ class StudioDatabasePage;
 class StudioDialogueEditor;
 class StudioEventsPage;
 class StudioMapsPage;
+class StudioNpcGenerator;
 class StudioPlayPage;
 class StudioProblemChecker;
+class StudioSearch;
 class StudioStoryPage;
 class StyleBoxFlat;
 class TabBar;
+class TabContainer;
 class VBoxContainer;
 
 // The shared Studio look (see STUDIO_SPEC.md, "Studio UI conventions"), used by every Studio page.
@@ -83,6 +86,57 @@ PackedStringArray find_door_conflicts(const Array &p_exits, const PackedStringAr
 // own file layout). Returns an error message, or an empty string.
 String add_door_to_file(const String &p_area_path, const Dictionary &p_door);
 } // namespace StudioDoors
+
+// Scene and map file management (see STUDIO_SPEC.md, "Scene and map management"), shared by the Story
+// and Maps tabs. Each writes through the tab's own writer, so maps keep their one-row-per-line grids.
+namespace StudioAreas {
+// The parsed area file, or an empty Dictionary when it can't be read.
+Dictionary read(const String &p_path);
+// Writes p_data to a scene or map file (chosen by p_path's folder).
+Error write(const String &p_path, const Dictionary &p_data);
+// Sets the area's "folder" (erased when empty) on disk. Returns an error message, or an empty string.
+String set_folder(const String &p_path, const String &p_folder);
+// Renames the area to p_new_id: writes <dir>/<p_new_id>.json with the new "id", removes the old file,
+// and points older exits' target_scene / target_id and test presets' area_id at the new ID. Returns an
+// error message (nothing changed), or an empty string with r_report describing what was updated.
+String rename(const String &p_path, const String &p_new_id, String &r_new_path, String &r_report);
+// Copies the area to a new ID (<id>_copy, _copy_2, ...) with fresh Door and Trigger IDs that no area
+// uses; its own target_door links follow the renamed doors. Returns an error message, or "".
+String duplicate(const String &p_path, String &r_new_path, String &r_report);
+// Moves the area file to the system trash (or deletes it). Returns an error message, or "".
+String remove(const String &p_path);
+// How many doors in other areas lead into p_paths' doors.
+int count_incoming_links(const PackedStringArray &p_paths);
+} // namespace StudioAreas
+
+// The Rename, Duplicate and Delete actions with their dialogs, shared by the Story and Maps tabs.
+class StudioAreaActions : public Node {
+	GDCLASS(StudioAreaActions, Node);
+
+	String noun; // "scene" or "map", for messages.
+	Callable unsaved_callback; // (path) -> bool: a Studio tab has unsaved edits to that file.
+	Callable done_callback; // (old_path, new_path, status): new_path is "" when deleted, old_path "" when created.
+
+	ConfirmationDialog *rename_dialog = nullptr;
+	LineEdit *rename_edit = nullptr;
+	Label *rename_error = nullptr;
+	ConfirmationDialog *delete_dialog = nullptr;
+	String rename_path;
+	PackedStringArray delete_paths;
+
+	void _rename_text_changed(const String &p_text);
+	String _check_new_id(const String &p_id) const;
+	void _rename_confirmed();
+	void _delete_confirmed();
+
+public:
+	void setup(const String &p_noun, const Callable &p_unsaved, const Callable &p_done);
+	void request_rename(const String &p_path);
+	void duplicate(const String &p_path);
+	void request_delete(const PackedStringArray &p_paths);
+
+	StudioAreaActions();
+};
 
 // The Exit popup's Target Area and Target Door dropdowns and Create Return Door button, shared by
 // the Story and Maps tabs. It never edits data itself; the owner gets callbacks.
@@ -139,6 +193,7 @@ class StudioEditorPlugin : public EditorPlugin {
 	Button *save_all_button = nullptr;
 	Button *problems_button = nullptr;
 	StudioProblemChecker *problem_checker = nullptr;
+	StudioSearch *search = nullptr; // Studio-wide search (Ctrl+F).
 	Label *save_status_label = nullptr; // The last Save All result; the full summary is its tooltip.
 	Button *advanced_button = nullptr;
 	Vector<Control *> pages;
@@ -152,8 +207,11 @@ class StudioEditorPlugin : public EditorPlugin {
 	// Assets page: one status line per installment folder.
 	Vector<Label *> folder_status_labels;
 
-	// Characters page: Character & Sprite Setup editor.
+	// Characters page: two sub-tabs, Cast (the Character & Sprite Setup editor, characters.json) and
+	// NPC Generator (npc_presets.json).
+	TabContainer *characters_tabs = nullptr;
 	StudioCharactersPage *characters_page = nullptr;
+	StudioNpcGenerator *npc_generator = nullptr;
 
 	// Story page: Sidescroller Scene & Layer Builder.
 	StudioStoryPage *story_page = nullptr;

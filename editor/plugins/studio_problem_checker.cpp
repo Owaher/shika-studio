@@ -473,9 +473,15 @@ void StudioProblemChecker::_item_activated() {
 	if (!item || !reveal_callback.is_valid()) {
 		return;
 	}
-	const int index = item->get_metadata(0);
-	if (index >= 0 && index < problems.size()) {
-		reveal_callback.call(problems[index]);
+	if (item->get_metadata(0).get_type() != Variant::INT) {
+		return;
+	}
+	callable_mp(this, &StudioProblemChecker::_reveal_index).call_deferred(int(item->get_metadata(0)));
+}
+
+void StudioProblemChecker::_reveal_index(int p_index) {
+	if (reveal_callback.is_valid() && p_index >= 0 && p_index < problems.size()) {
+		reveal_callback.call(problems[p_index]);
 	}
 }
 

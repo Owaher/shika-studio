@@ -40,6 +40,7 @@ class ItemList;
 class Label;
 class LineEdit;
 class SpinBox;
+class StudioFolderTree;
 class TextEdit;
 class TextureRect;
 
@@ -102,7 +103,7 @@ private:
 	// Left column: registries. Center column: entries.
 	ItemList *registry_list = nullptr;
 	Label *entries_heading = nullptr;
-	ItemList *entry_list = nullptr;
+	StudioFolderTree *entry_tree = nullptr; // With folders (see STUDIO_SPEC.md, "Folders and sorting").
 	Button *insert_button = nullptr;
 	Button *delete_button = nullptr;
 	Label *status_label = nullptr;
@@ -155,6 +156,9 @@ private:
 	// Lists.
 	void _registry_selected(int p_index);
 	void _rebuild_entry_list();
+	void _move_entries(const PackedInt32Array &p_indices, const String &p_folder);
+	void _duplicate_entries(const PackedInt32Array &p_indices); // The tree's Duplicate (Ctrl+D).
+	void _delete_entries(const PackedInt32Array &p_indices); // The tree's Delete, already confirmed.
 	void _select_entry(int p_index);
 	void _entry_selected(int p_index);
 	void _fill_fields();
@@ -191,6 +195,8 @@ protected:
 
 public:
 	void set_installment_id(const String &p_installment_id);
+	// Search and Problem Checker: shows the p_registry list and selects the entry whose ID is p_entry_id.
+	void reveal(int p_registry, const String &p_entry_id);
 
 	// Studio > Save All (Ctrl+S): saves every registry file with unsaved edits. Returns false when
 	// saving was refused (the reason is already shown); r_summary gets the status line of what was saved.

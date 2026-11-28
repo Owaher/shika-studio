@@ -47,6 +47,7 @@ class LineEdit;
 class TextEdit;
 class TextureRect;
 class Timer;
+class StudioFolderTree;
 class Tree;
 
 // Studio > Dialogue: edits res://dialogue/<slug>.json, one conversation per file. The Title is the
@@ -110,7 +111,7 @@ class StudioDialogueEditor : public HBoxContainer {
 	FileAction file_action = FILE_EXPORT_TXT;
 
 	// Left column: dialogue browser and Quick Access outline.
-	ItemList *dialogue_list = nullptr;
+	StudioFolderTree *dialogue_tree = nullptr; // With folders (see STUDIO_SPEC.md, "Folders and sorting").
 	Button *new_button = nullptr;
 	Button *export_button = nullptr;
 	Button *import_button = nullptr;
@@ -181,6 +182,9 @@ class StudioDialogueEditor : public HBoxContainer {
 	// Dialogue files.
 	void _refresh_dialogue_list();
 	void _select_loaded_in_list();
+	void _move_dialogues(const PackedInt32Array &p_indices, const String &p_folder);
+	void _duplicate_dialogues(const PackedInt32Array &p_indices); // The tree's Duplicate (Ctrl+D).
+	void _delete_dialogues(const PackedInt32Array &p_indices); // The tree's Delete, already confirmed.
 	void _open_dialogue_file(const String &p_path);
 	void _create_dialogue(const String &p_title);
 	String _next_free_title() const;

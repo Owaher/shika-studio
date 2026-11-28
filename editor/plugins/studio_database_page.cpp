@@ -39,6 +39,7 @@
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
+#include "editor/plugins/studio_folder_tree.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/button.h"
@@ -46,6 +47,7 @@
 #include "scene/gui/dialogs.h"
 #include "scene/gui/grid_container.h"
 #include "scene/gui/item_list.h"
+#include "scene/gui/tree.h"
 #include "scene/gui/label.h"
 #include "scene/gui/line_edit.h"
 #include "scene/gui/panel_container.h"
@@ -341,8 +343,10 @@ void StudioDatabasePage::_load_all() {
 		}
 	}
 
-	// Flags and counters: id -> default maps, with descriptions beside them.
+	// Flags and counters: id -> default maps, with descriptions and folders beside them.
 	const Dictionary descriptions = files[FILE_FLAGS].get("descriptions", Dictionary());
+	const Variant folders_value = files[FILE_FLAGS].get("folders", Dictionary());
+	const Dictionary folders = folders_value.get_type() == Variant::DICTIONARY ? Dictionary(folders_value) : Dictionary();
 	for (int r = REG_FLAGS; r <= REG_COUNTERS; r++) {
 		entries[r] = Array();
 		const char *key = r == REG_FLAGS ? "flags" : "counters";
@@ -350,6 +354,8 @@ void StudioDatabasePage::_load_all() {
 		const Dictionary map = map_value.get_type() == Variant::DICTIONARY ? Dictionary(map_value) : Dictionary();
 		const Variant notes_value = descriptions.get(key, Dictionary());
 		const Dictionary notes = notes_value.get_type() == Variant::DICTIONARY ? Dictionary(notes_value) : Dictionary();
+		const Variant folder_map_value = folders.get(key, Dictionary());
+		const Dictionary folder_map = folder_map_value.get_type() == Variant::DICTIONARY ? Dictionary(folder_map_value) : Dictionary();
 		const Array keys = map.keys();
 		for (int i = 0; i < keys.size(); i++) {
 			Dictionary row;
@@ -361,6 +367,10 @@ void StudioDatabasePage::_load_all() {
 				row["default"] = (value.get_type() == Variant::INT || value.get_type() == Variant::FLOAT) ? int(value) : 0;
 			}
 			row["description"] = _db_string(notes, keys[i]);
+			const String folder = _db_string(folder_map, keys[i]);
+			if (!folder.is_empty()) {
+				row["folder"] = folder;
+			}
 			entries[r].push_back(row);
 		}
 	}
@@ -474,20 +484,34 @@ bool StudioDatabasePage::_save_database() {
 		data["schema_version"] = int(data.get("schema_version", DB_SCHEMA_VERSION));
 		if (f == FILE_FLAGS) {
 			Dictionary descriptions = data.get("descriptions", Dictionary());
+			Dictionary folders;
+			bool any_folder = false;
 			for (int r = REG_FLAGS; r <= REG_COUNTERS; r++) {
 				Dictionary map;
 				Dictionary notes;
+				Dictionary folder_map;
 				for (int i = 0; i < entries[r].size(); i++) {
 					const Dictionary row = entries[r][i];
 					map[row["id"]] = row["default"];
 					if (!_db_string(row, "description").is_empty()) {
 						notes[row["id"]] = row["description"];
 					}
+					if (!_db_string(row, "folder").is_empty()) {
+						folder_map[row["id"]] = row["folder"];
+						any_folder = true;
+					}
 				}
 				data[r == REG_FLAGS ? "flags" : "counters"] = map;
 				descriptions[r == REG_FLAGS ? "flags" : "counters"] = notes;
+				folders[r == REG_FLAGS ? "flags" : "counters"] = folder_map;
 			}
 			data["descriptions"] = descriptions;
+			// Folders sit beside descriptions: {"flags": {id: folder}, "counters": {id: folder}}.
+			if (any_folder) {
+				data["folders"] = folders;
+			} else {
+				data.erase("folders");
+			}
 		} else if (f == FILE_MOODS) {
 			Array presets;
 			for (int i = 0; i < entries[REG_MOODS].size(); i++) {
@@ -517,25 +541,126 @@ bool StudioDatabasePage::_save_database() {
 void StudioDatabasePage::_registry_selected(int p_index) {
 	current_registry = CLAMP(p_index, 0, REG_MAX - 1);
 	entries_heading->set_text(TTRGET(REGISTRY_TITLES[current_registry]));
+	entry_tree->set_list_key(String("database_") + REGISTRY_ID_KINDS[current_registry]);
 	_rebuild_entry_list();
 	_select_entry(entries[current_registry].is_empty() ? -1 : 0);
 }
 
 void StudioDatabasePage::_rebuild_entry_list() {
-	entry_list->clear();
+	Array list;
 	for (int i = 0; i < entries[current_registry].size(); i++) {
-		entry_list->add_item(_entry_label(current_registry, entries[current_registry][i]));
+		const Dictionary row = entries[current_registry][i];
+		Dictionary entry;
+		entry["label"] = _entry_label(current_registry, row);
+		entry["key"] = vformat("%d:%s", i, _db_string(row, "id")); // Row and ID: a stale menu target matches nothing.
+		entry["folder"] = _db_string(row, "folder");
+		entry["created"] = StudioFolders::get_created(row, i); // File order when a row has no "created".
+		list.push_back(entry);
 	}
+	entry_tree->set_entries(list);
+}
+
+// Moving sets each row's "folder" (saved with Save All).
+static bool _db_has_id(const Array &p_rows, const String &p_id) {
+	for (int i = 0; i < p_rows.size(); i++) {
+		if (p_rows[i].get_type() == Variant::DICTIONARY && _db_string(p_rows[i], "id") == p_id) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Copies each entry to <id>_copy (_copy_2, ...) at the end of the list. A copied mood preset is never
+// built in. Saved with Save All.
+void StudioDatabasePage::_duplicate_entries(const PackedInt32Array &p_indices) {
+	Array &rows = entries[current_registry];
+	int last = -1;
+	for (int index : p_indices) {
+		if (index < 0 || index >= rows.size() || rows[index].get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		Dictionary copy = Dictionary(rows[index]).duplicate(true);
+		const String base = _db_string(copy, "id") + "_copy";
+		String id = base;
+		for (int n = 2; _db_has_id(rows, id); n++) {
+			id = base + "_" + itos(n);
+		}
+		copy["id"] = id;
+		copy.erase("builtin");
+		if (current_registry != REG_FLAGS && current_registry != REG_COUNTERS) {
+			copy["created"] = StudioFolders::now(); // Switches and Variables sort by list order instead.
+		}
+		rows.push_back(copy);
+		last = rows.size() - 1;
+	}
+	if (last < 0) {
+		return;
+	}
+	_rebuild_entry_list();
+	_select_entry(last);
+	_mark_edited(current_registry);
+}
+
+// Removes the entries (built-in mood presets stay). Saved with Save All.
+void StudioDatabasePage::_delete_entries(const PackedInt32Array &p_indices) {
+	Array &rows = entries[current_registry];
+	PackedInt32Array sorted = p_indices;
+	sorted.sort();
+	int removed = 0;
+	int kept = 0;
+	int first = rows.size();
+	for (int i = sorted.size() - 1; i >= 0; i--) {
+		const int index = sorted[i];
+		if (index < 0 || index >= rows.size()) {
+			continue;
+		}
+		if (current_registry == REG_MOODS && rows[index].get_type() == Variant::DICTIONARY && bool(Dictionary(rows[index]).get("builtin", false))) {
+			kept++;
+			continue;
+		}
+		rows.remove_at(index);
+		removed++;
+		first = MIN(first, index);
+	}
+	if (removed == 0 && kept == 0) {
+		return;
+	}
+	_rebuild_entry_list();
+	_select_entry(rows.is_empty() ? -1 : CLAMP(first, 0, rows.size() - 1));
+	if (removed > 0) {
+		_mark_edited(current_registry);
+	}
+	if (kept > 0) {
+		_set_status(vformat(TTR("%d built-in mood preset(s) can't be deleted and were kept. Adjust their effects instead."), kept));
+	}
+}
+
+void StudioDatabasePage::_move_entries(const PackedInt32Array &p_indices, const String &p_folder) {
+	int moved = 0;
+	for (int index : p_indices) {
+		if (index < 0 || index >= entries[current_registry].size()) {
+			continue;
+		}
+		Dictionary row = entries[current_registry][index];
+		if (p_folder.is_empty()) {
+			row.erase("folder");
+		} else {
+			row["folder"] = p_folder;
+		}
+		moved++;
+	}
+	if (moved == 0) {
+		return;
+	}
+	_mark_edited(current_registry);
+	_rebuild_entry_list();
+	entry_tree->select_index(current_entry);
+	_set_status(p_folder.is_empty() ? vformat(TTR("Moved %d entries out of their folder. Save All (Ctrl+S) keeps it."), moved) : vformat(TTR("Moved %d entries to %s. Save All (Ctrl+S) keeps it."), moved, p_folder));
 }
 
 void StudioDatabasePage::_select_entry(int p_index) {
 	current_entry = (p_index >= 0 && p_index < entries[current_registry].size()) ? p_index : -1;
-	if (current_entry >= 0) {
-		entry_list->select(current_entry);
-		entry_list->ensure_current_is_visible();
-	} else {
-		entry_list->deselect_all();
-	}
+	entry_tree->select_index(current_entry);
 	current_step = -1;
 	_fill_fields();
 }
@@ -599,6 +724,7 @@ void StudioDatabasePage::_insert_pressed() {
 	Dictionary row;
 	row["id"] = _next_free_id(current_registry);
 	row["description"] = "";
+	const int64_t created = StudioFolders::now(); // For the Most Recent sort; Switches and Variables use file order.
 	switch (current_registry) {
 		case REG_FLAGS:
 			row["default"] = false;
@@ -619,6 +745,9 @@ void StudioDatabasePage::_insert_pressed() {
 			row.erase("description");
 			row = _db_make_preset(row["id"], Dictionary(), nullptr);
 			break;
+	}
+	if (current_registry >= REG_ITEMS) {
+		row["created"] = created;
 	}
 	entries[current_registry].push_back(row);
 	_rebuild_entry_list();
@@ -649,7 +778,7 @@ void StudioDatabasePage::_delete_confirmed() {
 			steps.remove_at(current_step);
 			_rebuild_step_list();
 			_select_step(MIN(current_step, steps.size() - 1));
-			entry_list->set_item_text(current_entry, _entry_label(current_registry, _get_entry()));
+			entry_tree->set_entry_label(current_entry, _entry_label(current_registry, _get_entry()));
 			_mark_edited(current_registry);
 		}
 		return;
@@ -669,7 +798,7 @@ void StudioDatabasePage::_entry_list_gui_input(const Ref<InputEvent> &p_event) {
 	const Ref<InputEventKey> key = p_event;
 	if (key.is_valid() && key->is_pressed() && !key->is_echo() && key->get_keycode() == Key::KEY_DELETE && current_entry >= 0) {
 		_delete_pressed();
-		entry_list->accept_event();
+		entry_tree->get_tree_control()->accept_event();
 	}
 }
 
@@ -682,7 +811,7 @@ void StudioDatabasePage::_id_changed(const String &p_text) {
 		return;
 	}
 	entry["id"] = p_text.strip_edges();
-	entry_list->set_item_text(current_entry, _entry_label(current_registry, entry));
+	entry_tree->set_entry_label(current_entry, _entry_label(current_registry, entry));
 	_mark_edited(current_registry);
 }
 
@@ -692,7 +821,7 @@ void StudioDatabasePage::_text_changed(const String &p_text, const String &p_key
 		return;
 	}
 	entry[p_key] = p_key == "icon" ? p_text.strip_edges() : p_text;
-	entry_list->set_item_text(current_entry, _entry_label(current_registry, entry));
+	entry_tree->set_entry_label(current_entry, _entry_label(current_registry, entry));
 	if (p_key == "icon") {
 		_update_icon_preview();
 	}
@@ -709,7 +838,7 @@ void StudioDatabasePage::_toggled(bool p_pressed, const String &p_key) {
 		return;
 	}
 	entry[p_key] = p_pressed;
-	entry_list->set_item_text(current_entry, _entry_label(current_registry, entry));
+	entry_tree->set_entry_label(current_entry, _entry_label(current_registry, entry));
 	_mark_edited(current_registry);
 }
 
@@ -719,7 +848,7 @@ void StudioDatabasePage::_value_changed(double p_value, const String &p_key) {
 		return;
 	}
 	entry[p_key] = int(p_value);
-	entry_list->set_item_text(current_entry, _entry_label(current_registry, entry));
+	entry_tree->set_entry_label(current_entry, _entry_label(current_registry, entry));
 	_mark_edited(current_registry);
 }
 
@@ -793,7 +922,7 @@ void StudioDatabasePage::_add_step() {
 	entry["steps"] = steps;
 	_rebuild_step_list();
 	_select_step(steps.size() - 1);
-	entry_list->set_item_text(current_entry, _entry_label(current_registry, entry));
+	entry_tree->set_entry_label(current_entry, _entry_label(current_registry, entry));
 	_mark_edited(current_registry);
 }
 
@@ -865,6 +994,21 @@ void StudioDatabasePage::_notification(int p_what) {
 	}
 }
 
+void StudioDatabasePage::reveal(int p_registry, const String &p_entry_id) {
+	if (!loaded) {
+		_load_all();
+	}
+	const int registry = CLAMP(p_registry, 0, REG_MAX - 1);
+	registry_list->select(registry);
+	_registry_selected(registry);
+	for (int i = 0; i < entries[registry].size(); i++) {
+		if (_db_string(entries[registry][i], "id") == p_entry_id) {
+			_select_entry(i);
+			return;
+		}
+	}
+}
+
 void StudioDatabasePage::set_installment_id(const String &p_installment_id) {
 	installment_id = p_installment_id; // Prefix for new IDs, for example rm_ch01_flag_01.
 }
@@ -920,12 +1064,16 @@ StudioDatabasePage::StudioDatabasePage() {
 	entries_heading = memnew(Label);
 	entries_heading->set_text(TTRGET(REGISTRY_TITLES[REG_FLAGS]));
 	center->add_child(entries_heading);
-	entry_list = memnew(ItemList);
-	entry_list->set_v_size_flags(SIZE_EXPAND_FILL);
-	entry_list->set_tooltip_text(TTRC("Select an entry to edit it. Delete removes it (after asking)."));
-	entry_list->connect(SceneStringName(item_selected), callable_mp(this, &StudioDatabasePage::_entry_selected));
-	entry_list->connect(SceneStringName(gui_input), callable_mp(this, &StudioDatabasePage::_entry_list_gui_input));
-	center->add_child(entry_list);
+	entry_tree = memnew(StudioFolderTree);
+	entry_tree->set_v_size_flags(SIZE_EXPAND_FILL);
+	entry_tree->set_tooltip_text(TTRC("Select an entry to edit it. Delete removes it (after asking). Ctrl+Click or Shift+Click selects several; drag them onto a folder."));
+	entry_tree->connect("entry_selected", callable_mp(this, &StudioDatabasePage::_entry_selected));
+	entry_tree->connect("move_requested", callable_mp(this, &StudioDatabasePage::_move_entries));
+	entry_tree->connect("duplicate_requested", callable_mp(this, &StudioDatabasePage::_duplicate_entries));
+	entry_tree->connect("delete_requested", callable_mp(this, &StudioDatabasePage::_delete_entries));
+	entry_tree->set_delete_confirmation(true, TTRC("Events and scenes that use these IDs keep them as text. Nothing is written until Save All."));
+	entry_tree->set_list_key(String("database_") + REGISTRY_ID_KINDS[REG_FLAGS]);
+	center->add_child(entry_tree);
 	insert_button = memnew(Button);
 	insert_button->set_text(TTRC("Insert +"));
 	insert_button->set_flat(true);

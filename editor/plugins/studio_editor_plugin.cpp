@@ -37,17 +37,22 @@
 #include "core/io/json.h"
 #include "core/object/callable_mp.h"
 #include "core/os/os.h"
+#include "core/templates/hash_map.h"
+#include "core/templates/hash_set.h"
 #include "editor/editor_main_screen.h"
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/plugins/studio_characters_page.h"
+#include "editor/plugins/studio_npc_generator.h"
 #include "editor/plugins/studio_cutscenes_page.h"
 #include "editor/plugins/studio_database_page.h"
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_events_page.h"
+#include "editor/plugins/studio_folder_tree.h"
 #include "editor/plugins/studio_maps_page.h"
 #include "editor/plugins/studio_play_page.h"
 #include "editor/plugins/studio_problem_checker.h"
+#include "editor/plugins/studio_search.h"
 #include "editor/plugins/studio_story_page.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/box_container.h"
@@ -61,6 +66,7 @@
 #include "scene/gui/panel_container.h"
 #include "scene/gui/split_container.h"
 #include "scene/gui/tab_bar.h"
+#include "scene/gui/tab_container.h"
 #include "scene/resources/style_box_flat.h"
 #include "scene/scene_string_names.h"
 
@@ -221,6 +227,418 @@ String StudioDoors::add_door_to_file(const String &p_area_path, const Dictionary
 	// Each tab's own writer, so a map keeps its one-row-per-line grids.
 	const Error err = p_area_path.begins_with("res://maps/") ? StudioMapsPage::write_map_file(p_area_path, data) : StudioStoryPage::write_scene_file(p_area_path, data);
 	return err == OK ? String() : vformat(TTR("Couldn't write %s (error %d)."), p_area_path, err);
+}
+
+// ---------------------------------------------------------------------------
+// StudioAreas: Rename, Duplicate, Delete and folders for scene and map files.
+
+static constexpr const char *TEST_PRESETS_PATH = "res://data/test_presets.json";
+
+static bool _is_lower_identifier(const String &p_id) {
+	return p_id.is_valid_ascii_identifier() && p_id == p_id.to_lower();
+}
+
+// Every area file path, scenes first.
+static PackedStringArray _list_area_paths() {
+	PackedStringArray paths;
+	for (const char *dir : DOOR_AREA_DIRS) {
+		if (!DirAccess::dir_exists_absolute(dir)) {
+			continue;
+		}
+		PackedStringArray files = DirAccess::get_files_at(dir);
+		files.sort();
+		for (const String &file : files) {
+			if (file.get_extension().to_lower() == "json") {
+				paths.push_back(String(dir).path_join(file));
+			}
+		}
+	}
+	return paths;
+}
+
+static Array _area_list(const Dictionary &p_data, const String &p_key) {
+	const Variant value = p_data.get(p_key, Array());
+	return value.get_type() == Variant::ARRAY ? Array(value) : Array();
+}
+
+static String _area_entry_id(const Variant &p_entry) {
+	if (p_entry.get_type() != Variant::DICTIONARY) {
+		return String();
+	}
+	const Variant id = Dictionary(p_entry).get("id", String());
+	return id.get_type() == Variant::STRING ? String(id) : String();
+}
+
+Dictionary StudioAreas::read(const String &p_path) {
+	return _read_area_file(p_path);
+}
+
+Error StudioAreas::write(const String &p_path, const Dictionary &p_data) {
+	return p_path.begins_with("res://maps/") ? StudioMapsPage::write_map_file(p_path, p_data) : StudioStoryPage::write_scene_file(p_path, p_data);
+}
+
+String StudioAreas::set_folder(const String &p_path, const String &p_folder) {
+	Dictionary data = _read_area_file(p_path);
+	if (data.is_empty()) {
+		return vformat(TTR("%s can't be read."), p_path);
+	}
+	if (p_folder.is_empty()) {
+		data.erase("folder");
+	} else {
+		data["folder"] = p_folder;
+	}
+	const Error err = write(p_path, data);
+	return err == OK ? String() : vformat(TTR("Couldn't write %s (error %d)."), p_path, err);
+}
+
+String StudioAreas::rename(const String &p_path, const String &p_new_id, String &r_new_path, String &r_report) {
+	Dictionary data = _read_area_file(p_path);
+	if (data.is_empty()) {
+		return vformat(TTR("%s can't be read."), p_path);
+	}
+	const String old_id = data.get("id", p_path.get_file().get_basename());
+	const String new_path = p_path.get_base_dir().path_join(p_new_id + ".json");
+	if (!_is_lower_identifier(p_new_id)) {
+		return vformat(TTR("\"%s\" isn't a valid ID. Use lowercase letters, digits and _, and don't start with a digit."), p_new_id);
+	}
+	if (new_path != p_path && FileAccess::exists(new_path)) {
+		return vformat(TTR("%s already exists."), new_path);
+	}
+	data["id"] = p_new_id;
+	Error err = write(new_path, data);
+	if (err != OK) {
+		return vformat(TTR("Couldn't write %s (error %d)."), new_path, err);
+	}
+	if (new_path != p_path) {
+		DirAccess::remove_absolute(p_path); // Only after the new file is written.
+		if (EditorFileSystem::get_singleton()) {
+			EditorFileSystem::get_singleton()->update_file(p_path);
+		}
+	}
+	r_new_path = new_path;
+
+	// Door links (target_door) name Door IDs, which don't change, so they keep working. Older exits name
+	// the area itself (target_scene / target_id), and test presets name it as area_id.
+	int exits_updated = 0;
+	for (const String &path : _list_area_paths()) {
+		Dictionary area = _read_area_file(path);
+		Array exits = _area_list(area, "exits");
+		bool changed = false;
+		for (int i = 0; i < exits.size(); i++) {
+			if (exits[i].get_type() != Variant::DICTIONARY) {
+				continue;
+			}
+			Dictionary exit = exits[i];
+			for (const char *key : { "target_scene", "target_id" }) {
+				if (exit.has(key) && String(exit[key]) == old_id) {
+					exit[key] = p_new_id;
+					changed = true;
+					exits_updated++;
+				}
+			}
+		}
+		if (changed) {
+			write(path, area);
+		}
+	}
+	int presets_updated = 0;
+	if (FileAccess::exists(TEST_PRESETS_PATH)) {
+		Ref<JSON> json;
+		json.instantiate();
+		if (json->parse(FileAccess::get_file_as_string(TEST_PRESETS_PATH)) == OK && json->get_data().get_type() == Variant::DICTIONARY) {
+			Dictionary presets_file = json->get_data();
+			Array presets = _area_list(presets_file, "presets");
+			for (int i = 0; i < presets.size(); i++) {
+				if (presets[i].get_type() == Variant::DICTIONARY && String(Dictionary(presets[i]).get("area_id", String())) == old_id) {
+					Dictionary preset = presets[i]; // Shared, so this edits presets_file.
+					preset["area_id"] = p_new_id;
+					presets_updated++;
+				}
+			}
+			if (presets_updated > 0) {
+				Ref<FileAccess> file = FileAccess::open(TEST_PRESETS_PATH, FileAccess::WRITE);
+				if (file.is_valid()) {
+					file->store_string(JSON::stringify(presets_file, "\t", false) + "\n");
+					file->close();
+				}
+			}
+		}
+	}
+	r_report = vformat(TTR("Renamed %s to %s."), p_path, new_path);
+	if (exits_updated > 0 || presets_updated > 0) {
+		r_report += "\n" + vformat(TTR("Updated %d older exit target(s) and %d test preset(s) that named %s."), exits_updated, presets_updated, old_id);
+	}
+	return String();
+}
+
+String StudioAreas::duplicate(const String &p_path, String &r_new_path, String &r_report) {
+	Dictionary data = _read_area_file(p_path);
+	if (data.is_empty()) {
+		return vformat(TTR("%s can't be read."), p_path);
+	}
+	const String old_id = data.get("id", p_path.get_file().get_basename());
+	const String dir = p_path.get_base_dir();
+	String new_id = old_id + "_copy";
+	for (int n = 2; FileAccess::exists(dir.path_join(new_id + ".json")); n++) {
+		new_id = old_id + "_copy_" + itos(n);
+	}
+
+	// Every Door ID and Trigger ID in use, so the copy's new ones collide with nothing.
+	HashSet<String> used_doors;
+	HashSet<String> used_triggers;
+	for (const String &path : _list_area_paths()) {
+		const Dictionary area = _read_area_file(path);
+		const Array exits = _area_list(area, "exits");
+		for (int i = 0; i < exits.size(); i++) {
+			used_doors.insert(_area_entry_id(exits[i]));
+		}
+		const Array triggers = _area_list(area, "triggers");
+		for (int i = 0; i < triggers.size(); i++) {
+			used_triggers.insert(_area_entry_id(triggers[i]));
+		}
+	}
+
+	Dictionary copy = data.duplicate(true);
+	copy["id"] = new_id;
+	const String title = copy.get("title", String());
+	if (!title.is_empty()) {
+		copy["title"] = vformat(TTR("%s (Copy)"), title);
+	}
+	copy["created"] = StudioFolders::now();
+
+	HashMap<String, String> door_map; // Old Door ID -> new Door ID.
+	Array exits = _area_list(copy, "exits");
+	for (int i = 0; i < exits.size(); i++) {
+		if (exits[i].get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		Dictionary exit = exits[i];
+		const String old_door = _area_entry_id(exit);
+		const String base = (old_door.is_empty() ? String("door") : old_door) + "_copy";
+		String fresh = base;
+		for (int n = 2; used_doors.has(fresh); n++) {
+			fresh = base + "_" + itos(n);
+		}
+		used_doors.insert(fresh);
+		exit["id"] = fresh;
+		if (!old_door.is_empty()) {
+			door_map[old_door] = fresh;
+		}
+	}
+	// Links between the copy's own doors follow them; links to other areas stay as they were.
+	for (int i = 0; i < exits.size(); i++) {
+		if (exits[i].get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		Dictionary exit = exits[i];
+		const String target = exit.get("target_door", String());
+		if (door_map.has(target)) {
+			exit["target_door"] = door_map[target];
+		}
+	}
+	Array triggers = _area_list(copy, "triggers");
+	for (int i = 0; i < triggers.size(); i++) {
+		if (triggers[i].get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		Dictionary trigger = triggers[i];
+		const String old_trigger = _area_entry_id(trigger);
+		const String base = (old_trigger.is_empty() ? String("trigger") : old_trigger) + "_copy";
+		String fresh = base;
+		for (int n = 2; used_triggers.has(fresh); n++) {
+			fresh = base + "_" + itos(n);
+		}
+		used_triggers.insert(fresh);
+		trigger["id"] = fresh;
+	}
+
+	const String new_path = dir.path_join(new_id + ".json");
+	const Error err = write(new_path, copy);
+	if (err != OK) {
+		return vformat(TTR("Couldn't write %s (error %d)."), new_path, err);
+	}
+	r_new_path = new_path;
+	r_report = vformat(TTR("Duplicated %s as %s, with %d new Door ID(s) and %d new Trigger ID(s)."), old_id, new_id, exits.size(), triggers.size());
+	return String();
+}
+
+String StudioAreas::remove(const String &p_path) {
+	if (!FileAccess::exists(p_path)) {
+		return vformat(TTR("%s doesn't exist."), p_path);
+	}
+	Error err = OS::get_singleton()->move_to_trash(ProjectSettings::get_singleton()->globalize_path(p_path));
+	if (err != OK) {
+		err = DirAccess::remove_absolute(p_path);
+	}
+	if (err != OK) {
+		return vformat(TTR("Couldn't delete %s (error %d)."), p_path, err);
+	}
+	if (EditorFileSystem::get_singleton()) {
+		EditorFileSystem::get_singleton()->update_file(p_path);
+	}
+	return String();
+}
+
+int StudioAreas::count_incoming_links(const PackedStringArray &p_paths) {
+	HashSet<String> doors;
+	for (const String &path : p_paths) {
+		const Array exits = _area_list(_read_area_file(path), "exits");
+		for (int i = 0; i < exits.size(); i++) {
+			doors.insert(_area_entry_id(exits[i]));
+		}
+	}
+	int count = 0;
+	for (const String &path : _list_area_paths()) {
+		if (p_paths.has(path)) {
+			continue;
+		}
+		const Array exits = _area_list(_read_area_file(path), "exits");
+		for (int i = 0; i < exits.size(); i++) {
+			if (exits[i].get_type() == Variant::DICTIONARY) {
+				const String target = Dictionary(exits[i]).get("target_door", String());
+				count += (!target.is_empty() && doors.has(target)) ? 1 : 0;
+			}
+		}
+	}
+	return count;
+}
+
+// ---------------------------------------------------------------------------
+// StudioAreaActions: the Rename dialog, Duplicate and the Delete confirmation.
+
+void StudioAreaActions::setup(const String &p_noun, const Callable &p_unsaved, const Callable &p_done) {
+	noun = p_noun;
+	unsaved_callback = p_unsaved;
+	done_callback = p_done;
+}
+
+void StudioAreaActions::request_rename(const String &p_path) {
+	if (unsaved_callback.is_valid() && bool(unsaved_callback.call(p_path))) {
+		EditorNode::get_singleton()->show_warning(vformat(TTR("%s has unsaved edits. Save All (Ctrl+S) first, then rename it."), p_path), TTR("Rename"));
+		return;
+	}
+	rename_path = p_path;
+	const Dictionary data = StudioAreas::read(p_path);
+	rename_dialog->set_title(vformat(TTR("Rename %s"), noun));
+	rename_edit->set_text(data.get("id", p_path.get_file().get_basename()));
+	_rename_text_changed(rename_edit->get_text());
+	rename_dialog->popup_centered(Size2(420, 0) * EDSCALE);
+	rename_edit->grab_focus();
+	rename_edit->select_all();
+}
+
+String StudioAreaActions::_check_new_id(const String &p_id) const {
+	if (!_is_lower_identifier(p_id)) {
+		return TTR("Use lowercase letters, digits and _, and don't start with a digit.");
+	}
+	const String new_path = rename_path.get_base_dir().path_join(p_id + ".json");
+	if (new_path != rename_path && FileAccess::exists(new_path)) {
+		return vformat(TTR("%s already exists."), new_path);
+	}
+	return String();
+}
+
+void StudioAreaActions::_rename_text_changed(const String &p_text) {
+	const String problem = _check_new_id(p_text.strip_edges());
+	rename_error->set_text(problem);
+	rename_error->set_visible(!problem.is_empty());
+	rename_dialog->get_ok_button()->set_disabled(!problem.is_empty());
+}
+
+void StudioAreaActions::_rename_confirmed() {
+	const String new_id = rename_edit->get_text().strip_edges();
+	if (!_check_new_id(new_id).is_empty() || rename_path.get_file().get_basename() == new_id) {
+		return;
+	}
+	String new_path;
+	String report;
+	const String error = StudioAreas::rename(rename_path, new_id, new_path, report);
+	if (!error.is_empty()) {
+		EditorNode::get_singleton()->show_warning(error, TTR("Rename"));
+		return;
+	}
+	if (done_callback.is_valid()) {
+		done_callback.call(rename_path, new_path, report);
+	}
+}
+
+void StudioAreaActions::duplicate(const String &p_path) {
+	String new_path;
+	String report;
+	const String error = StudioAreas::duplicate(p_path, new_path, report);
+	if (!error.is_empty()) {
+		EditorNode::get_singleton()->show_warning(error, TTR("Duplicate"));
+		return;
+	}
+	if (unsaved_callback.is_valid() && bool(unsaved_callback.call(p_path))) {
+		report += "\n" + TTR("The copy is the last saved version; unsaved edits weren't copied.");
+	}
+	if (done_callback.is_valid()) {
+		done_callback.call(String(), new_path, report);
+	}
+}
+
+void StudioAreaActions::request_delete(const PackedStringArray &p_paths) {
+	if (p_paths.is_empty()) {
+		return;
+	}
+	delete_paths = p_paths;
+	String text = p_paths.size() == 1 ? vformat(TTR("Delete %s?"), p_paths[0]) : vformat(TTR("Delete these %d %ss?\n%s"), p_paths.size(), noun, String("\n").join(p_paths));
+	const int links = StudioAreas::count_incoming_links(p_paths);
+	if (links > 0) {
+		text += "\n\n" + vformat(TTR("%d door(s) in other areas lead here and will show as broken in the Problem Checker."), links);
+	}
+	bool unsaved = false;
+	for (const String &path : p_paths) {
+		unsaved = unsaved || (unsaved_callback.is_valid() && bool(unsaved_callback.call(path)));
+	}
+	if (unsaved) {
+		text += "\n\n" + TTR("Unsaved edits to it are lost.");
+	}
+	text += "\n\n" + TTR("The file goes to the system trash when possible.");
+	delete_dialog->set_text(text);
+	delete_dialog->popup_centered();
+}
+
+void StudioAreaActions::_delete_confirmed() {
+	PackedStringArray messages;
+	for (const String &path : delete_paths) {
+		const String error = StudioAreas::remove(path);
+		messages.push_back(error.is_empty() ? vformat(TTR("Deleted %s."), path) : error);
+		if (error.is_empty() && done_callback.is_valid()) {
+			done_callback.call(path, String(), String("\n").join(messages));
+		}
+	}
+	delete_paths.clear();
+	if (done_callback.is_valid()) {
+		done_callback.call(String(), String(), String("\n").join(messages)); // Refresh once with the full summary.
+	}
+}
+
+StudioAreaActions::StudioAreaActions() {
+	rename_dialog = memnew(ConfirmationDialog);
+	rename_dialog->set_ok_button_text(TTRC("Rename"));
+	VBoxContainer *rename_box = memnew(VBoxContainer);
+	rename_dialog->add_child(rename_box);
+	Label *rename_hint = memnew(Label);
+	rename_hint->set_text(TTRC("New ID (the file is renamed to match):"));
+	rename_box->add_child(rename_hint);
+	rename_edit = memnew(LineEdit);
+	rename_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioAreaActions::_rename_text_changed));
+	rename_box->add_child(rename_edit);
+	rename_dialog->register_text_enter(rename_edit);
+	rename_error = memnew(Label);
+	rename_error->add_theme_color_override(SceneStringName(font_color), Color(1.0, 0.42, 0.42));
+	rename_box->add_child(rename_error);
+	rename_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioAreaActions::_rename_confirmed));
+	add_child(rename_dialog);
+
+	delete_dialog = memnew(ConfirmationDialog);
+	delete_dialog->set_title(TTRC("Delete"));
+	delete_dialog->set_ok_button_text(TTRC("Delete"));
+	StudioUI::style_delete_button(delete_dialog->get_ok_button());
+	delete_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioAreaActions::_delete_confirmed));
+	add_child(delete_dialog);
 }
 
 // ---------------------------------------------------------------------------
@@ -436,9 +854,13 @@ void StudioEditorPlugin::_reveal_problem(const Dictionary &p_problem) {
 		dialogue_page->reveal(file_id, p_problem.get("line", -1)); // A file name is a valid key.
 	} else if (tab == "characters") {
 		nav_tabs->set_current_tab(PAGE_CHARACTERS);
+		characters_tabs->set_current_tab(0); // Cast.
 		characters_page->reveal(p_problem.get("character_id", String()));
 	} else if (tab == "database") {
 		nav_tabs->set_current_tab(PAGE_DATABASE);
+		if (p_problem.has("registry")) {
+			database_page->reveal(p_problem["registry"], p_problem.get("entry_id", String()));
+		}
 	} else if (tab == "cutscenes") {
 		nav_tabs->set_current_tab(PAGE_CUTSCENES);
 	}
@@ -458,7 +880,7 @@ bool StudioEditorPlugin::_is_page_unsaved(int p_page) const {
 		case PAGE_DATABASE:
 			return database_page && database_page->has_unsaved_changes();
 		case PAGE_CHARACTERS:
-			return characters_page && characters_page->has_unsaved_changes();
+			return (characters_page && characters_page->has_unsaved_changes()) || (npc_generator && npc_generator->has_unsaved_changes());
 		case PAGE_CUTSCENES:
 			return cutscenes_page && cutscenes_page->has_unsaved_changes();
 		case PAGE_PLAY:
@@ -507,7 +929,19 @@ void StudioEditorPlugin::_save_all() {
 		} else if (page == PAGE_PLAY) {
 			ok = play_page->save_if_dirty(summary);
 		} else {
-			ok = characters_page->save_if_dirty(summary);
+			// Cast, then NPC Generator; the summary shows whichever saved.
+			String cast_summary;
+			String npc_summary;
+			ok = characters_page->save_if_dirty(cast_summary);
+			if (ok) {
+				ok = npc_generator->save_if_dirty(npc_summary);
+				if (!ok) {
+					characters_tabs->set_current_tab(1); // Show the sub-tab whose save was refused.
+				}
+			} else {
+				characters_tabs->set_current_tab(0);
+			}
+			summary = cast_summary.is_empty() ? npc_summary : (npc_summary.is_empty() ? cast_summary : cast_summary.get_slicec('\n', 0) + " " + npc_summary.get_slicec('\n', 0));
 		}
 		if (!ok) {
 			nav_tabs->set_current_tab(page); // Show the tab whose save was refused.
@@ -533,6 +967,9 @@ void StudioEditorPlugin::_main_gui_input(const Ref<InputEvent> &p_event) {
 	const Ref<InputEventKey> key = p_event;
 	if (key.is_valid() && key->is_pressed() && !key->is_echo() && key->is_command_or_control_pressed() && !key->is_shift_pressed() && !key->is_alt_pressed() && key->get_keycode() == Key::S) {
 		_save_all();
+		main_vbox->accept_event();
+	} else if (key.is_valid() && key->is_pressed() && !key->is_echo() && key->is_command_or_control_pressed() && !key->is_shift_pressed() && !key->is_alt_pressed() && key->get_keycode() == Key::F) {
+		search->focus_search();
 		main_vbox->accept_event();
 	}
 }
@@ -625,6 +1062,7 @@ void StudioEditorPlugin::_refresh_installment_view() {
 	initialize_button->set_visible(show_form);
 	if (characters_page) {
 		characters_page->set_installment_id(active_installment_id); // Prefix for new character IDs.
+		npc_generator->set_installment_id(active_installment_id); // Prefix for new preset IDs.
 	}
 	if (story_page) {
 		story_page->set_installment_id(active_installment_id); // Prefix for new scene IDs.
@@ -806,6 +1244,11 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	nav_tabs->set_h_size_flags(Control::SIZE_EXPAND_FILL);
 	nav_bar->add_child(nav_tabs);
 
+	// Studio-wide search (Ctrl+F); results open through the same reveal path as the Problem Checker.
+	search = memnew(StudioSearch);
+	search->set_reveal_callback(callable_mp(this, &StudioEditorPlugin::_reveal_problem));
+	nav_bar->add_child(search);
+
 	// Save All: one button (and Ctrl+S) for every tab; tabs with unsaved edits show " *".
 	save_status_label = memnew(Label);
 	save_status_label->set_mouse_filter(Control::MOUSE_FILTER_PASS); // So its tooltip shows.
@@ -900,8 +1343,16 @@ StudioEditorPlugin::StudioEditorPlugin() {
 		} else if (i == PAGE_ASSETS) {
 			page = _create_assets_page();
 		} else if (i == PAGE_CHARACTERS) {
+			characters_tabs = memnew(TabContainer);
 			characters_page = memnew(StudioCharactersPage);
-			page = characters_page;
+			characters_tabs->add_child(characters_page);
+			characters_tabs->set_tab_title(0, TTRC("Cast"));
+			characters_tabs->set_tab_tooltip(0, TTRC("Tier 1 main cast and Tier 2 side-quest actors (res://data/characters.json)."));
+			npc_generator = memnew(StudioNpcGenerator);
+			characters_tabs->add_child(npc_generator);
+			characters_tabs->set_tab_title(1, TTRC("NPC Generator"));
+			characters_tabs->set_tab_tooltip(1, TTRC("Tier 3 ambience and Tier 4 prop NPC presets (res://data/npc_presets.json)."));
+			page = characters_tabs;
 		} else if (i == PAGE_DATABASE) {
 			database_page = memnew(StudioDatabasePage);
 			page = database_page;
@@ -927,6 +1378,7 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	events_page->set_dirty_callback(refresh_titles);
 	dialogue_page->set_dirty_callback(refresh_titles);
 	characters_page->set_dirty_callback(refresh_titles);
+	npc_generator->set_dirty_callback(refresh_titles);
 	database_page->set_dirty_callback(refresh_titles);
 	cutscenes_page->set_dirty_callback(refresh_titles);
 	play_page->set_dirty_callback(refresh_titles);

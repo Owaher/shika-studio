@@ -48,6 +48,7 @@ class StudioProblemChecker : public AcceptDialog {
 
 	void _rebuild_tree();
 	void _item_activated();
+	void _reveal_index(int p_index); // Deferred from _item_activated(), outside the Tree's input.
 	void _custom_action(const StringName &p_action);
 
 public:

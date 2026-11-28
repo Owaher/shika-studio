@@ -41,7 +41,10 @@
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
-#include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioDoors, StudioDoorPicker.
+#include "editor/plugins/studio_database_page.h"
+#include "editor/plugins/studio_npc_generator.h" // StudioNpc::list_pools().
+#include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioDoors, StudioDoorPicker, StudioAreas.
+#include "editor/plugins/studio_folder_tree.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/base_button.h"
 #include "scene/gui/button.h"
@@ -92,6 +95,7 @@ enum MapFieldType {
 	FIELD_BOOL,
 	FIELD_ENUM,
 	FIELD_CHARACTER, // An ID from res://data/characters.json.
+	FIELD_SWITCH, // A Switch ID from the Database (flags.json), or empty for "always".
 };
 
 struct MapFieldSpec {
@@ -109,6 +113,9 @@ static const MapFieldSpec CAST_FIELDS[] = {
 	{ "x", TTRC("Tile X"), FIELD_INT, 0, MAX_MAP_SIZE - 1, 0, "" },
 	{ "y", TTRC("Tile Y"), FIELD_INT, 0, MAX_MAP_SIZE - 1, 0, "" },
 	{ "facing", TTRC("Facing"), FIELD_ENUM, 0, 0, 0, "down,up,left,right" },
+	{ "passable", TTRC("Passable"), FIELD_BOOL, 0, 0, 0, "" }, // Off (the default): solid, so the player can't walk through.
+	{ "condition_switch", TTRC("Only When Switch"), FIELD_SWITCH, 0, 0, 0, "" }, // Stage 4C: empty means always.
+	{ "condition_state", TTRC("Switch Is"), FIELD_ENUM, 0, 0, 0, "on,off" },
 };
 
 static const MapFieldSpec PROP_FIELDS[] = {
@@ -118,6 +125,8 @@ static const MapFieldSpec PROP_FIELDS[] = {
 	{ "y", TTRC("Y (px)"), FIELD_INT, 0, MAX_PIXEL, 0, "" },
 	{ "scale", TTRC("Scale"), FIELD_FLOAT, 0.05, 10.0, 1.0, "" },
 	{ "above_player", TTRC("Above Player"), FIELD_BOOL, 0, 0, 0, "" },
+	{ "condition_switch", TTRC("Only When Switch"), FIELD_SWITCH, 0, 0, 0, "" }, // Stage 4C: empty means always.
+	{ "condition_state", TTRC("Switch Is"), FIELD_ENUM, 0, 0, 0, "on,off" },
 };
 
 // The Player (map["start"]). It has no ID: there's only ever one.
@@ -148,6 +157,8 @@ static const MapFieldSpec TRIGGER_FIELDS[] = {
 	{ "height", TTRC("Height (tiles)"), FIELD_INT, 1, MAX_MAP_SIZE, 1, "" },
 	{ "event_id", TTRC("Event ID"), FIELD_TEXT, 0, 0, 0, "" }, // An older trigger's dialogue_id is kept as-is.
 	{ "once", TTRC("Once"), FIELD_BOOL, 0, 0, 1, "" },
+	{ "condition_switch", TTRC("Only When Switch"), FIELD_SWITCH, 0, 0, 0, "" }, // Stage 4C: empty means always.
+	{ "condition_state", TTRC("Switch Is"), FIELD_ENUM, 0, 0, 0, "on,off" },
 };
 
 struct MapFieldList {
@@ -277,6 +288,7 @@ static void _normalize_entity(Dictionary &r_entity, int p_kind) {
 			case FIELD_PATH:
 			case FIELD_DOOR:
 			case FIELD_CHARACTER:
+			case FIELD_SWITCH:
 				r_entity[field.key] = _get_string(r_entity, field.key);
 				break;
 			case FIELD_INT:
@@ -478,12 +490,62 @@ static String _map_to_text(const Dictionary &p_map) {
 	return text.replace("\"__STUDIO_COLLISION__\"", _grid_to_json(p_map["collision"], "\t")) + "\n";
 }
 
-static String _entity_label(const Dictionary &p_entity, int p_kind) {
+static constexpr int DEFAULT_AMBIENCE_DENSITY = 6; // Stage 4C.5: walkers when a pool is first chosen.
+static constexpr int MAX_AMBIENCE_DENSITY = 20;
+
+// Optional condition (Stage 4C, see STUDIO_SPEC.md, "Conditional visibility"): placed cast, props and
+// triggers can show (or run) only while a Switch is ON or OFF. Shown after the entry's label.
+static String _condition_suffix(const Dictionary &p_entity) {
+	const String condition = _get_string(p_entity, "condition_switch");
+	if (condition.is_empty()) {
+		return String();
+	}
+	return vformat("  [%s %s]", condition, _get_string(p_entity, "condition_state") == "off" ? "OFF" : "ON");
+}
+
+// Files only keep a condition that's set: an empty condition_switch drops both keys on write.
+static void _strip_unused_conditions(Dictionary &r_area) {
+	const char *keys[] = { "characters", "props", "triggers" };
+	for (const char *key : keys) {
+		const Variant list = r_area.get(key, Array());
+		if (list.get_type() != Variant::ARRAY) {
+			continue;
+		}
+		const Array entities = list;
+		for (int i = 0; i < entities.size(); i++) {
+			if (entities[i].get_type() != Variant::DICTIONARY) {
+				continue;
+			}
+			Dictionary entity = entities[i];
+			if (_get_string(entity, "condition_switch").is_empty()) {
+				entity.erase("condition_switch");
+				entity.erase("condition_state");
+			}
+		}
+	}
+	// Ambience Crowd: written only while a pool is chosen, so older files save unchanged.
+	if (_get_string(r_area, "ambience_pool").is_empty()) {
+		r_area.erase("ambience_pool");
+		r_area.erase("ambience_density");
+		r_area.erase("ambience_switch");
+		r_area.erase("ambience_state");
+	} else {
+		r_area["ambience_density"] = CLAMP(_get_int(r_area, "ambience_density", DEFAULT_AMBIENCE_DENSITY), 0, MAX_AMBIENCE_DENSITY);
+		r_area["ambience_switch"] = _get_string(r_area, "ambience_switch");
+		r_area["ambience_state"] = _get_string(r_area, "ambience_state") == "off" ? "off" : "on";
+		if (_get_string(r_area, "ambience_switch").is_empty()) {
+			r_area.erase("ambience_switch");
+			r_area.erase("ambience_state");
+		}
+	}
+}
+
+static String _entity_base_label(const Dictionary &p_entity, int p_kind) {
 	const Vector2i position(_get_int(p_entity, "x", 0), _get_int(p_entity, "y", 0));
 	switch (p_kind) {
 		case StudioMapsPage::KIND_CHARACTER: {
 			const String id = _get_string(p_entity, "character_id");
-			return vformat("%s @ (%d, %d)", id.is_empty() ? TTR("(no character)") : id, position.x, position.y);
+			return vformat("%s @ (%d, %d)%s", id.is_empty() ? TTR("(no character)") : id, position.x, position.y, _get_bool(p_entity, "passable", false) ? TTR("  [passable]") : String());
 		}
 		case StudioMapsPage::KIND_PROP:
 			return vformat("%s @ (%d, %d) px", _get_string(p_entity, "id"), position.x, position.y);
@@ -501,6 +563,10 @@ static String _entity_label(const Dictionary &p_entity, int p_kind) {
 		default:
 			return vformat("%s @ (%d, %d)", _get_string(p_entity, "id"), position.x, position.y);
 	}
+}
+
+static String _entity_label(const Dictionary &p_entity, int p_kind) {
+	return _entity_base_label(p_entity, p_kind) + _condition_suffix(p_entity);
 }
 
 static SpinBox *_make_spin(double p_min, double p_max, double p_step) {
@@ -666,18 +732,32 @@ Dictionary StudioMapsPage::_get_current_layer() const {
 
 void StudioMapsPage::_refresh_map_list() {
 	map_files.clear();
-	map_list->clear();
+	Array entries;
 	const bool folder_exists = DirAccess::dir_exists_absolute(MAPS_DIR);
 	if (folder_exists) {
 		PackedStringArray files = DirAccess::get_files_at(MAPS_DIR);
 		files.sort();
 		for (const String &file : files) {
-			if (file.get_extension().to_lower() == "json") {
-				map_files.push_back(String(MAPS_DIR).path_join(file));
-				map_list->add_item(file.get_basename());
+			if (file.get_extension().to_lower() != "json") {
+				continue;
 			}
+			const String path = String(MAPS_DIR).path_join(file);
+			map_files.push_back(path);
+			const Dictionary data = StudioAreas::read(path);
+			Dictionary entry;
+			entry["label"] = file.get_basename();
+			entry["key"] = path;
+			entry["folder"] = _get_string(data, "folder");
+			entry["created"] = StudioFolders::get_created(data, int64_t(FileAccess::get_modified_time(path)));
+			const String title = _get_string(data, "title");
+			entry["tooltip"] = data.is_empty() ? vformat(TTR("%s can't be read."), path) : (title.is_empty() ? path : title + "\n" + path);
+			if (data.is_empty()) {
+				entry["color"] = Color(1.0, 0.42, 0.42);
+			}
+			entries.push_back(entry);
 		}
 	}
+	map_tree->set_entries(entries);
 	// Installments made before Stage 3C have no res://maps; saving creates it, so New Map only needs an installment.
 	new_map_button->set_disabled(!folder_exists && installment_id.is_empty());
 	if (!folder_exists) {
@@ -687,11 +767,120 @@ void StudioMapsPage::_refresh_map_list() {
 }
 
 void StudioMapsPage::_select_loaded_in_list() {
-	map_list->deselect_all();
-	const int index = map_files.find(loaded_path);
-	if (!loaded_path.is_empty() && index >= 0) {
-		map_list->select(index);
-		map_list->ensure_current_is_visible();
+	map_tree->select_index(loaded_path.is_empty() ? -1 : map_files.find(loaded_path));
+}
+
+// ---------------------------------------------------------------------------
+// Map management: folders, Rename, Duplicate and Delete (see STUDIO_SPEC.md, "Scene and map management").
+
+PackedStringArray StudioMapsPage::_get_selected_map_paths() const {
+	PackedStringArray paths;
+	for (int index : map_tree->get_selected_indices()) {
+		if (index >= 0 && index < map_files.size()) {
+			paths.push_back(map_files[index]);
+		}
+	}
+	if (paths.is_empty() && map_open && !loaded_path.is_empty()) {
+		paths.push_back(loaded_path);
+	}
+	return paths;
+}
+
+bool StudioMapsPage::_is_map_unsaved(const String &p_path) const {
+	if (map_open && dirty && loaded_path == p_path) {
+		return true;
+	}
+	return area_unsaved_callback.is_valid() && bool(area_unsaved_callback.call(p_path));
+}
+
+// Moving writes the "folder" field straight to each file; the open map gets it in memory too, so its
+// unsaved edits stay unsaved and a later save keeps the folder. (Map undo steps hold only the grids.)
+void StudioMapsPage::_move_maps(const PackedInt32Array &p_indices, const String &p_folder) {
+	PackedStringArray errors;
+	int moved = 0;
+	for (int index : p_indices) {
+		if (index < 0 || index >= map_files.size()) {
+			continue;
+		}
+		const String path = map_files[index];
+		if (map_open && path == loaded_path) {
+			if (p_folder.is_empty()) {
+				map.erase("folder");
+			} else {
+				map["folder"] = p_folder;
+			}
+		}
+		const String error = StudioAreas::set_folder(path, p_folder);
+		if (error.is_empty()) {
+			moved++;
+		} else {
+			errors.push_back(error);
+		}
+	}
+	_refresh_map_list();
+	String status = p_folder.is_empty() ? vformat(TTR("Moved %d map(s) out of their folder."), moved) : vformat(TTR("Moved %d map(s) to %s."), moved, p_folder);
+	if (!errors.is_empty()) {
+		status += "\n" + String("\n").join(errors);
+	}
+	_set_status(status);
+}
+
+void StudioMapsPage::_map_tree_request(const PackedInt32Array &p_indices, int p_id) {
+	_map_menu_action(p_id, p_indices);
+}
+
+void StudioMapsPage::_map_menu_action(int p_id, const PackedInt32Array &p_indices) {
+	PackedStringArray paths;
+	for (int index : p_indices) {
+		if (index >= 0 && index < map_files.size()) {
+			paths.push_back(map_files[index]);
+		}
+	}
+	if (paths.is_empty()) {
+		return;
+	}
+	switch (p_id) {
+		case MAP_MENU_RENAME:
+			area_actions->request_rename(paths[0]);
+			break;
+		case MAP_MENU_DUPLICATE:
+			for (const String &path : paths) {
+				area_actions->duplicate(path); // Each copy is reported and listed.
+			}
+			break;
+		case MAP_MENU_DELETE:
+			area_actions->request_delete(paths);
+			break;
+	}
+}
+
+void StudioMapsPage::_map_button_pressed(int p_id) {
+	const PackedStringArray paths = _get_selected_map_paths();
+	if (paths.is_empty()) {
+		_set_status(TTR("Select a map in the list first."));
+		return;
+	}
+	PackedInt32Array indices;
+	for (const String &path : paths) {
+		indices.push_back(map_files.find(path));
+	}
+	_map_menu_action(p_id, indices);
+}
+
+// After Rename (old -> new), Duplicate ("" -> new) or Delete (old -> "").
+void StudioMapsPage::_area_action_done(const String &p_old_path, const String &p_new_path, const String &p_status) {
+	if (!p_old_path.is_empty() && map_open && p_old_path == loaded_path) {
+		if (p_new_path.is_empty()) {
+			_close_map();
+		} else {
+			_open_map_file(p_new_path); // Renamed: it had no unsaved edits, so reopen it under its new name.
+		}
+	} else if (p_old_path.is_empty() && !p_new_path.is_empty() && !dirty) {
+		_open_map_file(p_new_path); // Show the new copy.
+	}
+	_refresh_map_list();
+	if (!p_status.is_empty()) {
+		_set_status(p_status);
 	}
 }
 
@@ -762,6 +951,7 @@ void StudioMapsPage::_create_new_map() {
 	map["start"] = start;
 	map["exits"] = Array();
 	map["triggers"] = Array();
+	map["created"] = StudioFolders::now(); // For the Most Recent sort.
 
 	loaded_path = String();
 	map_open = true;
@@ -903,6 +1093,7 @@ bool StudioMapsPage::_save_map() {
 Error StudioMapsPage::write_map_file(const String &p_path, const Dictionary &p_map) {
 	Dictionary data = p_map.duplicate(true);
 	_normalize_map(data);
+	_strip_unused_conditions(data);
 	Error err = OK;
 	Ref<FileAccess> file = FileAccess::open(p_path, FileAccess::WRITE, &err);
 	if (file.is_null()) {
@@ -967,6 +1158,80 @@ void StudioMapsPage::_fill_settings() {
 	camera_offset_x_spin->set_value_no_signal(map["camera_offset_x"]);
 	camera_offset_y_spin->set_value_no_signal(map["camera_offset_y"]);
 	updating_fields = false;
+	_fill_ambience_fields();
+}
+
+// ---------------------------------------------------------------------------
+// Ambience Crowd (Stage 4C.5): the pool and Switch dropdowns are rebuilt each time, keeping an ID that's
+// no longer there so it isn't lost.
+
+void StudioMapsPage::_fill_ambience_fields() {
+	const String pool = _get_string(map, "ambience_pool");
+	const String condition = _get_string(map, "ambience_switch");
+	updating_fields = true;
+	ambience_pool_option->clear();
+	ambience_pool_option->add_item(TTR("(none)"));
+	ambience_pool_option->set_item_metadata(-1, String());
+	const PackedStringArray pools = StudioNpc::list_pools();
+	for (const String &id : pools) {
+		ambience_pool_option->add_item(id);
+		ambience_pool_option->set_item_metadata(-1, id);
+	}
+	if (!pool.is_empty() && !pools.has(pool)) {
+		ambience_pool_option->add_item(vformat(TTR("%s (no NPC presets in it)"), pool));
+		ambience_pool_option->set_item_metadata(-1, pool);
+	}
+	ambience_switch_option->clear();
+	ambience_switch_option->add_item(TTR("(always)"));
+	ambience_switch_option->set_item_metadata(-1, String());
+	const PackedStringArray switches = StudioDatabasePage::list_ids(StudioDatabasePage::REG_FLAGS);
+	for (const String &id : switches) {
+		ambience_switch_option->add_item(id);
+		ambience_switch_option->set_item_metadata(-1, id);
+	}
+	if (!condition.is_empty() && !switches.has(condition)) {
+		ambience_switch_option->add_item(vformat(TTR("%s (not in the Database)"), condition));
+		ambience_switch_option->set_item_metadata(-1, condition);
+	}
+	OptionButton *options[] = { ambience_pool_option, ambience_switch_option };
+	const String values[] = { pool, condition };
+	for (int o = 0; o < 2; o++) {
+		int selected = 0;
+		for (int item = 0; item < options[o]->get_item_count(); item++) {
+			if (String(options[o]->get_item_metadata(item)) == values[o]) {
+				selected = item;
+			}
+		}
+		options[o]->select(selected);
+	}
+	ambience_density_spin->set_value_no_signal(CLAMP(_get_int(map, "ambience_density", DEFAULT_AMBIENCE_DENSITY), 0, MAX_AMBIENCE_DENSITY));
+	ambience_state_option->select(_get_string(map, "ambience_state") == "off" ? 1 : 0);
+	updating_fields = false;
+	ambience_density_spin->set_editable(!pool.is_empty());
+	ambience_switch_option->set_disabled(pool.is_empty());
+	ambience_state_option->set_disabled(pool.is_empty() || condition.is_empty());
+}
+
+void StudioMapsPage::_ambience_changed() {
+	if (updating_fields || !map_open) {
+		return;
+	}
+	const int pool_index = ambience_pool_option->get_selected();
+	const String pool = pool_index >= 0 ? String(ambience_pool_option->get_item_metadata(pool_index)) : String();
+	if (pool.is_empty()) {
+		map.erase("ambience_pool");
+		map.erase("ambience_density");
+		map.erase("ambience_switch");
+		map.erase("ambience_state");
+	} else {
+		const int switch_index = ambience_switch_option->get_selected();
+		map["ambience_pool"] = pool;
+		map["ambience_density"] = int(ambience_density_spin->get_value());
+		map["ambience_switch"] = switch_index >= 0 ? String(ambience_switch_option->get_item_metadata(switch_index)) : String();
+		map["ambience_state"] = ambience_state_option->get_selected() == 1 ? "off" : "on";
+	}
+	_fill_ambience_fields(); // Enables the fields that apply.
+	_set_dirty(true);
 }
 
 // Resizes ground and collision to the current width and height, keeping the cells that still fit.
@@ -1255,6 +1520,30 @@ void StudioMapsPage::_fill_entity_fields(int p_kind) {
 				const PackedStringArray options = String(field.options).split(",");
 				option->select(MAX(0, options.find(entity[field.key])));
 			} break;
+			case FIELD_SWITCH: {
+				// "(always)" first, then the Database's Switches; keep an ID that isn't there so it isn't lost.
+				OptionButton *option = Object::cast_to<OptionButton>(widget);
+				const String current = entity[field.key];
+				const PackedStringArray switches = StudioDatabasePage::list_ids(StudioDatabasePage::REG_FLAGS);
+				option->clear();
+				option->add_item(TTR("(always)"));
+				option->set_item_metadata(-1, String());
+				for (const String &id : switches) {
+					option->add_item(id);
+					option->set_item_metadata(-1, id);
+				}
+				if (!current.is_empty() && !switches.has(current)) {
+					option->add_item(vformat(TTR("%s (not in the Database)"), current));
+					option->set_item_metadata(-1, current);
+				}
+				int selected = 0;
+				for (int item = 0; item < option->get_item_count(); item++) {
+					if (String(option->get_item_metadata(item)) == current) {
+						selected = item;
+					}
+				}
+				option->select(selected);
+			} break;
 			case FIELD_CHARACTER: {
 				// Rebuild from characters.json each time; keep an ID that's no longer there so it isn't lost.
 				OptionButton *option = Object::cast_to<OptionButton>(widget);
@@ -1504,7 +1793,7 @@ void StudioMapsPage::_entity_toggled(bool p_pressed, int p_kind, int p_field) {
 
 void StudioMapsPage::_entity_option_selected(int p_index, int p_kind, int p_field) {
 	const MapFieldSpec &field = _get_fields(p_kind).fields[p_field];
-	if (field.type == FIELD_CHARACTER) {
+	if (field.type == FIELD_CHARACTER || field.type == FIELD_SWITCH) {
 		OptionButton *option = Object::cast_to<OptionButton>(entity_widgets[p_kind][p_field]);
 		_set_entity_field(p_kind, p_field, String(option->get_item_metadata(p_index)));
 	} else {
@@ -2182,13 +2471,43 @@ StudioMapsPage::StudioMapsPage() {
 	maps_heading->set_text(TTRC("Maps"));
 	left->add_child(maps_heading);
 
-	map_list = memnew(ItemList);
-	map_list->set_custom_minimum_size(Size2(0, 120) * EDSCALE);
-	map_list->set_v_size_flags(SIZE_EXPAND_FILL);
-	map_list->set_tooltip_text(TTRC("Double-click the open map to edit its tile layers."));
-	map_list->connect(SceneStringName(item_selected), callable_mp(this, &StudioMapsPage::_map_list_selected));
-	map_list->connect("item_activated", callable_mp(this, &StudioMapsPage::_map_list_activated));
-	left->add_child(map_list);
+	map_tree = memnew(StudioFolderTree);
+	map_tree->set_v_size_flags(SIZE_EXPAND_FILL);
+	map_tree->set_tooltip_text(TTRC("Double-click the open map to edit its tile layers. Ctrl+Click or Shift+Click selects several; drag them onto a folder."));
+	map_tree->add_menu_item(MAP_MENU_RENAME, TTRC("Rename..."), SNAME("Rename"), false, true);
+	// Duplicate, Cut, Paste and Delete are the tree's built-in items; Delete asks with the link check.
+	map_tree->set_delete_confirmation(false);
+	map_tree->connect("duplicate_requested", callable_mp(this, &StudioMapsPage::_map_tree_request).bind(int(MAP_MENU_DUPLICATE)));
+	map_tree->connect("delete_requested", callable_mp(this, &StudioMapsPage::_map_tree_request).bind(int(MAP_MENU_DELETE)));
+	map_tree->connect("entry_selected", callable_mp(this, &StudioMapsPage::_map_list_selected));
+	map_tree->connect("entry_activated", callable_mp(this, &StudioMapsPage::_map_list_activated));
+	map_tree->connect("move_requested", callable_mp(this, &StudioMapsPage::_move_maps));
+	map_tree->connect("menu_action", callable_mp(this, &StudioMapsPage::_map_menu_action));
+	map_tree->set_list_key("maps");
+	left->add_child(map_tree);
+
+	area_actions = memnew(StudioAreaActions);
+	area_actions->setup(TTR("map"), callable_mp(this, &StudioMapsPage::_is_map_unsaved), callable_mp(this, &StudioMapsPage::_area_action_done));
+	add_child(area_actions);
+
+	HBoxContainer *manage_row = memnew(HBoxContainer);
+	left->add_child(manage_row);
+	Button *rename_button = memnew(Button);
+	rename_button->set_text(TTRC("Rename..."));
+	rename_button->set_tooltip_text(TTRC("Rename the selected map: its file and ID change together."));
+	rename_button->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_map_button_pressed).bind(int(MAP_MENU_RENAME)));
+	manage_row->add_child(rename_button);
+	Button *duplicate_button = memnew(Button);
+	duplicate_button->set_text(TTRC("Duplicate"));
+	duplicate_button->set_tooltip_text(TTRC("Copy the selected map to a new ID, with new Door and Trigger IDs."));
+	duplicate_button->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_map_button_pressed).bind(int(MAP_MENU_DUPLICATE)));
+	manage_row->add_child(duplicate_button);
+	Button *delete_button = memnew(Button);
+	delete_button->set_text(TTRC("Delete"));
+	delete_button->set_tooltip_text(TTRC("Delete the selected map(s), after asking."));
+	StudioUI::style_delete_button(delete_button);
+	delete_button->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_map_button_pressed).bind(int(MAP_MENU_DELETE)));
+	manage_row->add_child(delete_button);
 
 	new_map_button = memnew(Button);
 	new_map_button->set_text(TTRC("+ New Map"));
@@ -2426,6 +2745,27 @@ StudioMapsPage::StudioMapsPage() {
 	layers_dialog->add_child(layer_delete_dialog);
 
 	// Cast, props, the Player, doors and triggers: one tab each, built from the field specs.
+	// Ambience Crowd (Stage 4C.5): Tier 3 background walkers in the Play tab.
+	VBoxContainer *ambience_section = _make_section(right, TTRC("Ambience Crowd"));
+	GridContainer *ambience_grid = _make_grid(ambience_section);
+	ambience_pool_option = memnew(OptionButton);
+	ambience_pool_option->set_tooltip_text(TTRC("Play spawns walkers picked at random from this pool of NPC presets (Characters > NPC Generator). They can't be talked to and never block anyone."));
+	ambience_pool_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioMapsPage::_ambience_changed).unbind(1));
+	_add_field_row(ambience_grid, TTRC("Pool"), ambience_pool_option);
+	ambience_density_spin = _make_spin(0, MAX_AMBIENCE_DENSITY, 1);
+	ambience_density_spin->set_tooltip_text(TTRC("How many walkers at once (0-20)."));
+	ambience_density_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioMapsPage::_ambience_changed).unbind(1));
+	_add_field_row(ambience_grid, TTRC("Density"), _with_slider(ambience_density_spin));
+	ambience_switch_option = memnew(OptionButton);
+	ambience_switch_option->set_tooltip_text(TTRC("The crowd walks only while this Switch matches Switch Is. (always): whenever the pool is set."));
+	ambience_switch_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioMapsPage::_ambience_changed).unbind(1));
+	_add_field_row(ambience_grid, TTRC("Only When Switch"), ambience_switch_option);
+	ambience_state_option = memnew(OptionButton);
+	ambience_state_option->add_item("on");
+	ambience_state_option->add_item("off");
+	ambience_state_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioMapsPage::_ambience_changed).unbind(1));
+	_add_field_row(ambience_grid, TTRC("Switch Is"), ambience_state_option);
+
 	VBoxContainer *entity_section = _make_section(right, TTRC("Cast, Props, Spawns, Exits & Triggers"));
 	entity_tabs = memnew(TabContainer);
 	entity_tabs->connect("tab_changed", callable_mp(this, &StudioMapsPage::_entity_tab_changed));
@@ -2529,7 +2869,8 @@ StudioMapsPage::StudioMapsPage() {
 					widget = check;
 				} break;
 				case FIELD_ENUM:
-				case FIELD_CHARACTER: {
+				case FIELD_CHARACTER:
+				case FIELD_SWITCH: {
 					OptionButton *option = memnew(OptionButton);
 					if (field.type == FIELD_ENUM) {
 						for (const String &item : String(field.options).split(",")) {

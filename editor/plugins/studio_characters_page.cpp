@@ -39,6 +39,7 @@
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
+#include "editor/plugins/studio_folder_tree.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/themes/editor_scale.h"
 #include "scene/audio/audio_stream_player.h"
@@ -414,20 +415,94 @@ void StudioCharactersPage::_load_from_disk() {
 }
 
 void StudioCharactersPage::_rebuild_character_list() {
-	character_list->clear();
+	Array list;
 	for (int i = 0; i < characters.size(); i++) {
-		character_list->add_item(_character_label(characters[i]));
+		const Dictionary character = characters[i];
+		Dictionary entry;
+		entry["label"] = _character_label(character);
+		entry["key"] = vformat("%d:%s", i, String(character.get("id", String()))); // Row and ID: a stale menu target matches nothing.
+		const Variant folder = character.get("folder", String());
+		entry["folder"] = folder.get_type() == Variant::STRING ? String(folder) : String();
+		entry["created"] = StudioFolders::get_created(character, i); // File order when a record has no "created".
+		list.push_back(entry);
 	}
+	character_tree->set_entries(list);
+}
+
+// Copies each record to <id>_copy (_copy_2, ...) with "(Copy)" after its Display Name. Saved with Save All.
+void StudioCharactersPage::_duplicate_characters(const PackedInt32Array &p_indices) {
+	int last = -1;
+	for (int index : p_indices) {
+		if (index < 0 || index >= characters.size()) {
+			continue;
+		}
+		Dictionary copy = Dictionary(characters[index]).duplicate(true);
+		const String base = String(copy.get("id", String())) + "_copy";
+		String id = base;
+		for (int n = 2; _has_character_id(characters, id, -1); n++) {
+			id = base + "_" + itos(n);
+		}
+		copy["id"] = id;
+		copy["display_name"] = vformat(TTR("%s (Copy)"), String(copy.get("display_name", String())));
+		copy["created"] = StudioFolders::now();
+		characters.push_back(copy);
+		last = characters.size() - 1;
+	}
+	if (last < 0) {
+		return;
+	}
+	_rebuild_character_list();
+	_select_character(last);
+	_set_dirty(true);
+}
+
+void StudioCharactersPage::_delete_characters(const PackedInt32Array &p_indices) {
+	PackedInt32Array sorted = p_indices;
+	sorted.sort();
+	int first = characters.size();
+	int removed = 0;
+	for (int i = sorted.size() - 1; i >= 0; i--) {
+		const int index = sorted[i];
+		if (index >= 0 && index < characters.size()) {
+			characters.remove_at(index);
+			first = MIN(first, index);
+			removed++;
+		}
+	}
+	if (removed == 0) {
+		return;
+	}
+	_rebuild_character_list();
+	_select_character(characters.is_empty() ? -1 : CLAMP(first, 0, characters.size() - 1));
+	_set_dirty(true);
+}
+
+// Moving sets each record's "folder" (saved with Save All).
+void StudioCharactersPage::_move_characters(const PackedInt32Array &p_indices, const String &p_folder) {
+	int moved = 0;
+	for (int index : p_indices) {
+		if (index < 0 || index >= characters.size()) {
+			continue;
+		}
+		Dictionary character = characters[index];
+		if (p_folder.is_empty()) {
+			character.erase("folder");
+		} else {
+			character["folder"] = p_folder;
+		}
+		moved++;
+	}
+	if (moved == 0) {
+		return;
+	}
+	_rebuild_character_list();
+	character_tree->select_index(current_character);
+	_set_dirty(true);
 }
 
 void StudioCharactersPage::_select_character(int p_index) {
 	current_character = (p_index >= 0 && p_index < characters.size()) ? p_index : -1;
-	if (current_character >= 0) {
-		character_list->select(current_character);
-		character_list->ensure_current_is_visible();
-	} else {
-		character_list->deselect_all();
-	}
+	character_tree->select_index(current_character);
 	const bool open = current_character >= 0;
 	center->set_visible(open);
 	right->set_visible(open);
@@ -497,6 +572,7 @@ void StudioCharactersPage::_new_character() {
 	character["expressions"] = expressions;
 	character["voices"] = Dictionary();
 	character["notes"] = "";
+	character["created"] = StudioFolders::now(); // For the Most Recent sort.
 
 	characters.push_back(character);
 	_rebuild_character_list();
@@ -566,7 +642,7 @@ void StudioCharactersPage::_id_changed(const String &p_text) {
 		return;
 	}
 	character["id"] = p_text.strip_edges();
-	character_list->set_item_text(current_character, _character_label(character));
+	character_tree->set_entry_label(current_character, _character_label(character));
 	_set_dirty(true);
 }
 
@@ -576,7 +652,7 @@ void StudioCharactersPage::_name_changed(const String &p_text) {
 		return;
 	}
 	character["display_name"] = p_text.strip_edges();
-	character_list->set_item_text(current_character, _character_label(character));
+	character_tree->set_entry_label(current_character, _character_label(character));
 	_set_dirty(true);
 }
 
@@ -1485,10 +1561,16 @@ StudioCharactersPage::StudioCharactersPage() {
 	Label *list_heading = memnew(Label);
 	list_heading->set_text(TTRC("Characters"));
 	left->add_child(list_heading);
-	character_list = memnew(ItemList);
-	character_list->set_v_size_flags(SIZE_EXPAND_FILL);
-	character_list->connect(SceneStringName(item_selected), callable_mp(this, &StudioCharactersPage::_character_selected));
-	left->add_child(character_list);
+	character_tree = memnew(StudioFolderTree);
+	character_tree->set_v_size_flags(SIZE_EXPAND_FILL);
+	character_tree->set_tooltip_text(TTRC("Ctrl+Click or Shift+Click selects several characters; drag them onto a folder."));
+	character_tree->connect("entry_selected", callable_mp(this, &StudioCharactersPage::_character_selected));
+	character_tree->connect("move_requested", callable_mp(this, &StudioCharactersPage::_move_characters));
+	character_tree->connect("duplicate_requested", callable_mp(this, &StudioCharactersPage::_duplicate_characters));
+	character_tree->connect("delete_requested", callable_mp(this, &StudioCharactersPage::_delete_characters));
+	character_tree->set_delete_confirmation(true, TTRC("Scenes, maps and dialogue that use these IDs keep them as text. Nothing is written until Save All."));
+	character_tree->set_list_key("characters");
+	left->add_child(character_tree);
 	new_character_button = memnew(Button);
 	new_character_button->set_text(TTRC("+ New Character"));
 	new_character_button->connect(SceneStringName(pressed), callable_mp(this, &StudioCharactersPage::_new_character));

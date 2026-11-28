@@ -42,7 +42,9 @@
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
 #include "editor/plugins/studio_database_page.h"
-#include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioDoors, StudioDoorPicker.
+#include "editor/plugins/studio_npc_generator.h" // StudioNpc::list_pools().
+#include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioDoors, StudioDoorPicker, StudioAreas.
+#include "editor/plugins/studio_folder_tree.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/aspect_ratio_container.h"
 #include "scene/gui/button.h"
@@ -96,6 +98,7 @@ enum StoryFieldType {
 	FIELD_BOOL,
 	FIELD_ENUM,
 	FIELD_CHARACTER, // An ID from res://data/characters.json.
+	FIELD_SWITCH, // A Switch ID from the Database (flags.json), or empty for "always".
 };
 
 struct StoryFieldSpec {
@@ -114,6 +117,8 @@ static const StoryFieldSpec CAST_FIELDS[] = {
 	{ "y", TTRC("Y"), FIELD_INT, 0, VIEW_HEIGHT, -1, "" },
 	{ "facing", TTRC("Facing"), FIELD_ENUM, 0, 0, 0, "right,left" },
 	{ "scale", TTRC("Scale"), FIELD_FLOAT, 0.25, 4.0, 1.0, "" }, // The member's own size; Player Size doesn't change it.
+	{ "condition_switch", TTRC("Only When Switch"), FIELD_SWITCH, 0, 0, 0, "" }, // Stage 4C: empty means always.
+	{ "condition_state", TTRC("Switch Is"), FIELD_ENUM, 0, 0, 0, "on,off" },
 };
 
 static const StoryFieldSpec PROP_FIELDS[] = {
@@ -123,6 +128,8 @@ static const StoryFieldSpec PROP_FIELDS[] = {
 	{ "y", TTRC("Y"), FIELD_INT, 0, VIEW_HEIGHT, -1, "" },
 	{ "scale", TTRC("Scale"), FIELD_FLOAT, LAYER_MIN_SCALE, LAYER_MAX_SCALE, 1.0, "" },
 	{ "in_front", TTRC("In Front of Player"), FIELD_BOOL, 0, 0, 0, "" },
+	{ "condition_switch", TTRC("Only When Switch"), FIELD_SWITCH, 0, 0, 0, "" }, // Stage 4C: empty means always.
+	{ "condition_state", TTRC("Switch Is"), FIELD_ENUM, 0, 0, 0, "on,off" },
 };
 
 // The Player (scene["start"]). It has no ID: there's only ever one.
@@ -154,6 +161,8 @@ static const StoryFieldSpec TRIGGER_FIELDS[] = {
 	{ "height", TTRC("Height"), FIELD_INT, 1, VIEW_HEIGHT, 240, "" },
 	{ "event_id", TTRC("Event ID"), FIELD_TEXT, 0, 0, 0, "" }, // An older trigger's dialogue_id is kept as-is.
 	{ "once", TTRC("Once"), FIELD_BOOL, 0, 0, 1, "" },
+	{ "condition_switch", TTRC("Only When Switch"), FIELD_SWITCH, 0, 0, 0, "" }, // Stage 4C: empty means always.
+	{ "condition_state", TTRC("Switch Is"), FIELD_ENUM, 0, 0, 0, "on,off" },
 };
 
 struct StoryFieldList {
@@ -263,6 +272,7 @@ static void _normalize_entity(Dictionary &r_entity, int p_kind, int p_floor_y) {
 			case FIELD_TEXTURE:
 			case FIELD_DOOR:
 			case FIELD_CHARACTER:
+			case FIELD_SWITCH:
 				r_entity[field.key] = _get_string(r_entity, field.key);
 				break;
 			case FIELD_INT: {
@@ -437,7 +447,57 @@ static String _normalize_scene(Dictionary &r_scene) {
 	return note;
 }
 
-static String _entity_label(const Dictionary &p_entity, int p_kind) {
+static constexpr int DEFAULT_AMBIENCE_DENSITY = 6; // Stage 4C.5: walkers when a pool is first chosen.
+static constexpr int MAX_AMBIENCE_DENSITY = 20;
+
+// Optional condition (Stage 4C, see STUDIO_SPEC.md, "Conditional visibility"): placed cast, props and
+// triggers can show (or run) only while a Switch is ON or OFF. Shown after the entry's label.
+static String _condition_suffix(const Dictionary &p_entity) {
+	const String condition = _get_string(p_entity, "condition_switch");
+	if (condition.is_empty()) {
+		return String();
+	}
+	return vformat("  [%s %s]", condition, _get_string(p_entity, "condition_state") == "off" ? "OFF" : "ON");
+}
+
+// Files only keep a condition that's set: an empty condition_switch drops both keys on write.
+static void _strip_unused_conditions(Dictionary &r_area) {
+	const char *keys[] = { "characters", "props", "triggers" };
+	for (const char *key : keys) {
+		const Variant list = r_area.get(key, Array());
+		if (list.get_type() != Variant::ARRAY) {
+			continue;
+		}
+		const Array entities = list;
+		for (int i = 0; i < entities.size(); i++) {
+			if (entities[i].get_type() != Variant::DICTIONARY) {
+				continue;
+			}
+			Dictionary entity = entities[i];
+			if (_get_string(entity, "condition_switch").is_empty()) {
+				entity.erase("condition_switch");
+				entity.erase("condition_state");
+			}
+		}
+	}
+	// Ambience Crowd: written only while a pool is chosen, so older files save unchanged.
+	if (_get_string(r_area, "ambience_pool").is_empty()) {
+		r_area.erase("ambience_pool");
+		r_area.erase("ambience_density");
+		r_area.erase("ambience_switch");
+		r_area.erase("ambience_state");
+	} else {
+		r_area["ambience_density"] = CLAMP(_get_int(r_area, "ambience_density", DEFAULT_AMBIENCE_DENSITY), 0, MAX_AMBIENCE_DENSITY);
+		r_area["ambience_switch"] = _get_string(r_area, "ambience_switch");
+		r_area["ambience_state"] = _get_string(r_area, "ambience_state") == "off" ? "off" : "on";
+		if (_get_string(r_area, "ambience_switch").is_empty()) {
+			r_area.erase("ambience_switch");
+			r_area.erase("ambience_state");
+		}
+	}
+}
+
+static String _entity_base_label(const Dictionary &p_entity, int p_kind) {
 	const Vector2i position(_get_int(p_entity, "x", 0), _get_int(p_entity, "y", 0));
 	switch (p_kind) {
 		case StudioStoryPage::KIND_CHARACTER: {
@@ -458,6 +518,10 @@ static String _entity_label(const Dictionary &p_entity, int p_kind) {
 		default:
 			return vformat("%s @ (%d, %d)", _get_string(p_entity, "id"), position.x, position.y);
 	}
+}
+
+static String _entity_label(const Dictionary &p_entity, int p_kind) {
+	return _entity_base_label(p_entity, p_kind) + _condition_suffix(p_entity);
 }
 
 static String _layer_label(int p_index, const Dictionary &p_layer) {
@@ -656,18 +720,33 @@ Vector2 StudioStoryPage::_canvas_to_scene(const Vector2 &p_point) const {
 
 void StudioStoryPage::_refresh_scene_list() {
 	scene_files.clear();
-	scene_list->clear();
+	Array entries;
 	const bool folder_exists = DirAccess::dir_exists_absolute(SCENES_DIR);
 	if (folder_exists) {
 		PackedStringArray files = DirAccess::get_files_at(SCENES_DIR);
 		files.sort();
 		for (const String &file : files) {
-			if (file.get_extension().to_lower() == "json") {
-				scene_files.push_back(String(SCENES_DIR).path_join(file));
-				scene_list->add_item(file.get_basename());
+			if (file.get_extension().to_lower() != "json") {
+				continue;
 			}
+			const String path = String(SCENES_DIR).path_join(file);
+			scene_files.push_back(path);
+			// The open scene's folder is kept in memory and on disk alike, so the file is enough.
+			const Dictionary data = StudioAreas::read(path);
+			Dictionary entry;
+			entry["label"] = file.get_basename();
+			entry["key"] = path;
+			entry["folder"] = _get_string(data, "folder");
+			entry["created"] = StudioFolders::get_created(data, int64_t(FileAccess::get_modified_time(path)));
+			const String title = _get_string(data, "title");
+			entry["tooltip"] = data.is_empty() ? vformat(TTR("%s can't be read."), path) : (title.is_empty() ? path : title + "\n" + path);
+			if (data.is_empty()) {
+				entry["color"] = Color(1.0, 0.42, 0.42);
+			}
+			entries.push_back(entry);
 		}
 	}
+	scene_tree->set_entries(entries);
 	new_scene_button->set_disabled(!folder_exists);
 	if (!folder_exists) {
 		_set_status(TTR("There's no res://scenes folder yet. Use \"Initialize Installment\" in the bar above."));
@@ -676,12 +755,7 @@ void StudioStoryPage::_refresh_scene_list() {
 }
 
 void StudioStoryPage::_select_loaded_scene_in_list() {
-	scene_list->deselect_all();
-	const int index = scene_files.find(loaded_path);
-	if (!loaded_path.is_empty() && index >= 0) {
-		scene_list->select(index);
-		scene_list->ensure_current_is_visible();
-	}
+	scene_tree->select_index(loaded_path.is_empty() ? -1 : scene_files.find(loaded_path));
 }
 
 void StudioStoryPage::_open_scene_file(const String &p_path) {
@@ -741,6 +815,7 @@ void StudioStoryPage::_create_new_scene() {
 	scene["start"] = start;
 	scene["exits"] = Array();
 	scene["triggers"] = Array();
+	scene["created"] = StudioFolders::now(); // For the Most Recent sort.
 
 	loaded_path = String();
 	scene_open = true;
@@ -865,9 +940,134 @@ bool StudioStoryPage::_save_scene() {
 	return true;
 }
 
+// ---------------------------------------------------------------------------
+// Scene management: folders, Rename, Duplicate and Delete (see STUDIO_SPEC.md, "Scene and map management").
+
+PackedStringArray StudioStoryPage::_get_selected_scene_paths() const {
+	PackedStringArray paths;
+	for (int index : scene_tree->get_selected_indices()) {
+		if (index >= 0 && index < scene_files.size()) {
+			paths.push_back(scene_files[index]);
+		}
+	}
+	if (paths.is_empty() && scene_open && !loaded_path.is_empty()) {
+		paths.push_back(loaded_path);
+	}
+	return paths;
+}
+
+bool StudioStoryPage::_is_scene_unsaved(const String &p_path) const {
+	if (scene_open && dirty && loaded_path == p_path) {
+		return true;
+	}
+	return area_unsaved_callback.is_valid() && bool(area_unsaved_callback.call(p_path));
+}
+
+// Moving writes the "folder" field straight to each file. The open scene gets it in memory too (and in
+// its undo history), so its unsaved edits stay unsaved and a later save keeps the folder.
+void StudioStoryPage::_move_scenes(const PackedInt32Array &p_indices, const String &p_folder) {
+	PackedStringArray errors;
+	int moved = 0;
+	for (int index : p_indices) {
+		if (index < 0 || index >= scene_files.size()) {
+			continue;
+		}
+		const String path = scene_files[index];
+		if (scene_open && path == loaded_path) {
+			Vector<Dictionary> snapshots = undo_stack;
+			snapshots.append_array(redo_stack);
+			snapshots.push_back(scene);
+			snapshots.push_back(committed);
+			for (int i = 0; i < snapshots.size(); i++) {
+				Dictionary snapshot = snapshots[i]; // Shared, so this edits the stored snapshot.
+				if (snapshot.is_empty()) {
+					continue;
+				}
+				if (p_folder.is_empty()) {
+					snapshot.erase("folder");
+				} else {
+					snapshot["folder"] = p_folder;
+				}
+			}
+		}
+		const String error = StudioAreas::set_folder(path, p_folder);
+		if (error.is_empty()) {
+			moved++;
+		} else {
+			errors.push_back(error);
+		}
+	}
+	_refresh_scene_list();
+	String status = p_folder.is_empty() ? vformat(TTR("Moved %d scene(s) out of their folder."), moved) : vformat(TTR("Moved %d scene(s) to %s."), moved, p_folder);
+	if (!errors.is_empty()) {
+		status += "\n" + String("\n").join(errors);
+	}
+	_set_status(status);
+}
+
+void StudioStoryPage::_scene_tree_request(const PackedInt32Array &p_indices, int p_id) {
+	_scene_menu_action(p_id, p_indices);
+}
+
+void StudioStoryPage::_scene_menu_action(int p_id, const PackedInt32Array &p_indices) {
+	PackedStringArray paths;
+	for (int index : p_indices) {
+		if (index >= 0 && index < scene_files.size()) {
+			paths.push_back(scene_files[index]);
+		}
+	}
+	if (paths.is_empty()) {
+		return;
+	}
+	switch (p_id) {
+		case SCENE_MENU_RENAME:
+			area_actions->request_rename(paths[0]);
+			break;
+		case SCENE_MENU_DUPLICATE:
+			for (const String &path : paths) {
+				area_actions->duplicate(path); // Each copy is reported and listed.
+			}
+			break;
+		case SCENE_MENU_DELETE:
+			area_actions->request_delete(paths);
+			break;
+	}
+}
+
+void StudioStoryPage::_scene_button_pressed(int p_id) {
+	const PackedStringArray paths = _get_selected_scene_paths();
+	if (paths.is_empty()) {
+		_set_status(TTR("Select a scene in the list first."));
+		return;
+	}
+	PackedInt32Array indices;
+	for (const String &path : paths) {
+		indices.push_back(scene_files.find(path));
+	}
+	_scene_menu_action(p_id, indices);
+}
+
+// After Rename (old -> new), Duplicate ("" -> new) or Delete (old -> "").
+void StudioStoryPage::_area_action_done(const String &p_old_path, const String &p_new_path, const String &p_status) {
+	if (!p_old_path.is_empty() && scene_open && p_old_path == loaded_path) {
+		if (p_new_path.is_empty()) {
+			_close_scene();
+		} else {
+			_open_scene_file(p_new_path); // Renamed: it had no unsaved edits, so reopen it under its new name.
+		}
+	} else if (p_old_path.is_empty() && !p_new_path.is_empty() && !dirty) {
+		_open_scene_file(p_new_path); // Show the new copy.
+	}
+	_refresh_scene_list();
+	if (!p_status.is_empty()) {
+		_set_status(p_status);
+	}
+}
+
 Error StudioStoryPage::write_scene_file(const String &p_path, const Dictionary &p_scene) {
 	Dictionary data = p_scene.duplicate(true);
 	_normalize_scene(data);
+	_strip_unused_conditions(data);
 	Error err = OK;
 	Ref<FileAccess> file = FileAccess::open(p_path, FileAccess::WRITE, &err);
 	if (file.is_null()) {
@@ -956,6 +1156,80 @@ void StudioStoryPage::_fill_scene_fields() {
 	camera_offset_y_spin->set_value_no_signal(scene["camera_offset_y"]);
 	music_edit->set_text(scene["music"]);
 	updating_fields = false;
+	_fill_ambience_fields();
+}
+
+// ---------------------------------------------------------------------------
+// Ambience Crowd (Stage 4C.5): the pool and Switch dropdowns are rebuilt each time, keeping an ID that's
+// no longer there so it isn't lost.
+
+void StudioStoryPage::_fill_ambience_fields() {
+	const String pool = _get_string(scene, "ambience_pool");
+	const String condition = _get_string(scene, "ambience_switch");
+	updating_fields = true;
+	ambience_pool_option->clear();
+	ambience_pool_option->add_item(TTR("(none)"));
+	ambience_pool_option->set_item_metadata(-1, String());
+	const PackedStringArray pools = StudioNpc::list_pools();
+	for (const String &id : pools) {
+		ambience_pool_option->add_item(id);
+		ambience_pool_option->set_item_metadata(-1, id);
+	}
+	if (!pool.is_empty() && !pools.has(pool)) {
+		ambience_pool_option->add_item(vformat(TTR("%s (no NPC presets in it)"), pool));
+		ambience_pool_option->set_item_metadata(-1, pool);
+	}
+	ambience_switch_option->clear();
+	ambience_switch_option->add_item(TTR("(always)"));
+	ambience_switch_option->set_item_metadata(-1, String());
+	const PackedStringArray switches = StudioDatabasePage::list_ids(StudioDatabasePage::REG_FLAGS);
+	for (const String &id : switches) {
+		ambience_switch_option->add_item(id);
+		ambience_switch_option->set_item_metadata(-1, id);
+	}
+	if (!condition.is_empty() && !switches.has(condition)) {
+		ambience_switch_option->add_item(vformat(TTR("%s (not in the Database)"), condition));
+		ambience_switch_option->set_item_metadata(-1, condition);
+	}
+	OptionButton *options[] = { ambience_pool_option, ambience_switch_option };
+	const String values[] = { pool, condition };
+	for (int o = 0; o < 2; o++) {
+		int selected = 0;
+		for (int item = 0; item < options[o]->get_item_count(); item++) {
+			if (String(options[o]->get_item_metadata(item)) == values[o]) {
+				selected = item;
+			}
+		}
+		options[o]->select(selected);
+	}
+	ambience_density_spin->set_value_no_signal(CLAMP(_get_int(scene, "ambience_density", DEFAULT_AMBIENCE_DENSITY), 0, MAX_AMBIENCE_DENSITY));
+	ambience_state_option->select(_get_string(scene, "ambience_state") == "off" ? 1 : 0);
+	updating_fields = false;
+	ambience_density_spin->set_editable(!pool.is_empty());
+	ambience_switch_option->set_disabled(pool.is_empty());
+	ambience_state_option->set_disabled(pool.is_empty() || condition.is_empty());
+}
+
+void StudioStoryPage::_ambience_changed() {
+	if (updating_fields || !scene_open) {
+		return;
+	}
+	const int pool_index = ambience_pool_option->get_selected();
+	const String pool = pool_index >= 0 ? String(ambience_pool_option->get_item_metadata(pool_index)) : String();
+	if (pool.is_empty()) {
+		scene.erase("ambience_pool");
+		scene.erase("ambience_density");
+		scene.erase("ambience_switch");
+		scene.erase("ambience_state");
+	} else {
+		const int switch_index = ambience_switch_option->get_selected();
+		scene["ambience_pool"] = pool;
+		scene["ambience_density"] = int(ambience_density_spin->get_value());
+		scene["ambience_switch"] = switch_index >= 0 ? String(ambience_switch_option->get_item_metadata(switch_index)) : String();
+		scene["ambience_state"] = ambience_state_option->get_selected() == 1 ? "off" : "on";
+	}
+	_fill_ambience_fields(); // Enables the fields that apply.
+	_scene_changed();
 }
 
 void StudioStoryPage::_update_camera_range() {
@@ -1088,6 +1362,30 @@ void StudioStoryPage::_fill_entity_fields(int p_kind) {
 				OptionButton *option = Object::cast_to<OptionButton>(widget);
 				const PackedStringArray options = String(field.options).split(",");
 				option->select(MAX(0, options.find(entity[field.key])));
+			} break;
+			case FIELD_SWITCH: {
+				// "(always)" first, then the Database's Switches; keep an ID that isn't there so it isn't lost.
+				OptionButton *option = Object::cast_to<OptionButton>(widget);
+				const String current = entity[field.key];
+				const PackedStringArray switches = StudioDatabasePage::list_ids(StudioDatabasePage::REG_FLAGS);
+				option->clear();
+				option->add_item(TTR("(always)"));
+				option->set_item_metadata(-1, String());
+				for (const String &id : switches) {
+					option->add_item(id);
+					option->set_item_metadata(-1, id);
+				}
+				if (!current.is_empty() && !switches.has(current)) {
+					option->add_item(vformat(TTR("%s (not in the Database)"), current));
+					option->set_item_metadata(-1, current);
+				}
+				int selected = 0;
+				for (int item = 0; item < option->get_item_count(); item++) {
+					if (String(option->get_item_metadata(item)) == current) {
+						selected = item;
+					}
+				}
+				option->select(selected);
 			} break;
 			case FIELD_CHARACTER: {
 				// Rebuild from characters.json each time; keep an ID that's no longer there so it isn't lost.
@@ -1508,7 +1806,7 @@ void StudioStoryPage::_entity_toggled(bool p_pressed, int p_kind, int p_field) {
 
 void StudioStoryPage::_entity_option_selected(int p_index, int p_kind, int p_field) {
 	const StoryFieldSpec &field = _get_fields(p_kind).fields[p_field];
-	if (field.type == FIELD_CHARACTER) {
+	if (field.type == FIELD_CHARACTER || field.type == FIELD_SWITCH) {
 		OptionButton *option = Object::cast_to<OptionButton>(entity_widgets[p_kind][p_field]);
 		_set_entity_field(p_kind, p_field, String(option->get_item_metadata(p_index)));
 	} else {
@@ -2209,12 +2507,43 @@ StudioStoryPage::StudioStoryPage() {
 	scenes_heading->set_text(TTRC("Scenes"));
 	left->add_child(scenes_heading);
 
-	scene_list = memnew(ItemList);
-	scene_list->set_v_size_flags(SIZE_EXPAND_FILL);
-	scene_list->set_tooltip_text(TTRC("Double-click the open scene to edit its layers."));
-	scene_list->connect(SceneStringName(item_selected), callable_mp(this, &StudioStoryPage::_scene_list_selected));
-	scene_list->connect("item_activated", callable_mp(this, &StudioStoryPage::_scene_list_activated));
-	left->add_child(scene_list);
+	scene_tree = memnew(StudioFolderTree);
+	scene_tree->set_v_size_flags(SIZE_EXPAND_FILL);
+	scene_tree->set_tooltip_text(TTRC("Double-click the open scene to edit its layers. Ctrl+Click or Shift+Click selects several; drag them onto a folder."));
+	scene_tree->add_menu_item(SCENE_MENU_RENAME, TTRC("Rename..."), SNAME("Rename"), false, true);
+	// Duplicate, Cut, Paste and Delete are the tree's built-in items; Delete asks with the link check.
+	scene_tree->set_delete_confirmation(false);
+	scene_tree->connect("duplicate_requested", callable_mp(this, &StudioStoryPage::_scene_tree_request).bind(int(SCENE_MENU_DUPLICATE)));
+	scene_tree->connect("delete_requested", callable_mp(this, &StudioStoryPage::_scene_tree_request).bind(int(SCENE_MENU_DELETE)));
+	scene_tree->connect("entry_selected", callable_mp(this, &StudioStoryPage::_scene_list_selected));
+	scene_tree->connect("entry_activated", callable_mp(this, &StudioStoryPage::_scene_list_activated));
+	scene_tree->connect("move_requested", callable_mp(this, &StudioStoryPage::_move_scenes));
+	scene_tree->connect("menu_action", callable_mp(this, &StudioStoryPage::_scene_menu_action));
+	scene_tree->set_list_key("story");
+	left->add_child(scene_tree);
+
+	area_actions = memnew(StudioAreaActions);
+	area_actions->setup(TTR("scene"), callable_mp(this, &StudioStoryPage::_is_scene_unsaved), callable_mp(this, &StudioStoryPage::_area_action_done));
+	add_child(area_actions);
+
+	HBoxContainer *manage_row = memnew(HBoxContainer);
+	left->add_child(manage_row);
+	rename_scene_button = memnew(Button);
+	rename_scene_button->set_text(TTRC("Rename..."));
+	rename_scene_button->set_tooltip_text(TTRC("Rename the selected scene: its file and ID change together."));
+	rename_scene_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_scene_button_pressed).bind(int(SCENE_MENU_RENAME)));
+	manage_row->add_child(rename_scene_button);
+	duplicate_scene_button = memnew(Button);
+	duplicate_scene_button->set_text(TTRC("Duplicate"));
+	duplicate_scene_button->set_tooltip_text(TTRC("Copy the selected scene to a new ID, with new Door and Trigger IDs."));
+	duplicate_scene_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_scene_button_pressed).bind(int(SCENE_MENU_DUPLICATE)));
+	manage_row->add_child(duplicate_scene_button);
+	delete_scene_button = memnew(Button);
+	delete_scene_button->set_text(TTRC("Delete"));
+	delete_scene_button->set_tooltip_text(TTRC("Delete the selected scene(s), after asking."));
+	StudioUI::style_delete_button(delete_scene_button);
+	delete_scene_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_scene_button_pressed).bind(int(SCENE_MENU_DELETE)));
+	manage_row->add_child(delete_scene_button);
 
 	new_scene_button = memnew(Button);
 	new_scene_button->set_text(TTRC("+ New Scene"));
@@ -2368,6 +2697,27 @@ StudioStoryPage::StudioStoryPage() {
 	music_row->add_child(music_browse);
 	_add_field_row(scene_grid, TTRC("Music"), music_row);
 
+	// Ambience Crowd (Stage 4C.5): Tier 3 background walkers in the Play tab.
+	VBoxContainer *ambience_section = _make_section(right, TTRC("Ambience Crowd"));
+	GridContainer *ambience_grid = _make_grid(ambience_section);
+	ambience_pool_option = memnew(OptionButton);
+	ambience_pool_option->set_tooltip_text(TTRC("Play spawns walkers picked at random from this pool of NPC presets (Characters > NPC Generator). They can't be talked to and never block anyone."));
+	ambience_pool_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioStoryPage::_ambience_changed).unbind(1));
+	_add_field_row(ambience_grid, TTRC("Pool"), ambience_pool_option);
+	ambience_density_spin = _make_spin(0, MAX_AMBIENCE_DENSITY, 1);
+	ambience_density_spin->set_tooltip_text(TTRC("How many walkers at once (0-20)."));
+	ambience_density_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioStoryPage::_ambience_changed).unbind(1));
+	_add_field_row(ambience_grid, TTRC("Density"), _with_slider(ambience_density_spin));
+	ambience_switch_option = memnew(OptionButton);
+	ambience_switch_option->set_tooltip_text(TTRC("The crowd walks only while this Switch matches Switch Is. (always): whenever the pool is set."));
+	ambience_switch_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioStoryPage::_ambience_changed).unbind(1));
+	_add_field_row(ambience_grid, TTRC("Only When Switch"), ambience_switch_option);
+	ambience_state_option = memnew(OptionButton);
+	ambience_state_option->add_item("on");
+	ambience_state_option->add_item("off");
+	ambience_state_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioStoryPage::_ambience_changed).unbind(1));
+	_add_field_row(ambience_grid, TTRC("Switch Is"), ambience_state_option);
+
 	// Mood and shaders.
 	VBoxContainer *mood_section = _make_section(right, TTRC("Mood & Shaders"));
 	GridContainer *mood_grid = _make_grid(mood_section);
@@ -2506,7 +2856,8 @@ StudioStoryPage::StudioStoryPage() {
 					widget = check;
 				} break;
 				case FIELD_ENUM:
-				case FIELD_CHARACTER: {
+				case FIELD_CHARACTER:
+				case FIELD_SWITCH: {
 					OptionButton *option = memnew(OptionButton);
 					if (field.type == FIELD_ENUM) {
 						for (const String &item : String(field.options).split(",")) {

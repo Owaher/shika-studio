@@ -46,7 +46,9 @@ class LineEdit;
 class OptionButton;
 class ScrollContainer;
 class SpinBox;
+class StudioAreaActions;
 class StudioDoorPicker;
+class StudioFolderTree;
 class TabContainer;
 
 // Studio > Maps: 48 px top-down RPG map editor. Edits res://maps/<map_id>.json (map settings,
@@ -148,8 +150,14 @@ private:
 	Vector<Dictionary> redo_stack;
 	BrowseTarget browse_target = BROWSE_TILESET;
 
-	// Left column: map browser and tileset palette.
-	ItemList *map_list = nullptr;
+	// Left column: map browser (with folders, see STUDIO_SPEC.md, "Folders and sorting") and tileset palette.
+	enum MapMenu {
+		MAP_MENU_RENAME,
+		MAP_MENU_DUPLICATE,
+		MAP_MENU_DELETE,
+	};
+	StudioFolderTree *map_tree = nullptr;
+	StudioAreaActions *area_actions = nullptr; // Rename, Duplicate and Delete.
 	Button *new_map_button = nullptr;
 	Label *status_label = nullptr;
 	Control *palette = nullptr;
@@ -233,6 +241,15 @@ private:
 	void _discard_confirmed();
 	bool _save_map(); // False when saving was refused; the reason is already shown.
 
+	// Map management: folders, Rename, Duplicate and Delete.
+	PackedStringArray _get_selected_map_paths() const; // The selected maps, else the open one.
+	bool _is_map_unsaved(const String &p_path) const;
+	void _move_maps(const PackedInt32Array &p_indices, const String &p_folder);
+	void _map_menu_action(int p_id, const PackedInt32Array &p_indices);
+	void _map_tree_request(const PackedInt32Array &p_indices, int p_id); // duplicate_requested / delete_requested.
+	void _map_button_pressed(int p_id);
+	void _area_action_done(const String &p_old_path, const String &p_new_path, const String &p_status);
+
 	// Filling widgets from data.
 	void _fill_all();
 	void _fill_settings();
@@ -270,6 +287,14 @@ private:
 	void _title_changed(const String &p_text);
 	void _tileset_changed(const String &p_text);
 	void _music_changed(const String &p_text);
+	// Ambience Crowd (Stage 4C.5, see STUDIO_SPEC.md, "Ambience crowds"): ambience_pool, ambience_density,
+	// ambience_switch and ambience_state, kept only while a pool is chosen.
+	OptionButton *ambience_pool_option = nullptr;
+	SpinBox *ambience_density_spin = nullptr;
+	OptionButton *ambience_switch_option = nullptr;
+	OptionButton *ambience_state_option = nullptr;
+	void _fill_ambience_fields();
+	void _ambience_changed();
 	void _settings_value_changed(double p_value);
 	void _tool_selected(int p_tool);
 	void _zoom_selected(int p_index);

@@ -48,7 +48,9 @@ class LineEdit;
 class OptionButton;
 class PopupMenu;
 class SpinBox;
+class StudioAreaActions;
 class StudioDoorPicker;
+class StudioFolderTree;
 class TabContainer;
 
 // Studio > Story: the Scene Builder. Edits res://scenes/<scene_id>.json (scene settings, parallax
@@ -146,9 +148,18 @@ private:
 	Callable edit_event_callback; // (event_id, legacy dialogue_id): shows the Events tab.
 	Callable area_unsaved_callback; // (path) -> bool: another tab has unsaved edits to that file.
 
-	// Left column: scene browser.
-	ItemList *scene_list = nullptr;
+	// Left column: scene browser, with folders (see STUDIO_SPEC.md, "Folders and sorting").
+	enum SceneMenu {
+		SCENE_MENU_RENAME,
+		SCENE_MENU_DUPLICATE,
+		SCENE_MENU_DELETE,
+	};
+	StudioFolderTree *scene_tree = nullptr;
+	StudioAreaActions *area_actions = nullptr; // Rename, Duplicate and Delete.
 	Button *new_scene_button = nullptr;
+	Button *rename_scene_button = nullptr;
+	Button *duplicate_scene_button = nullptr;
+	Button *delete_scene_button = nullptr;
 	Label *status_label = nullptr;
 
 	// Center column: tool bar and 16:9 preview.
@@ -239,6 +250,15 @@ private:
 	void _discard_confirmed();
 	bool _save_scene(); // False when saving was refused; the reason is already shown.
 
+	// Scene management: folders, Rename, Duplicate and Delete.
+	PackedStringArray _get_selected_scene_paths() const; // The selected scenes, else the open one.
+	bool _is_scene_unsaved(const String &p_path) const;
+	void _move_scenes(const PackedInt32Array &p_indices, const String &p_folder);
+	void _scene_menu_action(int p_id, const PackedInt32Array &p_indices);
+	void _scene_tree_request(const PackedInt32Array &p_indices, int p_id); // duplicate_requested / delete_requested.
+	void _scene_button_pressed(int p_id);
+	void _area_action_done(const String &p_old_path, const String &p_new_path, const String &p_status);
+
 	// Filling widgets from data.
 	void _fill_all();
 	void _refill_keeping_selection();
@@ -265,6 +285,14 @@ private:
 	void _id_changed(const String &p_text);
 	void _title_changed(const String &p_text);
 	void _music_changed(const String &p_text);
+	// Ambience Crowd (Stage 4C.5, see STUDIO_SPEC.md, "Ambience crowds"): ambience_pool, ambience_density,
+	// ambience_switch and ambience_state, kept only while a pool is chosen.
+	OptionButton *ambience_pool_option = nullptr;
+	SpinBox *ambience_density_spin = nullptr;
+	OptionButton *ambience_switch_option = nullptr;
+	OptionButton *ambience_state_option = nullptr;
+	void _fill_ambience_fields();
+	void _ambience_changed();
 	void _scene_value_changed(double p_value);
 	void _camera_changed(double p_value);
 

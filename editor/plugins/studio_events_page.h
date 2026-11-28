@@ -45,6 +45,7 @@ class LineEdit;
 class OptionButton;
 class PopupMenu;
 class TextEdit;
+class StudioFolderTree;
 class Tree;
 class TreeItem;
 
@@ -87,6 +88,7 @@ public:
 		PARAM_PATH, // A res:// file, with Browse. ParamSpec::choices holds the filter, ParamSpec::def_text the folder.
 		PARAM_OPTIONS, // Choice labels, one per line.
 		PARAM_COLOR,
+		PARAM_POOL, // An NPC preset pool tag, with a picker from npc_presets.json (Stage 4C.5).
 	};
 
 	struct ParamSpec {
@@ -165,8 +167,8 @@ private:
 	String pending_legacy_dialogue; // An older trigger's dialogue_id, for the new event's first command.
 	Callable open_dialogue_callback; // (title): shows the Dialogue tab with that dialogue.
 
-	// Left column: event browser.
-	ItemList *event_list = nullptr;
+	// Left column: event browser, with folders (see STUDIO_SPEC.md, "Folders and sorting").
+	StudioFolderTree *event_tree = nullptr;
 	Button *new_button = nullptr;
 	Button *delete_button = nullptr;
 	Label *status_label = nullptr;
@@ -227,6 +229,9 @@ private:
 	// Event files.
 	void _refresh_event_list();
 	void _select_loaded_in_list();
+	void _move_events(const PackedInt32Array &p_indices, const String &p_folder);
+	void _duplicate_events(const PackedInt32Array &p_indices); // The tree's Duplicate (Ctrl+D).
+	void _delete_events(const PackedInt32Array &p_indices); // The tree's Delete, already confirmed.
 	void _open_event_file(const String &p_path);
 	void _create_event(const String &p_id);
 	String _next_free_event_id() const;

@@ -599,8 +599,8 @@ This stage was done before Stage 3C, which is still next.
     - Test Presets (`res://data/test_presets.json`) with New, Save as Preset, Delete, Launch and an editor; saved with Save All, and the Play tab shows ` *`.
     - `studio_problem_checker.*` (new): a Problems button with the count; errors and warnings; double-clicking jumps to the tab and item through `reveal()` on the Story, Maps, Events, Dialogue and Characters tabs.
   - **Checks:** `git apply --check` was clean for each part; brackets balance; declared and defined methods match; no stale names; LF line endings.
-- [ ] Build the editor.
-- [ ] Test:
+- [x] Build the editor.
+- [x] Test:
   - **Names:** labels read Switches / Variables; existing events with `set_flag` / `set_counter` and If kind `flag` / `counter` still load and save unchanged.
   - **Play:**
     - scene props behind and in front of the player
@@ -629,7 +629,7 @@ This stage was done before Stage 3C, which is still next.
     - a broken `target_door`, a duplicate Door ID, a missing event, a missing dialogue Title, an out-of-place `end`, an unknown expression and a missing image each show up
     - double-click jumps to each tab
     - Rescan
-- [ ] Commit Stage 4B (stage the new `studio_problem_checker.*` explicitly; leave out `CLAUDE.md` and `.claude/`).
+- [x] Commit Stage 4B (stage the new `studio_problem_checker.*` explicitly; leave out `CLAUDE.md` and `.claude/`).
 
 ## Stage 4B fixes: mirror pivot and Rows / Columns labels (applied 2026-11-26, not built)
 
@@ -643,8 +643,200 @@ This stage was done before Stage 3C, which is still next.
   - The frame-size readout, portrait cell readout, preview messages, Auto-Fill text and RPG hint use the new wording, and the count fields have tooltips saying which direction they count.
   - The JSON keys (`columns`, `rows`, `rpg_*`, `portrait_*`, `row`) and the slicing math are unchanged, so existing files keep the same frame sizes.
 - [x] **Spec:** "Character data decisions" now explains the label mapping and the mirror centering.
-- [ ] Build and test:
+- [x] Build and test:
   - Walk left and right in a scene; the sprite stays in place when turning.
   - A 13 x 4 story sheet shows Rows 13 / Columns 4 with the same 64 x 128 frames as before.
   - An older `characters.json` loads with identical frames.
   - Auto-Fill on an RPG sheet with Columns 4.
+
+## Stage 4B complete (2026-11-26)
+
+- [x] Stage 4B is committed as `3989ad3`: the Characters rework, RPG Maker MZ names (Switches / Variables), scene props and the canvas right-click menu, vertical splits, the color-coded playtest log, Save / Load slots, Test Presets, the Problem Checker, and the sprite mirror and Rows / Columns label fixes.
+- Stage 4 is complete: Stage 4A added the Database tab, Cutscenes tab, Event pickers and Play .ogv playback; Stage 4B added Save / Load and the Problem Checker.
+- **Next:** not planned yet.
+
+## Stage 4C plan (2026-11-28)
+
+Four parts, each built with `scons platform=windows target=editor accesskit=no d3d12=no -j12` before the next starts.
+
+- [x] **Part 1: shared folder tree, and scene / map management (Story, Maps).** Built cleanly (see "Stage 4C Part 1" below).
+  - New `studio_folder_tree.*`: `StudioFolderTree`, a Tree-based list that replaces each tab's ItemList. It has collapsible folder rows, Ctrl+Click / Shift+Click multi-select, drag-and-drop onto folder rows, a right-click menu (Move to Folder..., the owner's own items), + New Folder, folder rename / delete (asks first; contents go back to the root), and an A -> Z / Most Recent sort toggle.
+  - Folders are flat (one level). Each entry's folder is its optional `folder` field. Empty folders are listed in `res://data/studio_folders.json`. The sort choice is kept per list in the project's editor metadata.
+  - Story and Maps get Rename (renames the file and its `id`, and updates references to the area), Duplicate (new ID, fresh unique Door and Trigger IDs) and Delete (a red button and a right-click item, behind a `ConfirmationDialog`).
+- [x] **Part 2: folders on Events, Dialogue, Database and Characters.** Built cleanly (see "Stage 4C Part 2" below). Each list uses `StudioFolderTree` with the same `folder` field. Database Switches / Variables keep theirs in `flags.json` under `folders`, beside `descriptions`.
+- [x] **Part 3: Studio-wide search (Ctrl+F).** Built cleanly (see "Stage 4C Part 3" below). A search box in the top bar finds scenes, maps, events (IDs, titles, commands), dialogue lines, characters and Database Switches / Variables, and jumps to the result through each tab's `reveal()`.
+- [x] **Part 4: conditional visibility.** Built cleanly (see "Stage 4C Part 4" below). Placed Cast, Props and Triggers in scenes and maps get an optional `condition_switch` and `condition_state` (`on` / `off`). The Play tab shows the entity, or runs the trigger, only while that switch matches.
+
+## Stage 4C Part 1: folder tree and scene / map management (applied and built 2026-11-28)
+
+- [x] **`studio_folder_tree.*` (new):**
+  - `StudioFolders`: reads and writes the folder lists in `res://data/studio_folders.json`, sets `folder` in a plain JSON file, and reads `created`.
+  - `StudioFolderTree`: Tree in `SELECT_MULTI` (Godot's own Ctrl / Shift handling). One selected entry emits `entry_selected`, so the tabs' existing open logic is unchanged. It also emits `entry_activated`, `move_requested(indices, folder)` and `menu_action(id, indices)`.
+  - It has folder rows with counts and fold state, drag forwarding (`DROP_MODE_ON_ITEM`), the right-click menu with a Move to Folder submenu, the New / Rename Folder dialog with name checks, Delete Folder (asks first), and the A -> Z / Recent toggle saved with `set_project_metadata("studio_sort", <list>)`.
+- [x] **`studio_editor_plugin.*`:**
+  - `StudioAreas`: `read`, `write` (each tab's writer), `set_folder`, `rename` (updates older `target_scene` / `target_id` and test-preset `area_id`), `duplicate` (fresh Door and Trigger IDs, internal links remapped), `remove` (system trash, else delete) and `count_incoming_links`.
+  - `StudioAreaActions`: the Rename dialog (live ID check), Duplicate, and the red Delete confirmation. Shared by both tabs.
+- [x] **Story and Maps:** the scene and map ItemLists are now `StudioFolderTree`s with Rename... / Duplicate / Delete buttons and right-click items. Moving writes `folder` to the files and to the open data. New scenes and maps get `created`.
+- [x] **Spec:** added "Scene and map management" and "Folders and sorting".
+- [x] **Build:** `scons platform=windows target=editor accesskit=no d3d12=no -j12` linked `bin/godot.windows.editor.x86_64.exe` with no errors. The first try failed on a most-vexing-parse line in `StudioAreas::rename` (`Dictionary(presets[i])[...] = ...`), fixed with a named local.
+- [ ] **Test (user):**
+  - New Folder, then drag one scene and a Ctrl / Shift selection onto it, and Move to Folder from the right-click menu
+  - rename a folder; delete a folder (its scenes return to the top level)
+  - A -> Z / Recent toggle, kept after restarting the editor
+  - Rename a scene and a map; an older exit with `target_scene` and a test preset follow the new ID; Rename is refused with unsaved edits
+  - Duplicate a scene with two linked doors: the copy's doors get `_copy` IDs and link to each other; the Problem Checker shows no duplicate Door IDs
+  - Delete (single and multiple) asks first, mentions incoming doors, and closes the open scene
+
+## Stage 4C Part 2: folders on Events, Dialogue, Database and Characters (applied and built 2026-11-28)
+
+- [x] **`studio_folder_tree.*`:** `set_entry_label()` (updates a row while its name is typed, without rebuilding) and `get_tree_control()` (for the Database's Delete key).
+- [x] **Events and Dialogue:** the event and dialogue lists are `StudioFolderTree`s (`events`, `dialogue`). Moving writes `folder` with `StudioFolders::set_file_folder()` and into the open file's data. `list_dialogues()` now also returns `folder` and `created`. New events and dialogues get `created`.
+- [x] **Database:** the entry list is a `StudioFolderTree` whose list key follows the registry (`database_switch`, ...). Rows carry `folder`, and Switches / Variables load and save theirs through `flags.json`'s `folders`. Moving marks the registry edited (Save All). New items, quests and mood presets get `created`.
+- [x] **Characters:** the roster is a `StudioFolderTree` (`characters`); records carry `folder` and new ones get `created`. Moving marks the tab unsaved.
+- [x] **Spec:** "Folders and sorting" now covers all six tabs and where each keeps `folder`.
+- [x] **Build:** linked with no errors after two compile fixes (a most-vexing-parse line in `set_entry_label`, and a missing `scene/gui/tree.h` include in the Database page).
+- [ ] **Test (user):**
+  - folders, multi-select, drag and Move to Folder on Events, Dialogue, each Database registry and Characters
+  - a moved event or dialogue keeps its folder after editing and Save All; a renamed dialogue (new slug) keeps its folder
+  - Switches / Variables: after a move and Save All, `flags.json` has `folders` and the other keys are unchanged; with no folders left, `folders` is removed
+  - the Database Delete key, and typing an ID on the Database and Characters tabs, still update the list
+
+## Stage 4C Part 3: Studio-wide search (applied and built 2026-11-28)
+
+- [x] **`studio_search.*` (new):** `StudioSearch`, a LineEdit with a top-level results panel (a two-column Tree, kind and text) that floats over the page without taking focus from the box. It indexes scenes / maps and their entities, events and commands, dialogues and lines (`StudioDialogueEditor::list_dialogues()`), characters and `flags.json` Switches / Variables, rebuilt on focus. All-words matching, 150-row cap, Up / Down / Enter / Esc, and click to open.
+- [x] **`studio_editor_plugin.*`:** the search box is in the nav bar after the tabs. **Ctrl+F** is handled beside Ctrl+S in `_main_gui_input`. Results go through `_reveal_problem()`, whose `database` case now calls the new `StudioDatabasePage::reveal(registry, entry_id)`.
+- [x] **Spec:** added "Studio-wide search".
+- [x] **Build:** linked with no errors on the first try.
+- [ ] **Test (user):**
+  - Ctrl+F from each tab (including while typing in the Dialogue script)
+  - find a scene, a door (opens its popup), an event command (selects its row), a dialogue line (caret on the line), a character, a Switch and a Variable
+  - Up / Down / Enter / Esc and clicking; the list closes when focus leaves
+  - a file saved after the last search shows up the next time the box gets focus
+
+## Stage 4C Part 4: conditional visibility (applied and built 2026-11-28)
+
+- [x] **Story and Maps (`studio_story_page.cpp`, `studio_maps_page.cpp`):**
+  - New `FIELD_SWITCH` field type (a dropdown filled from `StudioDatabasePage::list_ids(REG_FLAGS)`).
+  - `condition_switch` and `condition_state` (`on,off`) added to the Cast, Props and Trigger field specs, so the popups, normalizing and undo handle them like any other field.
+  - `_strip_unused_conditions()` in each writer drops both keys when no Switch is set.
+  - `_entity_label()` now adds `[<switch> ON/OFF]` to the list and canvas labels. The old label text is `_entity_base_label()`.
+- [x] **Play (`studio_play_page.*`):**
+  - `_switch_matches()` / `_condition_met()` read `run_flags`. Actors carry `condition_switch` / `condition_on`.
+  - Cast and prop drawing (scenes and maps) and the `on_enter` / `tripwire` / `interact` trigger checks skip entities whose condition doesn't match. A skipped tripwire is cleared from `zones_inside`, so it fires once its Switch matches.
+- [x] **Spec:** added "Conditional visibility".
+- [x] **Build:** linked with no errors on the first try.
+- [ ] **Test (user):**
+  - set Only When Switch on a cast member, a prop and a trigger in a scene and a map; the files gain the two keys, and clearing the Switch removes them
+  - Play: each one is hidden or idle until a Control Switches command (or an override / test preset) turns the Switch on, and an `off` condition works the other way
+  - a tripwire fires when its Switch turns on while the player stands in it
+  - older scenes and maps load and save without new keys
+
+## Stage 4C complete (2026-11-28, not committed)
+
+- [x] All four parts are applied and built: the folder tree on six tabs, scene / map Rename / Duplicate / Delete, Studio-wide search, and conditional visibility.
+- New files to stage explicitly: `editor/plugins/studio_folder_tree.h`, `studio_folder_tree.cpp`, `studio_search.h`, `studio_search.cpp`. Leave out `CLAUDE.md` and `.claude/`.
+- [ ] Test each part's list above in the editor, then commit Stage 4C.
+
+## Stage 4C fixes: folder-tree right-click crash and cast collision (applied 2026-11-28, not built)
+
+- [x] **Crash fix (`studio_folder_tree.cpp`):**
+  - Root cause: `PopupMenu::clear()` defaults to `p_free_submenus = true`. Each right-click on an entry cleared the context menu, which queue-freed the Move to Folder submenu while `move_menu` still pointed at it. The next right-click, or opening the submenu, used freed memory. It now calls `clear(false)` on both menus and checks that the submenu is still the menu's child before attaching it.
+  - The menu and drag targets are now entry keys, not indices. Entries carry a new `key`: the file path for Story, Maps, Events and Dialogue, and `<row>:<id>` for Database and Characters. Keys are resolved back to indices when the item is picked or dropped. A list refreshed while the menu was open (a tab switch, a save) can't hit the wrong entry, and a target that's gone does nothing.
+  - No `TreeItem*` is kept past a call. All lookups go through `_get_item_index()` / `_find_entry_item()`, which check for a null item, a missing root and out-of-range metadata. Right-clicks are ignored while the tree has no root.
+  - `entry_activated` and drop-to-folder moves are emitted deferred, so an owner that rebuilds the list doesn't free TreeItems inside the Tree's own input handling. A deferred selection that settles after the page has left the scene tree is dropped.
+  - Rename Folder and Delete Folder check that the folder still exists, and Move to Folder ignores a folder index that's gone.
+- [x] **Other right-click / jump handlers:**
+  - Search: Up / Down with no results no longer dereferences a null root. Opening a result is deferred out of the results Tree's click.
+  - The Problem Checker's jump is deferred too.
+  - The Events Contents list's selected row, right-click and drag start check that the row index is in range.
+- [x] **Cast collision:**
+  - Maps cast get **Passable** (`passable`, default false), and labels show `[passable]`.
+  - Play: `Actor::passable` and `player_passable`, plus `_get_blocking_cast()` in `_is_map_blocked()`. A member the player already overlaps never traps them.
+  - Events: a new `collision` command (Set Character Collision..., Characters & Movement) with `who` and `passable`, handled in Play.
+- [x] **Spec:** "Cast collision", plus the command and field lists.
+- [ ] **Build (user):** `scons platform=windows target=editor accesskit=no d3d12=no -j12`.
+- [ ] **Test (user):**
+  - right-click entries, folders and empty space repeatedly on all six tabs; open Move to Folder each time; switch tabs while a menu is open; then pick an item
+  - drag entries onto folders, and double-click entries
+  - Maps: a solid cast member blocks the player, a passable one doesn't, and a member on the spawn tile lets the player walk off
+  - an event with Set Character Collision for a cast ID and for Player, both on and off; re-entering the map resets them
+
+## Stage 4C.5 plan: 4-Tier Cast & NPC System
+
+Built on the uncommitted Stage 4C work. Each part is left ready for the user to compile; I don't run scons.
+
+- [x] **Part 1: NPC Generator sub-tab.**
+  - `studio_npc_generator.*` (new): the `StudioNpc` helpers (load / find presets, pools, idle and walk frame rects, idle-frame textures, tints), shared by Parts 2-3, and `StudioNpcGenerator`, the editor for `res://data/npc_presets.json` with batch import.
+  - `studio_editor_plugin.*`: Characters becomes a TabContainer with Cast and NPC Generator; Save All, the `*` marker and the installment ID cover both.
+- [x] **Part 1 upgrade: universal entry menu and NPC animations.** Applied, not built (see "Stage 4C.5 Part 1 upgrade" below).
+- [x] **Part 2: Ambience crowds.** Applied, not built (see "Stage 4C.5 Part 2" below).
+  - Story / Maps area properties: `ambience_pool` (dropdown from `StudioNpc::list_pools()`), `ambience_density` (0-20), `ambience_switch` and `ambience_state`.
+  - Play: non-solid, non-interactive walkers from the pool. Scenes walk left and right between the room edges and doors; maps walk between walkable edge and door tiles on BFS paths around blocked cells.
+  - Events: a new `ambience` command (Set Ambience Crowd: pool override, density override, visible).
+- [ ] **Part 3: Prop NPCs, State Pages and Quick Talk.**
+  - Story / Maps props: `npc_preset` (dropdown), `facing` and `passable`. The idle frame stands in for the texture in the editors and Play.
+  - `pages`: State Pages edited in a shared dialog (`studio_prop_pages.*`, new). Each page has a condition switch / state, visible, facing, and Quick Talk (speaker, 1-4 lines, optional set-switch on finish). Pages are evaluated last to first.
+  - Play: interact runs Quick Talk through the existing event runner, and solid prop NPCs block the player.
+
+## Stage 4C.5 Part 1: NPC Generator (applied 2026-11-28, not built)
+
+- [x] **`studio_npc_generator.h/.cpp` (new):**
+  - `StudioNpc::normalize_preset / load_presets / find_preset / list_ids / list_pools / load_sheet / get_cell_rect / get_idle_rect / get_walk_rect / make_idle_texture / get_tints`
+  - `StudioNpcGenerator`:
+    - list, fields and preview, with folders under the list key `npc_presets`
+    - batch import through an `EditorFileDialog` in `FILE_MODE_OPEN_FILES`, then a settings dialog
+    - validation on save (valid, unique IDs; valid pool tags)
+    - reloads from disk when shown with no unsaved edits
+- [x] **`studio_editor_plugin.*`:**
+  - `characters_tabs` (a TabContainer) holds `characters_page` (Cast) and `npc_generator` (NPC Generator).
+  - `_is_page_unsaved`, `_save_all`, the installment ID and the dirty callback cover both. A Problem Checker or Search jump to a character opens Cast.
+- [x] **Spec:** added "Cast tiers and NPC presets".
+- [ ] **Build (user):** `scons platform=windows target=editor accesskit=no d3d12=no -j12`. Remember to `git add` the two new files.
+- [ ] **Test (user):**
+  - Characters shows Cast and NPC Generator; Cast works as before
+  - + New Preset, editing every field (ID / pool labels update in the list), tints (+ / color / Remove), Walk preview, tint preview
+  - Batch import of a mix such as `a.png`, `a_rpg.png`, `b.png`: two presets, with `a` getting both sheets
+  - Save All writes `res://data/npc_presets.json`, and the tab's `*` clears; an invalid or duplicate ID refuses with a message
+  - folders, drag-to-folder and sorting on the preset list
+
+## Stage 4C.5 Part 1 upgrade: universal entry menu and NPC animations (applied 2026-11-28, not built)
+
+- [x] **`studio_folder_tree.*`:**
+  - Built-in entry items: Duplicate (when the owner connects `duplicate_requested`), Cut, Paste (into a folder or the top level) and Delete (when the owner connects `delete_requested`), then Move to Folder.
+  - Ctrl+D / Ctrl+X / Ctrl+V / Delete on the list, each deferred out of the Tree's input.
+  - The clipboard is kept by entry key; cut rows dim, and the clipboard clears when the list key changes.
+  - `set_delete_confirmation(confirm, note)`: the tree asks in a red dialog, unless the owner asks itself (Story and Maps).
+  - `_rebuild_keeping_selection()` is shared by sort and Cut.
+- [x] **Owners:**
+  - Story and Maps: Duplicate and Delete moved from the owner menu items to the tree signals, and Duplicate copies every selected entry.
+  - Events (`_duplicate_events` / `_delete_events`) and Dialogue (`_duplicate_dialogues` / `_delete_dialogues`, new: the Dialogue tab had no Delete before) copy and trash files.
+  - Database (`_duplicate_entries` / `_delete_entries`; the tree's Delete key replaces the old single-entry handler), Characters (`_duplicate_characters` / `_delete_characters`) and NPC Generator (`_duplicate_presets` / `_delete_presets`) edit their lists.
+- [x] **NPC Generator rewritten around animations (`studio_npc_generator.*`):**
+  - Story Sheet / RPG Sheet / Variety tabs. The Cast sub-tab's animation list, fields and Manual Frame Pick, plus a clickable sheet overlay and animated preview.
+  - Default Idle + Walk / Auto-Fill 4-Dir Walk.
+  - `StudioNpc::make_default_animations / get_animation_cells / find_animation / get_walk_fps`. `get_idle_rect` / `get_walk_rect` / `make_idle_texture` now use the preset's `idle` / `walk` (`_<facing>` on RPG sheets) animations, with cell 0 as the fallback.
+  - Part 1 presets migrate once (`story_walk_row` / `fps` become the walk animation).
+- [x] **Spec:** "Folders and sorting" (entry menu, Duplicate and Delete rules), "Scene and map management", and "Cast tiers and NPC presets" (animations, layout).
+
+## Stage 4C.5 Part 2: ambience crowds (applied 2026-11-28, not built)
+
+- [x] **Story and Maps:**
+  - An Ambience Crowd section (Pool from `StudioNpc::list_pools()`, Density 0-20, Only When Switch, Switch Is), filled by `_fill_ambience_fields()` and written by `_ambience_changed()` (a normal undo step on Story).
+  - `_strip_unused_conditions()` drops the keys without a pool, or the Switch keys without a Switch.
+- [x] **Play (`studio_play_page.*`):**
+  - `Walker` structs.
+  - `_get_ambience_signature()`: the crowd respawns when its pool, density, Switch or visibility changes.
+  - `_spawn_walkers()` (pool presets with a sheet for the mode, a random tint and scale, scene edges and doors or map edge and door cells as targets) and `_plan_walker()` (map paths from `_find_map_path()`, a 4-direction BFS over the collision grid).
+  - `_update_ambience()` moves them; `_draw_walkers()` draws them behind the cast, using the presets' walk and idle animations.
+  - `_reset_ambience()` runs on start and on every area change.
+- [x] **Events:**
+  - the `ambience` command (Set Ambience Crowd..., Characters & Movement): `pool` (new `PARAM_POOL` picker), `density` (-1 keeps the area's), `visible`
+  - its summary in the Contents list; Play applies the overrides until the area changes
+- [x] **Spec:** "Ambience crowds" and the command list.
+- [ ] **Build (user):** `scons platform=windows target=editor accesskit=no d3d12=no -j12`.
+- [ ] **Test (user):**
+  - right-click Duplicate / Cut / Paste / Delete / Move to Folder, and Ctrl+D / X / V / Delete, on all seven lists (each delete asks first; Story and Maps ask with link counts)
+  - NPC Generator: add and edit animations, Manual Frame Pick on the sheet, Default Idle + Walk, Auto-Fill 4-Dir Walk; an older preset gains default animations once
+  - Story and Maps: choose a pool, density and Switch; the keys appear in the saved file, and choosing (none) removes them
+  - Play a scene and a map with a crowd: walkers use the walk and idle frames, tints and scales; they walk between edges and doors (maps: around walls), never block the player, and appear or vanish as the Switch changes
+  - an event with Set Ambience Crowd (another pool, a density, visible off); re-entering the area resets it

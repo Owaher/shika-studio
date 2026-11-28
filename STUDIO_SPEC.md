@@ -130,6 +130,8 @@ Event format decisions (resolved 2026-11-26)
      - `animation` (Play Character Animation...): `who`, `animation` (an animation name from the character), `wait`.
      - `emote` (Show Emote Balloon...): `who`, `balloon` (`exclamation`, `question`, `music`, `heart`, `anger`, `sweat`, `frustration`, `silence`, `light` or `zzz`), `wait`.
      - `visibility` (Show / Hide Character...): `who`, `visible`.
+     - `collision` (Set Character Collision...): `who`, `passable` (default true). See "Cast collision".
+     - `ambience` (Set Ambience Crowd...): `pool`, `density`, `visible`. See "Ambience crowds".
   6. Audio, Cutscenes & Transitions
      - `change_area` (Change Area (Door Transfer)...): `door_id`. Moves the player to that door, like walking through it.
      - `music` (Play/Fade Music...): `action` (`play` or `fade_out`), `path`, `frames`.
@@ -194,7 +196,7 @@ Map format decisions (resolved 2026-11-25)
 - Map framing: `camera_zoom` (0.5-2.5, default 1.0) scales the Play tab's 16 x 9 tile view, and `camera_offset_x` / `camera_offset_y` (pixels, default 0) shift where the camera centers relative to the player, kept within the map. Files without these fields load with the defaults.
 - Grids: each layer's `tiles` and `collision` have `height` rows of `width` cells. They're written one row per line so maps stay readable in git. A tile index counts tileset cells left to right, then top to bottom (`row * columns + col`).
 - Units: cast, spawns, exits and triggers use tile coordinates, where `x`/`y` is the top-left tile and `width`/`height` are in tiles. Props use pixels, where `x`/`y` is the prop's bottom-center point.
-- `characters` (placed cast): `character_id` (from `res://data/characters.json`), `x`, `y`, `facing` (`down`, `up`, `left` or `right`).
+- `characters` (placed cast): `character_id` (from `res://data/characters.json`), `x`, `y`, `facing` (`down`, `up`, `left` or `right`), `passable` (default false: solid). See "Cast collision".
 - `props`: `id`, `texture` (a PNG path), `x`, `y` (pixels), `scale` (0.05-10.0, default 1.0), `above_player` (drawn over the player, for "walk behind" areas). Whether props get their own collision is still open.
 - `start`: the map's single start point, `{ "x", "y", "facing" }`. Older `spawns` load as in scenes.
 - `exits` (doors): `id` (the Door ID), `x`, `y`, `width`, `height`, `target_door`, `locked_message`, `transition` (`fade` or `video`), and `transition_video` (the video path when `transition` is `video`).
@@ -324,6 +326,126 @@ Studio UI conventions (resolved 2026-11-26)
 - Undo and redo keep 30 steps, with Ctrl+Z and Ctrl+Y (also Ctrl+Shift+Z), on the Maps and Story tabs.
 - Props, in both scenes and maps, are an entity tab (**Props**) beside Cast, Spawns, Exits and Triggers: placed by clicking the canvas and edited by double-clicking.
 - Layers, in both scenes and maps, are managed in a **Layers popup**, opened by double-clicking the open scene or map in its list or with a compact `Layers...` button. It holds the layer list with + Layer, Remove (asks first), Up and Down, and the selected layer's properties.
+
+Scene and map management (resolved 2026-11-28, Stage 4C)
+- The Story and Maps lists have **Rename...**, **Duplicate** and a red **Delete** button under the list. Their right-click menus have **Rename...** plus the shared entry items (see "Folders and sorting"). Each acts on the selected entries (Rename on one), or on the open scene or map when nothing is selected. Duplicate copies every selected entry.
+- **Rename** asks for the new ID, renames the file to `<new id>.json` and sets its `id`. The new file is written before the old one is removed. Door IDs don't change, so every `target_door` link into the area keeps working. Older exits that name the area itself (`target_scene` / `target_id`) and test presets (`area_id`) are updated to the new ID. Rename refuses while the area has unsaved edits (Save All first). The status line says what was updated.
+- **Duplicate** writes `<id>_copy.json` (then `_copy_2`, ...) with title `<title> (Copy)`, the same folder and a new `created` time. Every door gets a new Door ID (`<old>_copy`, `_copy_2`, ...) and every trigger a new Trigger ID, unused by any scene or map. A link between two of the copy's own doors follows the new IDs; links to other areas are kept. Unsaved edits aren't copied (the status line says so), and the copy opens when this tab has no unsaved edits.
+- **Delete** asks first with a `ConfirmationDialog` listing the files, how many doors in other areas lead into them, and whether unsaved edits will be lost. The files go to the system trash when possible. A deleted open scene or map is closed.
+
+Folders and sorting (resolved 2026-11-28, Stage 4C)
+- The lists of the Story (scenes), Maps (maps), Events (events), Dialogue (dialogues), Database (the entries of each registry) and Characters (the roster) tabs are a collapsible Tree, `StudioFolderTree`, shared by all six. Folder rows come first, alphabetically, with the entry count; entries without a folder follow at the top level.
+- Folders are one level deep. An entry's folder is its optional `folder` field (a name; missing or empty means the top level). Folder names are unique ignoring case and can't contain `/` or `\`. Every folder of a list, including empty ones, is kept in `res://data/studio_folders.json`: `{ "schema_version": 1, "lists": { "<list>": [...] } }`, where the lists are `story`, `maps`, `events`, `dialogue`, `characters`, and `database_switch`, `database_variable`, `database_item`, `database_quest` and `database_mood`. A folder named in an entry is shown even if the file doesn't list it.
+- **+ New Folder** above the list (also on the right-click menu). Right-clicking a folder row offers **Rename Folder...** (moves its entries to the new name) and a red **Delete Folder...**, which asks first and moves its entries back to the top level; no files are deleted.
+- Selecting: a click opens the entry, as before. **Ctrl+Click** adds or removes entries and **Shift+Click** selects a range, without opening anything. Double-clicking a folder folds or unfolds it.
+- Moving: drag one entry, or every selected entry, onto a folder row (or onto an entry in that folder); dropping on empty space or a top-level entry moves to the top level. The right-click menu's **Move to Folder** lists **(No Folder)**, every folder and **New Folder...** (creates the folder and moves the entries into it).
+- Entry right-click menu (Stage 4C.5), the same on all seven lists (Story, Maps, Events, Dialogue, Database, Characters > Cast and Characters > NPC Generator). It acts on every selected entry, or on the clicked one when it isn't selected:
+  - the tab's own items (Story and Maps: **Rename...**)
+  - **Duplicate** (Ctrl+D)
+  - **Cut** (Ctrl+X): the cut entries dim until they're pasted
+  - **Paste Into "<folder>"** / **Paste Here (No Folder)** (Ctrl+V): moves the cut entries into the clicked entry's folder, the clicked folder row, or the top level from empty space. Ctrl+V pastes into the selected row's folder. Cut and Paste only change folders; nothing is copied.
+  - a red **Delete...** (Delete key)
+  - **Move to Folder**
+- Duplicate makes copies with unique IDs, keeping the original's folder:
+  - Scenes and maps: as under "Scene and map management".
+  - Events: the file is copied to `<id>_copy.json` (then `_copy_2`, ...) with `(Copy)` after its title.
+  - Dialogues: copied with the title `<Title> (Copy)` (then `(Copy 2)`, ...), which is also its file name.
+  - Database entries, characters and NPC presets: `<id>_copy` (then `_copy_2`, ...) at the end of the list. A copied character's Display Name gets `(Copy)`, and a copied mood preset is never built in. These are saved with Save All.
+  - The copy of an open file is its saved version; unsaved edits aren't copied, and the status line says so.
+- Delete always asks first:
+  - Scenes and maps use their own question, with the door-link count.
+  - The other lists ask in a shared red `ConfirmationDialog` naming the entries, with a line about what still refers to them.
+  - Event and dialogue files go to the system trash, and a deleted open file is closed. The Dialogue tab's status line counts the event commands that still name a deleted title.
+  - Database entries, characters and NPC presets are removed from the list and saved with Save All. Built-in mood presets are kept, with a note.
+- Where `folder` lives:
+  - Scenes, maps, events and dialogues: in their own files. Moving writes `folder` straight to each file, and the open file gets it in memory too, so its other unsaved edits stay unsaved.
+  - Characters: in each record of `characters.json`. Items, quests and mood presets: in each row of their files. These are saved with Save All, and the tab shows ` *` after a move.
+  - Switches and Variables: their files map IDs to defaults, so folders sit beside `descriptions` in `flags.json`: `"folders": { "flags": { "<id>": "<folder>" }, "counters": { ... } }`, written only when some entry has a folder. Saved with Save All.
+- The sort toggle above the list switches between **A -> Z** (by name) and **Recent** (Most Recent Created first, by the entry's `created` Unix time; files without it use their modified time). The choice is kept per list in the project's editor settings. New scenes, maps, events, dialogues, characters, items, quests and mood presets get `created` when they're made. Records without it sort by file order (later ones count as newer), and Switches and Variables always use file order.
+- The Database's Delete key and the Characters / Database name fields work as before: typing an ID or name updates its row in place.
+
+Studio-wide search (resolved 2026-11-28, Stage 4C)
+- A search box sits in the top Studio bar, after the tabs. **Ctrl+F** anywhere in the Studio focuses it and selects its text.
+- It searches the saved files, re-read each time the box gets focus:
+  - scenes and maps (ID, title, folder), and their doors (ID, `target_door`, locked message), triggers (ID, `event_id`), props (ID, image file) and placed cast (`character_id`)
+  - events (ID, title, notes, folder) and every command: its name and parameter values, as `cmd: key=value, ...` (`else` / `when` / `end` rows are skipped)
+  - dialogues (Title, notes, folder) and every non-empty script line
+  - characters (ID, Display Name, folder)
+  - Database Switches and Variables (ID and description)
+- Matching ignores case, and every word typed must appear (in any order). Each kind's label (Scene, Door, Command, Line, Switch, ...) is searchable too, so `door dorm` finds doors with "dorm" in them.
+- Results float under the box: kind and text, with the area, event or dialogue in the tooltip, up to 150 rows (the count line says how many matched). **Up / Down** move through them while typing, **Enter** or a click opens one, and **Esc** closes the list.
+- Opening a result switches to its tab and shows it, the same way as the Problem Checker: the area (and a door's, trigger's or prop's popup), the event at that command row, the dialogue with the caret on that line, the character, or the Switch / Variable in the Database. A tab with unsaved edits to another file asks first or says so, as with the Problem Checker.
+
+Conditional visibility (resolved 2026-11-28, Stage 4C)
+- Placed cast, props and triggers, in both scenes and maps, have two optional fields: `condition_switch` (a Switch ID; empty means always) and `condition_state` (`on`, the default, or `off`). Their popups show them as **Only When Switch** (a dropdown with **(always)** first, then the Database's Switches; an ID missing from the Database is kept and marked) and **Switch Is** (on / off).
+- Files keep the two keys only when `condition_switch` is set, so existing scenes and maps save unchanged. Lists and canvas labels show a set condition after the entry, as `[<switch> ON]` or `[<switch> OFF]`.
+- In the Play tab, checked against the playtest's current Switches (Database defaults, overrides, test presets, events, choices and loaded saves):
+  - cast members and props are drawn only while their condition matches. An event's `visibility` command still hides or shows a cast member, and both must allow it.
+  - triggers run only while their condition matches: `on_enter` when the area loads, `interact` on E / Enter / Space, and `tripwire` while the player is inside. A tripwire whose Switch changes while the player stands in it fires then. `once` still counts per playtest.
+- The Story and Maps editors always show every entity, whatever its condition.
+
+Cast collision (resolved 2026-11-28, Stage 4C)
+- Placed cast on maps have `passable` (the popup's **Passable** checkbox). It's off by default, so a cast member is solid: the player can't walk through it in Play. Lists and canvas labels show `[passable]` when it's on. Map files gain the key the next time they're saved. Sidescroller scenes have no cast collision and no Passable field.
+- In Play, a solid cast member blocks the player's feet box with most of its tile (90% wide, from its feet up 70%), the same way blocked cells do. Only cast members that are shown block: hidden by a `visibility` command or a Switch condition means they don't. One the player already overlaps (placed on the spawn, turned solid, or moved onto the player) doesn't block, so the player can always step away. Scripted `move` and `set_position` commands ignore collision.
+- `collision` (Set Character Collision..., Characters & Movement) sets `passable` on `who` while the area is loaded:
+  - a cast member: true lets the player walk through it, false makes it solid again
+  - the player: true lets the player walk through every cast member, false brings back their collision; tiles still block either way
+  - It lasts until the area is entered again, which goes back to the map's values. In a sidescroller scene it changes nothing and logs a note, and a `who` that isn't in the area logs an error.
+
+Cast tiers and NPC presets (resolved 2026-11-28, Stage 4C.5)
+- Four tiers of people:
+  - Tier 1, main cast, and Tier 2, side-quest actors: full character records in `res://data/characters.json`, edited on **Characters > Cast**.
+  - Tier 3, ambience NPCs: background walkers spawned in Play by a scene's or map's Ambience Crowd. They can't be talked to and never block anyone.
+  - Tier 4, prop NPCs: placed props that show an NPC preset's sprite, with State Pages and Quick Talk.
+- The Characters tab has two sub-tabs: **Cast** (the existing editor, unchanged) and **NPC Generator**. Save All saves both, Cast first, and the tab's `*` covers both.
+- NPC presets live in `res://data/npc_presets.json`, written tab-indented as `{"schema_version": 1, "presets": [...]}`. Unknown keys are kept. The file is created by the first save, and a file that can't be read is never overwritten. Each preset has:
+  - `id`: lowercase letters, digits and `_`, unique. The naming rule is `<installment>_npc_<name>`.
+  - `folder` (optional, as in "Folders and sorting"), `created`
+  - `pool`: a lowercase tag such as `facility_students`. Presets with the same pool crowd together, and an empty pool is fine for presets used only as prop NPCs.
+  - `story_sheet`, `story_columns` (frames across, default 8), `story_rows` (strips down, default 2) and `story_animations`
+  - `rpg_sheet`, `rpg_columns` (default 3) and `rpg_rows` (default 4, MZ layout: down, left, right, up) and `rpg_animations`
+  - Animations (Stage 4C.5): both lists have the Cast sub-tab's shape: `name`, `fps` (1-60), `loop`, and `row` / `start_frame` / `frame_count`, or picked `frames` (cell indices, `row * columns + col`), which win when set. The game uses them like this:
+    - Story sheets: `walk` while walking and `idle` while standing. Story sprites face right and are mirrored for left.
+    - RPG sheets: `walk_<facing>`, then `walk`, while walking; `idle_<facing>`, then `idle`, while standing.
+    - With no idle animation the sprite shows cell 0. With no walk animation it keeps the idle frame while it moves.
+    - Prop NPCs show the idle frame in the Story and Maps editors and in Play.
+  - Default animations, given to new and batch-imported presets, and once to presets without the lists:
+    - story: `idle` (cell 0) and `walk` (the second strip, or the first on a one-strip sheet), at 8 fps
+    - RPG with 4+ strips: `walk_down` / `_left` / `_right` / `_up` (0-1-2-1 on 3-frame sheets) and `idle_<dir>` (the middle frame), at 6 fps
+    - a Stage 4C.5 Part 1 preset's `story_walk_row` and `fps` become its walk animation's Column and FPS, and both keys are dropped
+  - `scale_min` / `scale_max` (0.25-4.0, default 1.0; max is never below min): each crowd walker gets a random size in this range.
+  - `tints`: optional, up to 8 `"#rrggbb"` colors. Each spawned walker picks one at random, multiplied over the sheet; with none, the sheet is drawn as-is.
+- On the NPC Generator, labels follow the Cast sub-tab: **Rows** is the frames across (stored in `*_columns`) and **Columns** the strips down (stored in `*_rows`). An animation's strip is its **Column**.
+- NPC Generator layout, in framed, draggable columns:
+  - Left: the preset list (folders, multi-select and sorting as on the other tabs; each row shows `id [pool]`), **+ New Preset** (joins the open preset's pool), **+ Batch Import Sheets...** and a red **Delete...** (asks first).
+  - Center: one row with Preset ID and Pool (typed, or picked from **Existing Pools...**) above three tabs:
+    - **Story Sheet**: path + Browse..., Rows, Columns, the frame size, **Default Idle + Walk**, and the Animations list with + Animation, Remove (asks first), Name, FPS, Loop, Column, Start Frame, Frame Count, Manual Frame Pick and Clear Frames, as on the Cast sub-tab.
+    - **RPG Sheet**: the same, with **Auto-Fill 4-Dir Walk** instead.
+    - **Variety**: Scale Min / Max and the tint list (+ Tint, a color button and a red Remove per tint).
+  - Right, split by a draggable `VSplitContainer`, following whichever sheet tab was opened last:
+    - the animated preview of the selected animation, with Play / Pause and a tint dropdown to preview each tint
+    - the clickable sheet grid: yellow on the playing frame, blue on the animation's frames. With Manual Frame Pick on, clicking a cell adds it and right-clicking removes the last.
+- **+ Batch Import Sheets...** picks several PNGs at once, then asks for:
+  - a Pool tag
+  - **Sheets Are**: Auto (the default), All Story Sheets or All RPG Sheets. In Auto, `name_rpg.png` is an RPG sheet and `name.png` or `name_sprites.png` a story sheet, and the two pair into one preset named `name`.
+  - the story and RPG grids
+  It creates one preset per name, as `<installment>_npc_<name>` (lowercased, other characters become `_`, made unique with `_2`, `_3`, ...), with the default animations for the chosen grids. Nothing is written until Save All.
+
+Ambience crowds (resolved 2026-11-28, Stage 4C.5)
+- Scenes and maps have optional area fields:
+  - `ambience_pool` (an NPC preset pool)
+  - `ambience_density` (0-20, default 6)
+  - `ambience_switch` / `ambience_state` (`on` or `off`)
+- They're edited in an **Ambience Crowd** section: Pool (a dropdown with **(none)** first, then every pool in `npc_presets.json`), Density, **Only When Switch** and **Switch Is**. The section sits on the Story tab after Scene & Audio and on the Maps tab after Map Settings.
+- Files keep these keys only while a pool is chosen, and the Switch keys only while a Switch is chosen, so older files save unchanged. A pool or Switch that's gone is kept and marked in its dropdown.
+- In Play, while the crowd is on (a pool is set, the density is above 0, the Switch condition matches and no event hid it), the area gets that many walkers:
+  - each walker picks a random preset of the pool that has a sheet for the mode (story sheet in scenes, RPG sheet on maps), one of its tints and a size in its scale range
+  - they play the preset's walk and idle animations, never block the player or the cast, can't be interacted with, and draw behind the cast and the player
+  - Scenes: they stand on the floor line (`floor_y`) and walk left and right between the room's edges and its doors (at least 120 px each trip), pausing 0.5-3 s at each stop.
+  - Maps: they start on random walkable cells and walk to walkable edge cells and door cells, taking the shortest path around blocked cells (4-direction steps), pausing at each stop. A map with no walkable edge or door cells uses random open cells.
+  - A pool with no usable presets, or a map with no walkable cells, logs an error and spawns nobody.
+- The crowd respawns when its pool, density, Switch condition or visibility changes, and starts over when the area changes.
+- `ambience` (Set Ambience Crowd..., Characters & Movement): `pool` (empty keeps the area's pool; a picker lists every pool), `density` (-1, the default, keeps the area's; 0-20 otherwise), `visible` (default true; false hides the crowd). An event can start a crowd in an area that has none by naming a pool; the density is the area's, or 6. The overrides last until the area changes.
 
 ## WANT
 

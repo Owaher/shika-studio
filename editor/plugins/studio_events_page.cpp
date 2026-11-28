@@ -41,6 +41,8 @@
 #include "editor/plugins/studio_database_page.h"
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
+#include "editor/plugins/studio_folder_tree.h"
+#include "editor/plugins/studio_npc_generator.h" // StudioNpc::list_pools() for Set Ambience Crowd.
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/button.h"
 #include "scene/gui/check_box.h"
@@ -100,6 +102,8 @@ static const CommandSpec COMMANDS[] = {
 	{ "animation", TTRC("Play Character Animation..."), TTRC("Animation"), StudioEventsPage::CATEGORY_CHARACTERS },
 	{ "emote", TTRC("Show Emote Balloon..."), TTRC("Emote Balloon"), StudioEventsPage::CATEGORY_CHARACTERS },
 	{ "visibility", TTRC("Show / Hide Character..."), TTRC("Show / Hide"), StudioEventsPage::CATEGORY_CHARACTERS },
+	{ "collision", TTRC("Set Character Collision..."), TTRC("Set Collision"), StudioEventsPage::CATEGORY_CHARACTERS },
+	{ "ambience", TTRC("Set Ambience Crowd..."), TTRC("Ambience Crowd"), StudioEventsPage::CATEGORY_CHARACTERS },
 	{ "change_area", TTRC("Change Area (Door Transfer)..."), TTRC("Change Area"), StudioEventsPage::CATEGORY_AUDIO },
 	{ "music", TTRC("Play/Fade Music..."), TTRC("Music"), StudioEventsPage::CATEGORY_AUDIO },
 	{ "sfx", TTRC("Play SFX..."), TTRC("Play SFX"), StudioEventsPage::CATEGORY_AUDIO },
@@ -195,6 +199,11 @@ static const ParamSpec PARAMS[] = {
 	{ "emote", "wait", TTRC("Wait Until Done"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
 	{ "visibility", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
 	{ "visibility", "visible", TTRC("Visible"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "collision", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
+	{ "collision", "passable", TTRC("Passable"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "ambience", "pool", TTRC("Pool (empty: the area's)"), StudioEventsPage::PARAM_POOL, "", 0, 0, "" },
+	{ "ambience", "density", TTRC("Density (-1: the area's)"), StudioEventsPage::PARAM_INT, "-1", -1, 20, "" },
+	{ "ambience", "visible", TTRC("Visible"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
 	{ "change_area", "door_id", TTRC("Door ID"), StudioEventsPage::PARAM_STRING, "", 0, 0, "" },
 	{ "music", "action", TTRC("Action"), StudioEventsPage::PARAM_ENUM, "play", 0, 0, "play|fade_out" },
 	{ "music", "path", TTRC("Track"), StudioEventsPage::PARAM_PATH, "res://music", 0, 0, "*.ogg, *.mp3, *.wav" },
@@ -567,6 +576,16 @@ String StudioEventsPage::_row_text(int p_index) const {
 	if (cmd == "bubble") {
 		return vformat("%s: %s \"%s\"", label, str("who"), str("text").get_slice("\n", 0));
 	}
+	if (cmd == "ambience") {
+		if (!bool(command.get("visible", true))) {
+			return vformat(TTR("%s: hidden"), label);
+		}
+		const int density = command.get("density", -1);
+		return vformat(TTR("%s: %s, %s"), label, str("pool").is_empty() ? TTR("area's pool") : str("pool"), density < 0 ? TTR("area's density") : vformat(TTR("%d walkers"), density));
+	}
+	if (cmd == "collision") {
+		return vformat("%s: %s %s", label, str("who"), bool(command.get("passable", true)) ? TTR("passable (walk through)") : TTR("solid"));
+	}
 	if (!_has_params(cmd)) {
 		return label;
 	}
@@ -599,7 +618,7 @@ Color StudioEventsPage::_row_color(int p_index) const {
 
 void StudioEventsPage::_refresh_event_list() {
 	event_files.clear();
-	event_list->clear();
+	Array entries;
 	const bool folder_exists = DirAccess::dir_exists_absolute(EVENTS_DIR);
 	if (folder_exists) {
 		PackedStringArray files = DirAccess::get_files_at(EVENTS_DIR);
@@ -609,24 +628,155 @@ void StudioEventsPage::_refresh_event_list() {
 				continue;
 			}
 			const String path = String(EVENTS_DIR).path_join(file);
-			const String title = _get_string(_read_json_object(path), "title");
+			const Dictionary data = _read_json_object(path);
+			const String title = _get_string(data, "title");
 			event_files.push_back(path);
-			event_list->add_item(title.is_empty() ? file.get_basename() : vformat("%s  (%s)", title, file.get_basename()));
-			event_list->set_item_tooltip(event_list->get_item_count() - 1, path);
+			Dictionary entry;
+			entry["label"] = title.is_empty() ? file.get_basename() : vformat("%s  (%s)", title, file.get_basename());
+			entry["key"] = path;
+			entry["folder"] = _get_string(data, "folder");
+			entry["created"] = StudioFolders::get_created(data, int64_t(FileAccess::get_modified_time(path)));
+			entry["tooltip"] = path;
+			entries.push_back(entry);
 		}
 	} else {
 		_set_status(TTR("There's no res://events folder yet. It's created when you save the first event."));
 	}
+	event_tree->set_entries(entries);
 	_select_loaded_in_list();
 }
 
 void StudioEventsPage::_select_loaded_in_list() {
-	event_list->deselect_all();
-	const int index = event_files.find(loaded_path);
-	if (!loaded_path.is_empty() && index >= 0) {
-		event_list->select(index);
-		event_list->ensure_current_is_visible();
+	event_tree->select_index(loaded_path.is_empty() ? -1 : event_files.find(loaded_path));
+}
+
+// Moving writes "folder" straight to each file; the open event gets it in memory too, so its other
+// unsaved edits stay unsaved and a later save keeps the folder.
+static String _write_event_json(const String &p_path, const Dictionary &p_data) {
+	Error err = OK;
+	Ref<FileAccess> file = FileAccess::open(p_path, FileAccess::WRITE, &err);
+	if (file.is_null() || !file->store_string(JSON::stringify(p_data, "\t", false) + "\n")) {
+		return vformat(TTR("Couldn't write %s (error %d)."), p_path, file.is_null() ? err : ERR_FILE_CANT_WRITE);
 	}
+	file->close();
+	if (EditorFileSystem::get_singleton()) {
+		EditorFileSystem::get_singleton()->update_file(p_path);
+	}
+	return String();
+}
+
+// Copies each event file to <id>_copy (_copy_2, ...) with "(Copy)" after its title. An open event's
+// unsaved edits aren't copied: the copy is the saved file.
+void StudioEventsPage::_duplicate_events(const PackedInt32Array &p_indices) {
+	PackedStringArray made;
+	PackedStringArray errors;
+	bool unsaved = false;
+	for (int index : p_indices) {
+		if (index < 0 || index >= event_files.size()) {
+			continue;
+		}
+		const String path = event_files[index];
+		Dictionary data = _read_json_object(path);
+		if (data.is_empty()) {
+			errors.push_back(vformat(TTR("%s can't be read, so it wasn't copied."), path));
+			continue;
+		}
+		const String old_id = _get_string(data, "id");
+		const String base = (old_id.is_empty() ? path.get_file().get_basename() : old_id) + "_copy";
+		String id = base;
+		for (int n = 2; FileAccess::exists(String(EVENTS_DIR).path_join(id + ".json")); n++) {
+			id = base + "_" + itos(n);
+		}
+		data["id"] = id;
+		const String title = _get_string(data, "title");
+		if (!title.is_empty()) {
+			data["title"] = vformat(TTR("%s (Copy)"), title);
+		}
+		data["created"] = StudioFolders::now();
+		const String new_path = String(EVENTS_DIR).path_join(id + ".json");
+		const String error = _write_event_json(new_path, data);
+		if (error.is_empty()) {
+			made.push_back(new_path);
+			unsaved = unsaved || (dirty && path == loaded_path);
+		} else {
+			errors.push_back(error);
+		}
+	}
+	_load_project_lists();
+	_refresh_event_list();
+	String status = vformat(TTR("Duplicated %d event(s): %s"), made.size(), String(", ").join(made));
+	if (unsaved) {
+		status += "\n" + TTR("The open event's unsaved edits weren't copied; the copy is its saved file.");
+	}
+	if (!errors.is_empty()) {
+		status += "\n" + String("\n").join(errors);
+	}
+	_set_status(status);
+}
+
+// Deletes each event file (to the system trash when it can). The open event closes if it was deleted.
+void StudioEventsPage::_delete_events(const PackedInt32Array &p_indices) {
+	PackedStringArray paths;
+	for (int index : p_indices) {
+		if (index >= 0 && index < event_files.size()) {
+			paths.push_back(event_files[index]);
+		}
+	}
+	PackedStringArray deleted;
+	PackedStringArray errors;
+	for (const String &path : paths) {
+		const String error = StudioAreas::remove(path);
+		if (error.is_empty()) {
+			deleted.push_back(path);
+		} else {
+			errors.push_back(error);
+		}
+	}
+	if (event_open && !loaded_path.is_empty() && deleted.has(loaded_path)) {
+		event = Dictionary();
+		commands = Array();
+		loaded_path = String();
+		event_open = false;
+		_set_dirty(false);
+		_fill_fields();
+	}
+	_load_project_lists();
+	_refresh_event_list();
+	String status = vformat(TTR("Deleted %d event(s)."), deleted.size());
+	if (!errors.is_empty()) {
+		status += "\n" + String("\n").join(errors);
+	}
+	_set_status(status);
+}
+
+void StudioEventsPage::_move_events(const PackedInt32Array &p_indices, const String &p_folder) {
+	PackedStringArray errors;
+	int moved = 0;
+	for (int index : p_indices) {
+		if (index < 0 || index >= event_files.size()) {
+			continue;
+		}
+		const String path = event_files[index];
+		if (event_open && path == loaded_path) {
+			if (p_folder.is_empty()) {
+				event.erase("folder");
+			} else {
+				event["folder"] = p_folder;
+			}
+		}
+		const String error = StudioFolders::set_file_folder(path, p_folder);
+		if (error.is_empty()) {
+			moved++;
+		} else {
+			errors.push_back(error);
+		}
+	}
+	_refresh_event_list();
+	String status = p_folder.is_empty() ? vformat(TTR("Moved %d event(s) out of their folder."), moved) : vformat(TTR("Moved %d event(s) to %s."), moved, p_folder);
+	if (!errors.is_empty()) {
+		status += "\n" + String("\n").join(errors);
+	}
+	_set_status(status);
 }
 
 void StudioEventsPage::_open_event_file(const String &p_path) {
@@ -686,6 +836,7 @@ void StudioEventsPage::_create_event(const String &p_id) {
 	event["title"] = TTR("New Event");
 	event["notes"] = "";
 	event["commands"] = commands;
+	event["created"] = StudioFolders::now(); // For the Most Recent sort.
 
 	loaded_path = String();
 	event_open = true;
@@ -999,10 +1150,11 @@ void StudioEventsPage::_contents_selection_changed() {
 
 StudioEventsPage::Row StudioEventsPage::_selected_row() const {
 	TreeItem *item = contents_tree->get_selected();
-	if (!item) {
+	if (!item || item->get_metadata(0).get_type() != Variant::INT) {
 		return Row();
 	}
-	return rows[int(item->get_metadata(0))];
+	const int index = item->get_metadata(0);
+	return (index >= 0 && index < rows.size()) ? rows[index] : Row();
 }
 
 // Double-click or Enter: an empty "◆" row opens Event Commands; a command row opens its editor.
@@ -1037,7 +1189,7 @@ void StudioEventsPage::_contents_activated() {
 void StudioEventsPage::_contents_mouse_selected(const Vector2 &p_position, MouseButton p_button) {
 	if (p_button == MouseButton::RIGHT) {
 		TreeItem *item = contents_tree->get_selected();
-		if (item) {
+		if (item && item->get_metadata(0).get_type() == Variant::INT) {
 			_open_context_menu(int(item->get_metadata(0)), contents_tree->get_screen_position() + p_position);
 		}
 		return;
@@ -1288,7 +1440,7 @@ int StudioEventsPage::_paste_point(const Row &p_row) const {
 
 Variant StudioEventsPage::get_drag_data_fw(const Point2 &p_point, Control *p_from) {
 	TreeItem *item = contents_tree->get_item_at_position(p_point);
-	if (!item) {
+	if (!item || item->get_metadata(0).get_type() != Variant::INT || int(item->get_metadata(0)) < 0 || int(item->get_metadata(0)) >= rows.size()) {
 		return Variant();
 	}
 	const Row row = rows[int(item->get_metadata(0))];
@@ -1609,6 +1761,7 @@ void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index)
 			case PARAM_QUEST_STEP:
 			case PARAM_ITEM:
 			case PARAM_MOOD:
+			case PARAM_POOL:
 			case PARAM_CONDITION:
 			case PARAM_WHO:
 			case PARAM_EVENT:
@@ -1647,6 +1800,9 @@ void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index)
 							break;
 						case PARAM_MOOD:
 							known = mood_ids;
+							break;
+						case PARAM_POOL:
+							known = StudioNpc::list_pools();
 							break;
 						case PARAM_CONDITION:
 							known = _condition_ids(_get_string(current, "kind"));
@@ -2053,10 +2209,16 @@ StudioEventsPage::StudioEventsPage() {
 	list_heading->set_text(TTRC("Events"));
 	left->add_child(list_heading);
 
-	event_list = memnew(ItemList);
-	event_list->set_v_size_flags(SIZE_EXPAND_FILL);
-	event_list->connect(SceneStringName(item_selected), callable_mp(this, &StudioEventsPage::_event_list_selected));
-	left->add_child(event_list);
+	event_tree = memnew(StudioFolderTree);
+	event_tree->set_v_size_flags(SIZE_EXPAND_FILL);
+	event_tree->set_tooltip_text(TTRC("Ctrl+Click or Shift+Click selects several events; drag them onto a folder."));
+	event_tree->connect("entry_selected", callable_mp(this, &StudioEventsPage::_event_list_selected));
+	event_tree->connect("move_requested", callable_mp(this, &StudioEventsPage::_move_events));
+	event_tree->connect("duplicate_requested", callable_mp(this, &StudioEventsPage::_duplicate_events));
+	event_tree->connect("delete_requested", callable_mp(this, &StudioEventsPage::_delete_events));
+	event_tree->set_delete_confirmation(true, TTRC("The files go to the system trash. Triggers that run these events will need another one, and a deleted open event's unsaved edits are lost."));
+	event_tree->set_list_key("events");
+	left->add_child(event_tree);
 
 	new_button = memnew(Button);
 	new_button->set_text(TTRC("+ New Event"));

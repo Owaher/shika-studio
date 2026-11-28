@@ -136,6 +136,24 @@ class StudioPlayPage : public HBoxContainer {
 		real_t speed = 0; // Pixels per second while moving.
 		String animation; // A named animation from an `animation` command, until anim_until.
 		real_t anim_until = 0;
+		String condition_switch; // Stage 4C: drawn only while this Switch is condition_on (empty: always).
+		bool condition_on = true;
+		bool passable = false; // Maps: a solid cast member blocks the player (map "passable", or a collision command).
+	};
+
+	// A Tier 3 ambience walker (Stage 4C.5, see STUDIO_SPEC.md, "Ambience crowds"): drawn from an NPC
+	// preset, never solid and never interactive.
+	struct Walker {
+		Dictionary preset;
+		Ref<Texture2D> sheet; // The preset's story sheet in scenes, RPG sheet on maps.
+		Color tint = Color(1, 1, 1);
+		real_t scale = 1;
+		Vector2 feet; // World pixels, bottom-center.
+		Vector<Vector2> path; // Waypoints still to walk (feet positions).
+		String facing = "right";
+		real_t speed = 0; // Pixels per second.
+		real_t pause = 0; // Seconds left standing before the next walk.
+		real_t phase = 0; // Animation offset, so walkers don't step in sync.
 	};
 
 	// A Quick Bubble or Emote Balloon over a character's head.
@@ -188,6 +206,14 @@ class StudioPlayPage : public HBoxContainer {
 	// Characters while the area is played.
 	HashMap<String, Actor> actors; // By character ID, from the area's placed cast.
 	bool player_visible = true;
+	bool player_passable = false; // A collision command made the player walk through cast members.
+	// Ambience crowd: the walkers and the Set Ambience Crowd overrides (both reset when the area changes).
+	Vector<Walker> walkers;
+	String ambience_pool_override; // Empty keeps the area's pool.
+	int ambience_density_override = -1; // -1 keeps the area's density.
+	bool ambience_visible = true;
+	String ambience_signature; // "<pool>:<density>" of the crowd now walking, "" for none; a change respawns it.
+	Vector<Vector2> ambience_targets; // Scenes: x positions (room edges and doors). Maps: walkable edge and door cells.
 	bool player_scripted = false; // A `move` of the player is running.
 	Vector2 player_target;
 	real_t player_speed = 0;
@@ -390,6 +416,8 @@ class StudioPlayPage : public HBoxContainer {
 	void _move_scene_player(const Vector2 &p_input, double p_delta);
 	void _move_map_player(const Vector2 &p_input, double p_delta);
 	bool _is_map_blocked(const Vector2 &p_feet) const;
+	// Maps: the solid, shown cast members the player's feet box at p_feet would overlap.
+	Vector<String> _get_blocking_cast(const Vector2 &p_feet) const;
 	Rect2 _get_zone_rect(const Dictionary &p_zone) const;
 	bool _player_in_zone(const Dictionary &p_zone) const;
 	void _check_zones();
@@ -417,8 +445,21 @@ class StudioPlayPage : public HBoxContainer {
 	void _event_finished();
 	void _update_event_waits(double p_delta);
 	void _update_actors(double p_delta);
+	// Ambience crowd (Stage 4C.5).
+	String _get_ambience_signature(String &r_pool, int &r_density) const;
+	void _reset_ambience();
+	void _update_ambience(double p_delta);
+	void _spawn_walkers(const String &p_pool, int p_density);
+	void _plan_walker(Walker &r_walker);
+	bool _is_walkable(int p_x, int p_y) const;
+	Vector<Vector2> _find_map_path(const Vector2i &p_from, const Vector2i &p_to) const;
+	void _draw_walkers(real_t p_scale);
 	void _update_screen_effects(double p_delta);
 	bool _evaluate_condition(const Dictionary &p_command) const;
+	// Conditional visibility (Stage 4C): true when p_switch is empty or currently p_on.
+	bool _switch_matches(const String &p_switch, bool p_on) const;
+	// A placed cast member's, prop's or trigger's condition_switch / condition_state.
+	bool _condition_met(const Dictionary &p_entity) const;
 	String _who_key(const String &p_who) const;
 	void _show_event_choice(const Array &p_options, int p_cancel);
 	void _event_choice_picked(int p_index);

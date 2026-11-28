@@ -45,6 +45,7 @@
 #include "editor/plugins/studio_database_page.h"
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioDoors.
+#include "editor/plugins/studio_npc_generator.h" // StudioNpc: presets for ambience walkers and prop NPCs.
 #include "editor/themes/editor_scale.h"
 #include "scene/audio/audio_stream_player.h"
 #include "scene/gui/aspect_ratio_container.h"
@@ -625,6 +626,8 @@ void StudioPlayPage::_stop() {
 	overheads.clear();
 	player_scripted = false;
 	player_visible = true;
+	player_passable = false;
+	_reset_ambience();
 	arrived_door = String();
 	screen_tint = Color(0, 0, 0, 0);
 	screen_tint_target = screen_tint;
@@ -710,6 +713,8 @@ bool StudioPlayPage::_enter_area(const String &p_kind, const String &p_id, const
 	overheads.clear();
 	player_scripted = false;
 	player_visible = true;
+	player_passable = false;
+	_reset_ambience();
 
 	// Placed cast become actors that events can move, hide and animate.
 	actors.clear();
@@ -722,6 +727,9 @@ bool StudioPlayPage::_enter_area(const String &p_kind, const String &p_id, const
 		actor.feet = _area_point(_get_int(cast[i], "x", 0), _get_int(cast[i], "y", 0));
 		actor.facing = _get_string(cast[i], "facing");
 		actor.scale = is_map ? real_t(1) : CLAMP(real_t(_get_float(cast[i], "scale", 1.0)), real_t(0.25), real_t(4.0));
+		actor.condition_switch = _get_string(cast[i], "condition_switch");
+		actor.condition_on = _get_string(cast[i], "condition_state") != "off";
+		actor.passable = _get_bool(cast[i], "passable", false);
 		actors.insert(_get_string(cast[i], "character_id"), actor);
 	}
 
@@ -781,7 +789,7 @@ bool StudioPlayPage::_enter_area(const String &p_kind, const String &p_id, const
 	// change_area command), they wait until that event finishes.
 	const Array triggers = suppress_on_enter ? Array() : _get_array(area, "triggers");
 	for (int i = 0; i < triggers.size(); i++) {
-		if (triggers[i].get_type() != Variant::DICTIONARY || _get_string(triggers[i], "type") != "on_enter") {
+		if (triggers[i].get_type() != Variant::DICTIONARY || _get_string(triggers[i], "type") != "on_enter" || !_condition_met(triggers[i])) {
 			continue;
 		}
 		if (!event_stack.is_empty()) {
@@ -894,6 +902,7 @@ void StudioPlayPage::_update(double p_delta) {
 	script_zoom = Math::move_toward(script_zoom, script_zoom_target, real_t(p_delta * zoom_speed));
 	_update_screen_effects(p_delta);
 	_update_actors(p_delta);
+	_update_ambience(p_delta);
 
 	// Events: finish what the running event waits for, then run its next commands.
 	_update_event_waits(p_delta);
@@ -977,6 +986,29 @@ void StudioPlayPage::_move_map_player(const Vector2 &p_input, double p_delta) {
 	}
 }
 
+// A cast member's solid box is most of its tile, up from its feet. A cast member the player already
+// overlaps (one placed on the spawn, turned solid, or moved onto the player) doesn't block, so the player
+// can always step away.
+Vector<String> StudioPlayPage::_get_blocking_cast(const Vector2 &p_feet) const {
+	Vector<String> result;
+	if (mode != MODE_MAP || player_passable) {
+		return result;
+	}
+	const real_t tile = MAX(1, _get_int(area, "tile_size", 48));
+	const Rect2 player_box(p_feet + Vector2(-tile * 0.3, -tile * 0.35), Vector2(tile * 0.6, tile * 0.35 - 1));
+	for (const KeyValue<String, Actor> &E : actors) {
+		const Actor &actor = E.value;
+		if (actor.passable || !actor.visible || !_switch_matches(actor.condition_switch, actor.condition_on)) {
+			continue;
+		}
+		const Rect2 actor_box(actor.feet + Vector2(-tile * 0.45, -tile * 0.7), Vector2(tile * 0.9, tile * 0.65));
+		if (player_box.intersects(actor_box)) {
+			result.push_back(E.key);
+		}
+	}
+	return result;
+}
+
 // The player's feet box (60% of a tile wide, 35% tall) against blocked cells and the map edge.
 bool StudioPlayPage::_is_map_blocked(const Vector2 &p_feet) const {
 	const real_t tile = MAX(1, _get_int(area, "tile_size", 48));
@@ -993,6 +1025,12 @@ bool StudioPlayPage::_is_map_blocked(const Vector2 &p_feet) const {
 		const int x = Math::floor(corner.x / tile);
 		const int y = Math::floor(corner.y / tile);
 		if (x < 0 || y < 0 || x >= width || y >= height || _grid_value(collision, x, y, 0) != 0) {
+			return true;
+		}
+	}
+	const Vector<String> already = _get_blocking_cast(player_position);
+	for (const String &who : _get_blocking_cast(p_feet)) {
+		if (!already.has(who)) {
 			return true;
 		}
 	}
@@ -1040,6 +1078,10 @@ void StudioPlayPage::_check_zones() {
 			continue;
 		}
 		const String key = area_id + ":" + _get_string(triggers[i], "id");
+		if (!_condition_met(triggers[i])) {
+			zones_inside.erase(key); // Off by its Switch condition; it can fire once the Switch matches.
+			continue;
+		}
 		if (_player_in_zone(triggers[i])) {
 			if (!zones_inside.has(key)) {
 				zones_inside.insert(key);
@@ -1074,7 +1116,7 @@ void StudioPlayPage::_interact() {
 	}
 	const Array triggers = _get_array(area, "triggers");
 	for (int i = 0; i < triggers.size(); i++) {
-		if (triggers[i].get_type() == Variant::DICTIONARY && _get_string(triggers[i], "type") == "interact" && _player_in_zone(triggers[i])) {
+		if (triggers[i].get_type() == Variant::DICTIONARY && _get_string(triggers[i], "type") == "interact" && _player_in_zone(triggers[i]) && _condition_met(triggers[i])) {
 			_fire_trigger(triggers[i], false);
 			return;
 		}
@@ -1247,7 +1289,7 @@ void StudioPlayPage::_draw_scene(real_t p_scale) {
 	const Array props = _get_array(area, "props");
 	const auto draw_props = [&](bool p_in_front) {
 		for (int i = 0; i < props.size() && i < prop_textures.size(); i++) {
-			if (prop_textures[i].is_null() || props[i].get_type() != Variant::DICTIONARY || _get_bool(props[i], "in_front", false) != p_in_front) {
+			if (prop_textures[i].is_null() || props[i].get_type() != Variant::DICTIONARY || _get_bool(props[i], "in_front", false) != p_in_front || !_condition_met(props[i])) {
 				continue;
 			}
 			const Size2 prop_size = prop_textures[i]->get_size() * _get_float(props[i], "scale", 1.0);
@@ -1258,11 +1300,12 @@ void StudioPlayPage::_draw_scene(real_t p_scale) {
 
 	draw_layers(false);
 	draw_props(false);
+	_draw_walkers(p_scale); // Ambience walkers stay behind the cast and the player.
 	// Player Size (player_scale; older files' character_scale) scales only the player. Placed cast use
 	// only their own scale.
 	const real_t player_scale = CLAMP(real_t(area.has("player_scale") ? _get_float(area, "player_scale", 1.0) : _get_float(area, "character_scale", 1.0)), real_t(0.25), real_t(4.0));
 	for (const KeyValue<String, Actor> &E : actors) {
-		if (E.value.visible) {
+		if (E.value.visible && _switch_matches(E.value.condition_switch, E.value.condition_on)) {
 			_draw_character(E.key, E.value.feet, E.value.facing, E.value.moving, p_scale, E.value.scale, E.value.anim_until > anim_time ? E.value.animation : String());
 		}
 	}
@@ -1328,7 +1371,7 @@ void StudioPlayPage::_draw_map(real_t p_scale) {
 	const Array props = _get_array(area, "props");
 	const auto draw_props = [&](bool p_above) {
 		for (int i = 0; i < props.size() && i < prop_textures.size(); i++) {
-			if (prop_textures[i].is_null() || props[i].get_type() != Variant::DICTIONARY || _get_bool(props[i], "above_player", false) != p_above) {
+			if (prop_textures[i].is_null() || props[i].get_type() != Variant::DICTIONARY || _get_bool(props[i], "above_player", false) != p_above || !_condition_met(props[i])) {
 				continue;
 			}
 			const Size2 prop_size = prop_textures[i]->get_size() * _get_float(props[i], "scale", 1.0);
@@ -1337,8 +1380,9 @@ void StudioPlayPage::_draw_map(real_t p_scale) {
 		}
 	};
 	draw_props(false);
+	_draw_walkers(p_scale); // Ambience walkers stay under the cast and the player.
 	for (const KeyValue<String, Actor> &E : actors) {
-		if (E.value.visible) {
+		if (E.value.visible && _switch_matches(E.value.condition_switch, E.value.condition_on)) {
 			_draw_character(E.key, E.value.feet, E.value.facing, E.value.moving, p_scale);
 		}
 	}
@@ -2142,6 +2186,18 @@ String StudioPlayPage::_who_key(const String &p_who) const {
 	return actors.has(id) ? id : String();
 }
 
+bool StudioPlayPage::_switch_matches(const String &p_switch, bool p_on) const {
+	if (p_switch.is_empty()) {
+		return true;
+	}
+	const Variant value = run_flags.get(p_switch, false);
+	return (value.get_type() == Variant::BOOL && bool(value)) == p_on;
+}
+
+bool StudioPlayPage::_condition_met(const Dictionary &p_entity) const {
+	return _switch_matches(_get_string(p_entity, "condition_switch"), _get_string(p_entity, "condition_state") != "off");
+}
+
 bool StudioPlayPage::_evaluate_condition(const Dictionary &p_command) const {
 	const String kind = _get_string(p_command, "kind");
 	const String key = _get_string(p_command, "key");
@@ -2423,6 +2479,25 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 		} else if (!who.is_empty()) {
 			actors[who].visible = _get_bool(p_command, "visible", true);
 		}
+	} else if (cmd == "ambience") {
+		// Set Ambience Crowd: until the area changes. An empty pool and density -1 keep the area's own.
+		ambience_pool_override = _get_string(p_command, "pool");
+		ambience_density_override = CLAMP(_get_int(p_command, "density", -1), -1, 20);
+		ambience_visible = _get_bool(p_command, "visible", true);
+	} else if (cmd == "collision") {
+		const String who = _who_key(_get_string(p_command, "who"));
+		const bool passable = _get_bool(p_command, "passable", true);
+		if (who == "player") {
+			player_passable = passable;
+		} else if (actors.has(who)) {
+			actors[who].passable = passable;
+		} else {
+			_log(vformat(TTR("Set Collision: %s isn't in %s."), _get_string(p_command, "who"), area_id), LOG_ERROR);
+			return;
+		}
+		if (mode != MODE_MAP) {
+			_log(TTR("Set Collision only changes anything on maps; sidescroller scenes have no cast collision."), LOG_INFO);
+		}
 
 		// Audio, Cutscenes & Transitions.
 	} else if (cmd == "change_area") {
@@ -2513,6 +2588,298 @@ void StudioPlayPage::_update_event_waits(double p_delta) {
 }
 
 // Scripted movement in a straight line (events don't path-find), and overhead timers.
+// ---------------------------------------------------------------------------
+// Ambience crowd (Stage 4C.5).
+
+String StudioPlayPage::_get_ambience_signature(String &r_pool, int &r_density) const {
+	r_pool = ambience_pool_override.is_empty() ? _get_string(area, "ambience_pool") : ambience_pool_override;
+	r_density = ambience_density_override >= 0 ? ambience_density_override : CLAMP(_get_int(area, "ambience_density", 6), 0, 20);
+	if ((mode != MODE_SCENE && mode != MODE_MAP) || !ambience_visible || r_pool.is_empty() || r_density <= 0) {
+		return String();
+	}
+	if (!_switch_matches(_get_string(area, "ambience_switch"), _get_string(area, "ambience_state") != "off")) {
+		return String();
+	}
+	return vformat("%s:%d", r_pool, r_density);
+}
+
+void StudioPlayPage::_reset_ambience() {
+	walkers.clear();
+	ambience_targets.clear();
+	ambience_signature = String();
+	ambience_pool_override = String();
+	ambience_density_override = -1;
+	ambience_visible = true;
+}
+
+bool StudioPlayPage::_is_walkable(int p_x, int p_y) const {
+	if (p_x < 0 || p_y < 0 || p_x >= _get_int(area, "width", 50) || p_y >= _get_int(area, "height", 50)) {
+		return false;
+	}
+	return _grid_value(_get_array(area, "collision"), p_x, p_y, 0) == 0;
+}
+
+// Breadth-first search over walkable cells (4 directions). The start cell may be blocked (a walker can
+// stand on one); every other cell on the path is walkable. Returns feet positions, without the start.
+Vector<Vector2> StudioPlayPage::_find_map_path(const Vector2i &p_from, const Vector2i &p_to) const {
+	Vector<Vector2> result;
+	const int width = _get_int(area, "width", 50);
+	const int height = _get_int(area, "height", 50);
+	if (p_from == p_to || p_from.x < 0 || p_from.y < 0 || p_from.x >= width || p_from.y >= height || !_is_walkable(p_to.x, p_to.y)) {
+		return result;
+	}
+	const Array collision = _get_array(area, "collision");
+	Vector<int> came_from;
+	came_from.resize(width * height);
+	came_from.fill(-1);
+	Vector<int> queue;
+	const int start = p_from.y * width + p_from.x;
+	const int goal = p_to.y * width + p_to.x;
+	queue.push_back(start);
+	came_from.write[start] = start;
+	const Vector2i steps[] = { Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1) };
+	for (int head = 0; head < queue.size() && came_from[goal] < 0; head++) {
+		const int cell = queue[head];
+		const Vector2i at(cell % width, cell / width);
+		for (const Vector2i &step : steps) {
+			const Vector2i next = at + step;
+			if (next.x < 0 || next.y < 0 || next.x >= width || next.y >= height) {
+				continue;
+			}
+			const int index = next.y * width + next.x;
+			if (came_from[index] >= 0 || _grid_value(collision, next.x, next.y, 0) != 0) {
+				continue;
+			}
+			came_from.write[index] = cell;
+			queue.push_back(index);
+		}
+	}
+	if (came_from[goal] < 0) {
+		return result; // Not reachable.
+	}
+	Vector<int> cells;
+	for (int cell = goal; cell != start; cell = came_from[cell]) {
+		cells.push_back(cell);
+	}
+	for (int i = cells.size() - 1; i >= 0; i--) {
+		result.push_back(_area_point(cells[i] % width, cells[i] / width));
+	}
+	return result;
+}
+
+// Spawns p_density walkers from the presets in p_pool that have a sheet for this mode. Scenes walk
+// between the room edges and doors on the floor line; maps walk between walkable edge and door cells.
+void StudioPlayPage::_spawn_walkers(const String &p_pool, int p_density) {
+	const bool is_map = mode == MODE_MAP;
+	const Array presets = StudioNpc::load_presets();
+	Vector<Dictionary> pool;
+	Vector<Ref<Texture2D>> pool_sheets;
+	HashMap<String, Ref<Texture2D>> loaded;
+	for (int i = 0; i < presets.size(); i++) {
+		const Dictionary preset = presets[i];
+		const String path = _get_string(preset, is_map ? "rpg_sheet" : "story_sheet");
+		if (_get_string(preset, "pool") != p_pool || path.is_empty()) {
+			continue;
+		}
+		if (!loaded.has(path)) {
+			loaded[path] = StudioNpc::load_sheet(path);
+		}
+		if (loaded[path].is_valid()) {
+			pool.push_back(preset);
+			pool_sheets.push_back(loaded[path]);
+		}
+	}
+	if (pool.is_empty()) {
+		_log(vformat(TTR("Ambience: pool %s has no NPC presets with a loadable %s sheet."), p_pool, is_map ? TTR("RPG") : TTR("story")), LOG_ERROR);
+		return;
+	}
+
+	ambience_targets.clear();
+	const int tile = MAX(1, _get_int(area, "tile_size", 48));
+	const real_t scene_width = MAX(SCENE_VIEW.x, real_t(_get_int(area, "width", 1920)));
+	const Array exits = _get_array(area, "exits");
+	if (!is_map) {
+		ambience_targets.push_back(Vector2(40, 0));
+		ambience_targets.push_back(Vector2(scene_width - 40, 0));
+		for (int i = 0; i < exits.size(); i++) {
+			if (exits[i].get_type() == Variant::DICTIONARY) {
+				ambience_targets.push_back(Vector2(CLAMP(_get_zone_rect(exits[i]).get_center().x, real_t(40), scene_width - 40), 0));
+			}
+		}
+	} else {
+		const int width = _get_int(area, "width", 50);
+		const int height = _get_int(area, "height", 50);
+		for (int i = 0; i < exits.size(); i++) {
+			if (exits[i].get_type() != Variant::DICTIONARY) {
+				continue;
+			}
+			const Dictionary exit = exits[i];
+			const Vector2i cell(_get_int(exit, "x", 0) + _get_int(exit, "width", 1) / 2, _get_int(exit, "y", 0) + _get_int(exit, "height", 1) / 2);
+			if (_is_walkable(cell.x, cell.y)) {
+				ambience_targets.push_back(Vector2(cell));
+			}
+		}
+		Vector<Vector2> edges;
+		for (int x = 0; x < width; x++) {
+			if (_is_walkable(x, 0)) {
+				edges.push_back(Vector2(x, 0));
+			}
+			if (height > 1 && _is_walkable(x, height - 1)) {
+				edges.push_back(Vector2(x, height - 1));
+			}
+		}
+		for (int y = 1; y < height - 1; y++) {
+			if (_is_walkable(0, y)) {
+				edges.push_back(Vector2(0, y));
+			}
+			if (width > 1 && _is_walkable(width - 1, y)) {
+				edges.push_back(Vector2(width - 1, y));
+			}
+		}
+		// Enough edge cells to spread the crowd, without walking to every single one.
+		for (int i = 0; i < edges.size() && i < 48; i++) {
+			ambience_targets.push_back(edges[edges.size() <= 48 ? i : int(Math::rand() % uint32_t(edges.size()))]);
+		}
+		// A map closed in by walls: wander between random open cells instead.
+		for (int tries = 0; ambience_targets.size() < 2 && tries < 400; tries++) {
+			const Vector2i cell(int(Math::rand() % uint32_t(MAX(1, width))), int(Math::rand() % uint32_t(MAX(1, height))));
+			if (_is_walkable(cell.x, cell.y)) {
+				ambience_targets.push_back(Vector2(cell));
+			}
+		}
+		if (ambience_targets.is_empty()) {
+			_log(TTR("Ambience: this map has no walkable cells for the crowd."), LOG_ERROR);
+			return;
+		}
+	}
+
+	const int floor_y = _get_int(area, "floor_y", 860);
+	for (int i = 0; i < p_density; i++) {
+		const int pick = int(Math::rand() % uint32_t(pool.size()));
+		Walker walker;
+		walker.preset = pool[pick];
+		walker.sheet = pool_sheets[pick];
+		const Vector<Color> tints = StudioNpc::get_tints(walker.preset);
+		walker.tint = tints[int(Math::rand() % uint32_t(tints.size()))];
+		walker.scale = Math::random(_get_float(walker.preset, "scale_min", 1.0), _get_float(walker.preset, "scale_max", 1.0));
+		walker.phase = Math::randf() * 10.0;
+		walker.pause = Math::randf() * 2.0; // So they don't all set off at once.
+		if (!is_map) {
+			walker.feet = Vector2(Math::random(40.0, double(scene_width - 40)), floor_y);
+			walker.facing = Math::randf() < 0.5 ? "left" : "right";
+			walker.speed = Math::random(70.0, 130.0);
+		} else {
+			// Start anywhere open, so the crowd is already there when the map loads.
+			Vector2i cell = Vector2i(ambience_targets[int(Math::rand() % uint32_t(ambience_targets.size()))]);
+			for (int tries = 0; tries < 200; tries++) {
+				const Vector2i candidate(int(Math::rand() % uint32_t(MAX(1, _get_int(area, "width", 50)))), int(Math::rand() % uint32_t(MAX(1, _get_int(area, "height", 50)))));
+				if (_is_walkable(candidate.x, candidate.y)) {
+					cell = candidate;
+					break;
+				}
+			}
+			walker.feet = _area_point(cell.x, cell.y);
+			walker.facing = "down";
+			walker.speed = Math::random(1.5, 2.5) * tile;
+		}
+		walkers.push_back(walker);
+	}
+}
+
+// The walker's next walk: scenes pick a room edge or door at least 120 px away; maps pick an edge or door
+// cell they can reach. Nothing reachable: the walker waits and tries again.
+void StudioPlayPage::_plan_walker(Walker &r_walker) {
+	r_walker.path.clear();
+	if (ambience_targets.is_empty()) {
+		return;
+	}
+	if (mode != MODE_MAP) {
+		for (int tries = 0; tries < 6; tries++) {
+			const Vector2 target = ambience_targets[int(Math::rand() % uint32_t(ambience_targets.size()))];
+			if (Math::abs(target.x - r_walker.feet.x) > 120) {
+				r_walker.path.push_back(Vector2(target.x, r_walker.feet.y));
+				return;
+			}
+		}
+		return;
+	}
+	const int tile = MAX(1, _get_int(area, "tile_size", 48));
+	const Vector2i from(int(Math::floor(r_walker.feet.x / tile)), int(Math::floor((r_walker.feet.y - 1) / tile)));
+	for (int tries = 0; tries < 5; tries++) {
+		const Vector2i to = Vector2i(ambience_targets[int(Math::rand() % uint32_t(ambience_targets.size()))]);
+		const Vector<Vector2> path = _find_map_path(from, to);
+		if (!path.is_empty()) {
+			r_walker.path = path;
+			return;
+		}
+	}
+}
+
+void StudioPlayPage::_update_ambience(double p_delta) {
+	String pool;
+	int density = 0;
+	const String signature = _get_ambience_signature(pool, density);
+	if (signature != ambience_signature) {
+		// The pool, density, visibility or Switch condition changed: a fresh crowd (or none).
+		ambience_signature = signature;
+		walkers.clear();
+		if (!signature.is_empty()) {
+			_spawn_walkers(pool, density);
+		}
+	}
+	const bool is_map = mode == MODE_MAP;
+	for (Walker &walker : walkers) {
+		if (walker.pause > 0) {
+			walker.pause -= p_delta;
+			continue;
+		}
+		if (walker.path.is_empty()) {
+			_plan_walker(walker);
+			if (walker.path.is_empty()) {
+				walker.pause = Math::random(1.0, 3.0);
+			}
+			continue;
+		}
+		const Vector2 to = walker.path[0] - walker.feet;
+		if (to != Vector2()) {
+			walker.facing = (!is_map || Math::abs(to.x) > Math::abs(to.y)) ? (to.x < 0 ? "left" : "right") : (to.y < 0 ? "up" : "down");
+		}
+		const real_t step = walker.speed * real_t(p_delta);
+		if (to.length() <= step) {
+			walker.feet = walker.path[0];
+			walker.path.remove_at(0);
+			if (walker.path.is_empty()) {
+				walker.pause = Math::random(0.5, 3.0); // Arrived: stand a moment, then walk somewhere else.
+			}
+		} else {
+			walker.feet += to.normalized() * step;
+		}
+	}
+}
+
+// Walking plays the preset's "walk" animation (walk_<facing> on maps), standing its "idle"; story
+// sprites mirror when facing left. Each walker keeps its tint and size.
+void StudioPlayPage::_draw_walkers(real_t p_scale) {
+	const bool is_map = mode == MODE_MAP;
+	for (const Walker &walker : walkers) {
+		if (walker.sheet.is_null()) {
+			continue;
+		}
+		const bool walking = walker.pause <= 0 && !walker.path.is_empty();
+		const String facing = is_map ? walker.facing : String("right");
+		const Size2 sheet_size = walker.sheet->get_size();
+		const int fps = StudioNpc::get_walk_fps(walker.preset, is_map, facing);
+		const Rect2 source = walking ? StudioNpc::get_walk_rect(walker.preset, is_map, facing, sheet_size, int((anim_time + walker.phase) * fps)) : StudioNpc::get_idle_rect(walker.preset, is_map, facing, sheet_size);
+		const Size2 size = source.size * walker.scale * p_scale;
+		const Vector2 feet = (walker.feet - camera) * p_scale;
+		Rect2 dest(feet - Vector2(size.x * 0.5, size.y), size);
+		if (!is_map && walker.facing == "left") {
+			dest.size.x = -dest.size.x; // Mirrored over the same span, as for the cast.
+		}
+		canvas->draw_texture_rect_region(walker.sheet, dest, source, walker.tint);
+	}
+}
+
 void StudioPlayPage::_update_actors(double p_delta) {
 	const auto step_toward = [&](Vector2 &r_feet, const Vector2 &p_target, real_t p_speed, String &r_facing) {
 		const Vector2 offset = p_target - r_feet;
