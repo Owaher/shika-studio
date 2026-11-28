@@ -44,6 +44,9 @@
 #include "editor/plugins/studio_database_page.h"
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc: pools, presets and idle frames.
 #include "editor/plugins/studio_prop_pages.h"
+#include "editor/plugins/studio_canvas_fx.h"
+#include "scene/gui/color_picker.h"
+#include "editor/settings/editor_settings.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioDoors, StudioDoorPicker, StudioAreas.
 #include "editor/plugins/studio_folder_tree.h"
 #include "editor/themes/editor_scale.h"
@@ -101,6 +104,7 @@ enum StoryFieldType {
 	FIELD_CHARACTER, // An ID from res://data/characters.json.
 	FIELD_SWITCH, // A Switch ID from the Database (flags.json), or empty for "always".
 	FIELD_NPC, // An NPC preset ID (npc_presets.json), or empty for a static image prop (Stage 4C.5).
+	FIELD_COLOR, // A "rrggbb" color with a picker; the spec's options hold the default (Stage 4D).
 };
 
 struct StoryFieldSpec {
@@ -125,6 +129,7 @@ static const StoryFieldSpec CAST_FIELDS[] = {
 
 static const StoryFieldSpec PROP_FIELDS[] = {
 	{ "id", TTRC("ID"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "display_name", TTRC("Display Name"), FIELD_TEXT, 0, 0, 0, "" }, // Stage 4D: hover nameplates; empty uses the ID.
 	{ "texture", TTRC("Texture"), FIELD_TEXTURE, 0, 0, 0, "" },
 	{ "npc_preset", TTRC("NPC Preset"), FIELD_NPC, 0, 0, 0, "" }, // Stage 4C.5: empty shows the Texture.
 	{ "facing", TTRC("Facing"), FIELD_ENUM, 0, 0, 0, "right,left" },
@@ -146,6 +151,7 @@ static const StoryFieldSpec SPAWN_FIELDS[] = {
 
 static const StoryFieldSpec EXIT_FIELDS[] = {
 	{ "id", TTRC("ID"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "display_name", TTRC("Display Name"), FIELD_TEXT, 0, 0, 0, "" }, // Stage 4D: hover nameplates; empty uses the ID.
 	{ "type", TTRC("Type"), FIELD_ENUM, 0, 0, 0, "door,screen_edge,locked" },
 	{ "x", TTRC("X"), FIELD_INT, 0, MAX_SCENE_WIDTH, 960, "" },
 	{ "y", TTRC("Y"), FIELD_INT, 0, VIEW_HEIGHT, -1, "" },
@@ -159,6 +165,7 @@ static const StoryFieldSpec EXIT_FIELDS[] = {
 
 static const StoryFieldSpec TRIGGER_FIELDS[] = {
 	{ "id", TTRC("ID"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "display_name", TTRC("Display Name"), FIELD_TEXT, 0, 0, 0, "" }, // Stage 4D: hover nameplates; empty uses the ID.
 	{ "type", TTRC("Type"), FIELD_ENUM, 0, 0, 0, "tripwire,interact,on_enter" },
 	{ "x", TTRC("X"), FIELD_INT, 0, MAX_SCENE_WIDTH, 960, "" },
 	{ "y", TTRC("Y"), FIELD_INT, 0, VIEW_HEIGHT, -1, "" },
@@ -168,6 +175,31 @@ static const StoryFieldSpec TRIGGER_FIELDS[] = {
 	{ "once", TTRC("Once"), FIELD_BOOL, 0, 0, 1, "" },
 	{ "condition_switch", TTRC("Only When Switch"), FIELD_SWITCH, 0, 0, 0, "" }, // Stage 4C: empty means always.
 	{ "condition_state", TTRC("Switch Is"), FIELD_ENUM, 0, 0, 0, "on,off" },
+};
+
+// Stage 4D: point lights, centered on (x, y), and god rays, shining from (x, y).
+static const StoryFieldSpec LIGHT_FIELDS[] = {
+	{ "id", TTRC("ID"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "x", TTRC("X"), FIELD_INT, 0, MAX_SCENE_WIDTH, 960, "" },
+	{ "y", TTRC("Y"), FIELD_INT, 0, VIEW_HEIGHT, 540, "" },
+	{ "color", TTRC("Color"), FIELD_COLOR, 0, 0, 0, "ffd9a0" },
+	{ "radius", TTRC("Radius (px)"), FIELD_FLOAT, 16, 4000, 280, "" },
+	{ "intensity", TTRC("Intensity"), FIELD_FLOAT, 0, 2, 1, "" },
+	{ "flicker_speed", TTRC("Flicker Speed"), FIELD_FLOAT, 0, 10, 0, "" },
+	{ "flicker_amount", TTRC("Flicker Amount"), FIELD_FLOAT, 0, 1, 0, "" },
+	{ "affect_characters", TTRC("Tint Characters"), FIELD_BOOL, 0, 0, 1, "" }, // Play tints cast, prop NPCs, walkers and the player inside the radius.
+};
+
+static const StoryFieldSpec RAY_FIELDS[] = {
+	{ "id", TTRC("ID"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "x", TTRC("X"), FIELD_INT, 0, MAX_SCENE_WIDTH, 960, "" },
+	{ "y", TTRC("Y"), FIELD_INT, 0, VIEW_HEIGHT, 0, "" },
+	{ "angle", TTRC("Angle (degrees from down)"), FIELD_FLOAT, -180, 180, 15, "" },
+	{ "width", TTRC("Width (px)"), FIELD_FLOAT, 8, 4000, 220, "" },
+	{ "length", TTRC("Length (px)"), FIELD_FLOAT, 16, 8000, 700, "" },
+	{ "color", TTRC("Color"), FIELD_COLOR, 0, 0, 0, "fff2c0" },
+	{ "intensity", TTRC("Intensity"), FIELD_FLOAT, 0, 2, 0.7, "" },
+	{ "shimmer", TTRC("Shimmer"), FIELD_FLOAT, 0, 1, 0.3, "" },
 };
 
 struct StoryFieldList {
@@ -185,6 +217,10 @@ static StoryFieldList _get_fields(int p_kind) {
 			return { SPAWN_FIELDS, int(std_size(SPAWN_FIELDS)) };
 		case StudioStoryPage::KIND_EXIT:
 			return { EXIT_FIELDS, int(std_size(EXIT_FIELDS)) };
+		case StudioStoryPage::KIND_LIGHT:
+			return { LIGHT_FIELDS, int(std_size(LIGHT_FIELDS)) };
+		case StudioStoryPage::KIND_RAY:
+			return { RAY_FIELDS, int(std_size(RAY_FIELDS)) };
 		default:
 			return { TRIGGER_FIELDS, int(std_size(TRIGGER_FIELDS)) };
 	}
@@ -192,10 +228,10 @@ static StoryFieldList _get_fields(int p_kind) {
 
 // Scene file key, tab title, ID prefix and preview color for each kind. The Player is scene["start"], one
 // Dictionary rather than a list. Exit IDs are Door IDs, made by _add_entity.
-static constexpr const char *KIND_KEYS[] = { "characters", "props", "start", "exits", "triggers" };
-static constexpr const char *KIND_TITLES[] = { TTRC("Cast"), TTRC("Props"), TTRC("Spawns"), TTRC("Exits"), TTRC("Triggers") };
-static constexpr const char *KIND_ID_PREFIXES[] = { "", "prop", "", "", "trigger" };
-static const Color KIND_COLORS[] = { Color(0.35, 0.6, 1.0), Color(0.9, 0.9, 0.5), Color(0.35, 0.9, 0.45), Color(1.0, 0.6, 0.2), Color(0.75, 0.45, 1.0) };
+static constexpr const char *KIND_KEYS[] = { "characters", "props", "start", "exits", "triggers", "lights", "god_rays" };
+static constexpr const char *KIND_TITLES[] = { TTRC("Cast"), TTRC("Props"), TTRC("Spawns"), TTRC("Exits"), TTRC("Triggers"), TTRC("Lights"), TTRC("God Rays") };
+static constexpr const char *KIND_ID_PREFIXES[] = { "", "prop", "", "", "trigger", "light", "ray" };
+static const Color KIND_COLORS[] = { Color(0.35, 0.6, 1.0), Color(0.9, 0.9, 0.5), Color(0.35, 0.9, 0.45), Color(1.0, 0.6, 0.2), Color(0.75, 0.45, 1.0), Color(1.0, 0.82, 0.35), Color(1.0, 0.95, 0.7) };
 
 // Mood effects and presets. An amount of 0 means the effect is off in that preset.
 static constexpr const char *MOOD_EFFECTS[] = { "vignette", "fog", "dust", "rain", "color_grade", "glow" };
@@ -281,6 +317,10 @@ static void _normalize_entity(Dictionary &r_entity, int p_kind, int p_floor_y) {
 			case FIELD_NPC:
 				r_entity[field.key] = _get_string(r_entity, field.key);
 				break;
+			case FIELD_COLOR: {
+				const String value = _get_string(r_entity, field.key);
+				r_entity[field.key] = Color::html_is_valid(value) ? Color::html(value).to_html(false) : String(field.options);
+			} break;
 			case FIELD_INT: {
 				const int default_value = field.default_value < 0 ? p_floor_y : int(field.default_value);
 				r_entity[field.key] = CLAMP(_get_int(r_entity, field.key, default_value), int(field.min_value), int(field.max_value));
@@ -509,6 +549,38 @@ static void _strip_unused_conditions(Dictionary &r_area) {
 			}
 		}
 	}
+	// Stage 4D: an empty display_name, empty light / god ray lists and atmosphere effects at 0 aren't
+	// written, so older files save unchanged.
+	const char *named_keys[] = { "props", "exits", "triggers" };
+	for (const char *key : named_keys) {
+		const Variant named = r_area.get(key, Array());
+		if (named.get_type() != Variant::ARRAY) {
+			continue;
+		}
+		const Array named_list = named;
+		for (int i = 0; i < named_list.size(); i++) {
+			if (named_list[i].get_type() == Variant::DICTIONARY && _get_string(named_list[i], "display_name").is_empty()) {
+				Dictionary entity = named_list[i];
+				entity.erase("display_name");
+			}
+		}
+	}
+	const char *fx_lists[] = { "lights", "god_rays" };
+	for (const char *key : fx_lists) {
+		const Variant list = r_area.get(key, Variant());
+		if (list.get_type() != Variant::ARRAY || Array(list).is_empty()) {
+			r_area.erase(key);
+		}
+	}
+	const char *atmosphere_keys[] = { "atmo_blur", "atmo_heat", "atmo_grain" };
+	for (const char *key : atmosphere_keys) {
+		const double value = CLAMP(_get_float(r_area, key, 0.0), 0.0, 1.0);
+		if (value > 0) {
+			r_area[key] = value;
+		} else {
+			r_area.erase(key);
+		}
+	}
 	// Ambience Crowd: written only while a pool is chosen, so older files save unchanged.
 	if (_get_string(r_area, "ambience_pool").is_empty()) {
 		r_area.erase("ambience_pool");
@@ -730,6 +802,7 @@ void StudioStoryPage::_set_status(const String &p_text) {
 
 void StudioStoryPage::_load_character_ids() {
 	character_ids.clear();
+	character_names.clear();
 	if (!FileAccess::exists(CHARACTERS_PATH)) {
 		return;
 	}
@@ -748,6 +821,7 @@ void StudioStoryPage::_load_character_ids() {
 			const String id = _get_string(characters[i], "id");
 			if (!id.is_empty()) {
 				character_ids.push_back(id);
+				character_names[id] = _get_string(characters[i], "display_name");
 			}
 		}
 	}
@@ -1203,6 +1277,7 @@ void StudioStoryPage::_fill_scene_fields() {
 	music_edit->set_text(scene["music"]);
 	updating_fields = false;
 	_fill_ambience_fields();
+	_fill_atmosphere_fields();
 }
 
 // ---------------------------------------------------------------------------
@@ -1411,6 +1486,9 @@ void StudioStoryPage::_fill_entity_fields(int p_kind) {
 				const PackedStringArray options = String(field.options).split(",");
 				option->select(MAX(0, options.find(entity[field.key])));
 			} break;
+			case FIELD_COLOR:
+				Object::cast_to<ColorPickerButton>(widget)->set_pick_color(Color::html(String(entity[field.key])));
+				break;
 			case FIELD_NPC: {
 				// "(none)" first (a static image prop), then the NPC Generator's presets; keep a missing ID.
 				OptionButton *option = Object::cast_to<OptionButton>(widget);
@@ -1566,6 +1644,223 @@ void StudioStoryPage::_prop_pages_done(const Array &p_pages) {
 	_update_prop_rows();
 	canvas->queue_redraw();
 	_scene_changed();
+}
+
+// ---------------------------------------------------------------------------
+// Stage 4D Part 1: hover nameplates, atmosphere, lights and god rays.
+
+// Where an entity is drawn, in canvas pixels (empty for kinds without nameplates).
+Rect2 StudioStoryPage::_get_entity_canvas_rect(int p_kind, int p_index) const {
+	const Dictionary entity = _get_entity(p_kind, p_index);
+	if (entity.is_empty()) {
+		return Rect2();
+	}
+	const Vector2 position(_get_int(entity, "x", 0), _get_int(entity, "y", 0));
+	const real_t scale = canvas->get_size().x / VIEW_WIDTH;
+	if (scale <= 0) {
+		return Rect2();
+	}
+	const Vector2 anchor = (position - Vector2(camera_x, 0)) * scale;
+	switch (p_kind) {
+		case KIND_PROP: {
+			const Rect2 rect = _get_prop_rect(p_index);
+			return Rect2(rect.position * scale, rect.size * scale);
+		}
+		case KIND_CHARACTER: {
+			const Vector2 size = Vector2(CAST_BOX_WIDTH, CAST_BOX_HEIGHT) * real_t(_get_float(entity, "scale", 1.0)) * scale;
+			return Rect2(anchor - Vector2(size.x * 0.5, size.y), size);
+		}
+		case KIND_EXIT:
+		case KIND_TRIGGER: {
+			const Vector2 size = Vector2(_get_int(entity, "width", 120), _get_int(entity, "height", 240)) * scale;
+			return Rect2(anchor - Vector2(size.x * 0.5, size.y), size);
+		}
+		case KIND_LIGHT:
+		case KIND_RAY: {
+			const real_t half = 12 * EDSCALE;
+			return Rect2(anchor - Vector2(half, half), Vector2(half, half) * 2);
+		}
+		default:
+			return Rect2();
+	}
+}
+
+// Cast: the character's Display Name. Props: display_name, else the active State Page's speaker, else
+// the NPC preset, else the ID. Doors and triggers: display_name, else the ID.
+String StudioStoryPage::_entity_display_name(int p_kind, const Dictionary &p_entity) const {
+	const String custom = _get_string(p_entity, "display_name");
+	if (p_kind == KIND_CHARACTER) {
+		const String id = _get_string(p_entity, "character_id");
+		const String name = character_names.get(id, String());
+		return name.is_empty() ? id : name;
+	}
+	if (!custom.is_empty()) {
+		return custom;
+	}
+	if (p_kind == KIND_PROP) {
+		const Dictionary state = StudioPropPages::resolve(p_entity, switch_defaults);
+		if (!String(state["speaker"]).is_empty()) {
+			return state["speaker"];
+		}
+		if (!String(state["npc_preset"]).is_empty()) {
+			return state["npc_preset"];
+		}
+	}
+	return _get_string(p_entity, "id");
+}
+
+// The cast member, prop, door or trigger under the mouse (the smallest, when several overlap) gets its
+// name next to the cursor. Nothing shows while the mouse is off the canvas or over nothing.
+void StudioStoryPage::_draw_nameplates() {
+	if (!hover_inside) {
+		return;
+	}
+	const int kinds[] = { KIND_CHARACTER, KIND_PROP, KIND_EXIT, KIND_TRIGGER };
+	int hovered_kind = -1;
+	int hovered_index = -1;
+	real_t hovered_area = 0;
+	for (int kind : kinds) {
+		const int count = _get_entities(kind).size();
+		for (int i = 0; i < count; i++) {
+			const Rect2 rect = _get_entity_canvas_rect(kind, i);
+			if (rect.has_area() && rect.has_point(hover_point) && (hovered_kind < 0 || rect.get_area() < hovered_area)) {
+				hovered_kind = kind;
+				hovered_index = i;
+				hovered_area = rect.get_area();
+			}
+		}
+	}
+	if (hovered_kind >= 0) {
+		StudioFx::draw_nameplate(canvas, hover_point, _entity_display_name(hovered_kind, _get_entity(hovered_kind, hovered_index)), 1.0, Rect2(Point2(), canvas->get_size()));
+	}
+}
+
+// Lights glow and god rays shine over the preview; with p_markers, a small handle and the ID mark each.
+void StudioStoryPage::_draw_lights_and_rays(bool p_markers) {
+	const real_t world_scale = (canvas->get_size().x / VIEW_WIDTH);
+	const auto to_canvas = [&](const Vector2 &p_world) {
+		return (p_world - Vector2(camera_x, 0)) * (canvas->get_size().x / VIEW_WIDTH);
+	};
+	const Array rays = _get_entities(KIND_RAY);
+	for (int i = 0; i < rays.size(); i++) {
+		const Dictionary ray = rays[i];
+		const Vector2 origin = to_canvas(Vector2(_get_int(ray, "x", 0), _get_int(ray, "y", 0)));
+		StudioFx::draw_god_ray(canvas, origin, _get_float(ray, "angle", 15), _get_float(ray, "width", 220) * world_scale, _get_float(ray, "length", 700) * world_scale, StudioFx::get_color(ray, "color", Color(1.0, 0.95, 0.75)), _get_float(ray, "intensity", 0.7));
+	}
+	const Array lights = _get_entities(KIND_LIGHT);
+	for (int i = 0; i < lights.size(); i++) {
+		const Dictionary light = lights[i];
+		const Vector2 center = to_canvas(Vector2(_get_int(light, "x", 0), _get_int(light, "y", 0)));
+		StudioFx::draw_light(canvas, center, _get_float(light, "radius", 280) * world_scale, StudioFx::get_color(light, "color", Color(1.0, 0.85, 0.6)), _get_float(light, "intensity", 1.0));
+	}
+	if (!p_markers) {
+		return;
+	}
+	const Ref<Font> font = canvas->get_theme_font(SceneStringName(font), SNAME("Label"));
+	const int font_size = canvas->get_theme_font_size(SceneStringName(font_size), SNAME("Label"));
+	const int marker_kinds[] = { KIND_LIGHT, KIND_RAY };
+	for (int kind : marker_kinds) {
+		const Array entities = _get_entities(kind);
+		for (int i = 0; i < entities.size(); i++) {
+			const Rect2 rect = _get_entity_canvas_rect(kind, i);
+			canvas->draw_circle(rect.get_center(), rect.size.x * 0.35, Color(KIND_COLORS[kind], 0.85));
+			canvas->draw_arc(rect.get_center(), rect.size.x * 0.5, 0, Math::TAU, 24, Color(0, 0, 0, 0.8), 1.5 * EDSCALE);
+			if (kind == KIND_RAY) {
+				// A short tick shows which way the ray points.
+				const real_t angle = Math::deg_to_rad(real_t(_get_float(entities[i], "angle", 15)));
+				canvas->draw_line(rect.get_center(), rect.get_center() + Vector2(-Math::sin(angle), Math::cos(angle)) * rect.size.x * 1.2, KIND_COLORS[kind], 2 * EDSCALE);
+			}
+			if (font.is_valid()) {
+				canvas->draw_string(font, rect.get_end() + Vector2(2, 0) * EDSCALE, _get_string(entities[i], "id"), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, KIND_COLORS[kind]);
+			}
+		}
+	}
+}
+
+void StudioStoryPage::_fill_atmosphere_fields() {
+	const char *keys[] = { "atmo_blur", "atmo_heat", "atmo_grain" };
+	updating_fields = true;
+	for (int i = 0; i < 3; i++) {
+		atmosphere_spins[i]->set_value_no_signal(CLAMP(_get_float(scene, keys[i], 0.0), 0.0, 1.0));
+	}
+	updating_fields = false;
+}
+
+// Blur, Heat Shimmer and Film Grain: kept only while above 0.
+void StudioStoryPage::_atmosphere_changed(double p_value) {
+	if (updating_fields || !scene_open) {
+		return;
+	}
+	const char *keys[] = { "atmo_blur", "atmo_heat", "atmo_grain" };
+	for (int i = 0; i < 3; i++) {
+		const double value = atmosphere_spins[i]->get_value();
+		if (value > 0) {
+			scene[keys[i]] = value;
+		} else {
+			scene.erase(keys[i]);
+		}
+	}
+	canvas->queue_redraw();
+	_scene_changed();
+}
+
+void StudioStoryPage::_entity_color_changed(const Color &p_color, int p_kind, int p_field) {
+	_set_entity_field(p_kind, p_field, p_color.to_html(false));
+}
+
+void StudioStoryPage::_guides_changed() {
+	horizon_spin->set_editable(guides_check->is_pressed());
+	if (EditorSettings::get_singleton()) {
+		EditorSettings::get_singleton()->set_project_metadata("studio_story_guides", "enabled", guides_check->is_pressed());
+		EditorSettings::get_singleton()->set_project_metadata("studio_story_guides", "horizon_y", int(horizon_spin->get_value()));
+	}
+	canvas->queue_redraw();
+}
+
+// The Play tab's camera frame (Camera Zoom and Camera Offset Y, centered on this view) with a 90% safe
+// area, and a horizon line with perspective lines from its vanishing point. Editor-only.
+void StudioStoryPage::_draw_camera_guides(real_t p_scale) {
+	if (!guides_check->is_pressed()) {
+		return;
+	}
+	const real_t camera_zoom = CLAMP(real_t(_get_float(scene, "camera_zoom", 1.0)), real_t(MIN_CAMERA_ZOOM), real_t(MAX_CAMERA_ZOOM));
+	const Vector2 view = Vector2(VIEW_WIDTH, VIEW_HEIGHT) / camera_zoom;
+	const Vector2 center(VIEW_WIDTH * 0.5, VIEW_HEIGHT * 0.5 + _get_int(scene, "camera_offset_y", 0));
+	const Rect2 frame(center - view * 0.5, view);
+	const Rect2 safe = frame.grow_individual(-view.x * 0.05, -view.y * 0.05, -view.x * 0.05, -view.y * 0.05);
+	const Color frame_color(0.35, 0.9, 1.0, 0.9);
+	const real_t width = 2 * EDSCALE;
+	canvas->draw_rect(Rect2(frame.position * p_scale, frame.size * p_scale), frame_color, false, width);
+	const Vector2 corners[] = { safe.position, Vector2(safe.get_end().x, safe.position.y), safe.get_end(), Vector2(safe.position.x, safe.get_end().y) };
+	for (int c = 0; c < 4; c++) {
+		canvas->draw_dashed_line(corners[c] * p_scale, corners[(c + 1) % 4] * p_scale, Color(frame_color, 0.6), 1 * EDSCALE, 10 * EDSCALE);
+	}
+	// Rule-of-thirds ticks inside the frame.
+	for (int t = 1; t < 3; t++) {
+		const real_t x = frame.position.x + frame.size.x * t / 3;
+		const real_t y = frame.position.y + frame.size.y * t / 3;
+		canvas->draw_line(Vector2(x, frame.position.y) * p_scale, Vector2(x, frame.get_end().y) * p_scale, Color(frame_color, 0.18), 1 * EDSCALE);
+		canvas->draw_line(Vector2(frame.position.x, y) * p_scale, Vector2(frame.get_end().x, y) * p_scale, Color(frame_color, 0.18), 1 * EDSCALE);
+	}
+	const Ref<Font> font = canvas->get_theme_font(SceneStringName(font), SNAME("Label"));
+	const int font_size = canvas->get_theme_font_size(SceneStringName(font_size), SNAME("Label"));
+	if (font.is_valid()) {
+		canvas->draw_string(font, frame.position * p_scale + Vector2(4, font_size + 2) * EDSCALE, vformat(TTR("Play camera %.2fx (dashed: 90%% safe area)"), camera_zoom), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, frame_color);
+	}
+
+	// Horizon and perspective: lines from the vanishing point down through the floor line.
+	const real_t horizon = horizon_spin->get_value();
+	const Color horizon_color(1.0, 0.45, 0.85, 0.85);
+	canvas->draw_line(Vector2(0, horizon) * p_scale, Vector2(VIEW_WIDTH, horizon) * p_scale, horizon_color, width);
+	const Vector2 vanishing(VIEW_WIDTH * 0.5, horizon);
+	for (int i = -4; i <= 8; i++) {
+		const Vector2 bottom(VIEW_WIDTH * real_t(i) / 4, VIEW_HEIGHT);
+		canvas->draw_line(vanishing * p_scale, bottom * p_scale, Color(horizon_color, 0.3), 1 * EDSCALE);
+	}
+	canvas->draw_circle(vanishing * p_scale, 4 * EDSCALE, horizon_color);
+	if (font.is_valid()) {
+		canvas->draw_string(font, Vector2(4 * EDSCALE, horizon * p_scale - 4 * EDSCALE), TTR("Horizon"), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, horizon_color);
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1864,7 +2159,7 @@ void StudioStoryPage::_add_entity(int p_kind) {
 
 	// New items appear in the middle of the current view, on the floor.
 	entity["x"] = CLAMP(int(camera_x) + VIEW_WIDTH / 2, 0, _get_width());
-	entity["y"] = _get_floor_y();
+	entity["y"] = p_kind == KIND_LIGHT ? MAX(0, _get_floor_y() - 320) : (p_kind == KIND_RAY ? 0 : _get_floor_y());
 	if (p_kind == KIND_CHARACTER) {
 		entity["character_id"] = character_ids.is_empty() ? String() : character_ids[0];
 	} else {
@@ -2265,6 +2560,8 @@ void StudioStoryPage::_draw_props(bool p_in_front, real_t p_scale) {
 void StudioStoryPage::_canvas_draw() {
 	const Size2 size = canvas->get_size();
 	canvas->draw_rect(Rect2(Point2(), size), Color(0.08, 0.08, 0.1));
+	// Blur / Heat Shimmer / Film Grain preview (Stage 4D), drawn by the overlay over this canvas.
+	StudioFx::set_atmosphere(atmosphere_overlay, scene_open ? _get_float(scene, "atmo_blur", 0) : 0, scene_open ? _get_float(scene, "atmo_heat", 0) : 0, scene_open ? _get_float(scene, "atmo_grain", 0) : 0);
 	if (!scene_open) {
 		return;
 	}
@@ -2311,6 +2608,7 @@ void StudioStoryPage::_canvas_draw() {
 	}
 	_draw_layers(true, scale);
 	_draw_props(true, scale);
+	_draw_lights_and_rays(true); // Stage 4D: light glows and god rays, with their handles.
 
 	// 4. Guides and markers, always on top.
 	const real_t floor_y = _get_floor_y() * scale;
@@ -2351,11 +2649,17 @@ void StudioStoryPage::_canvas_draw() {
 		} else if (active_kind == KIND_CHARACTER) {
 			const Vector2 cast_box = cast_size(selected);
 			rect = box(selected, cast_box.x, cast_box.y);
+		} else if (active_kind == KIND_LIGHT || active_kind == KIND_RAY) {
+			rect = _get_entity_canvas_rect(active_kind, current_entity[active_kind]);
 		} else {
 			rect = box(selected, _get_int(selected, "width", 120), _get_int(selected, "height", 240));
 		}
 		canvas->draw_rect(rect.grow(3 * EDSCALE), Color(1, 1, 1), false, outline);
 	}
+
+	// 6. Camera guides and hover nameplates (Stage 4D), over everything.
+	_draw_camera_guides(scale);
+	_draw_nameplates();
 }
 
 void StudioStoryPage::_canvas_gui_input(const Ref<InputEvent> &p_event) {
@@ -2377,6 +2681,13 @@ void StudioStoryPage::_canvas_gui_input(const Ref<InputEvent> &p_event) {
 	const Ref<InputEventMouse> mouse = p_event;
 	if (mouse.is_null()) {
 		return;
+	}
+	// Hover nameplates (Stage 4D) follow the mouse.
+	hover_point = mouse->get_position();
+	hover_inside = true;
+	const Ref<InputEventMouseMotion> hover_motion = p_event;
+	if (hover_motion.is_valid()) {
+		canvas->queue_redraw();
 	}
 	const Vector2 point = _canvas_to_scene(mouse->get_position());
 	const Vector2i scene_point(CLAMP(int(Math::round(point.x)), 0, _get_width()), CLAMP(int(Math::round(point.y)), 0, VIEW_HEIGHT));
@@ -2435,6 +2746,8 @@ void StudioStoryPage::_canvas_gui_input(const Ref<InputEvent> &p_event) {
 
 void StudioStoryPage::_canvas_mouse_exited() {
 	readout_label->set_text(TTR("Cursor: outside the preview"));
+	hover_inside = false;
+	canvas->queue_redraw();
 }
 
 void StudioStoryPage::_click_target_selected(int p_index) {
@@ -2452,6 +2765,16 @@ bool StudioStoryPage::_hit_test(const Vector2 &p_canvas_point, int &r_kind, int 
 		const Vector2 bottom_center = (Vector2(_get_int(p_entity, "x", 0), _get_int(p_entity, "y", 0)) - Vector2(camera_x, 0)) * scale;
 		return Rect2(bottom_center - Vector2(p_width * 0.5, p_height) * scale, Vector2(p_width, p_height) * scale);
 	};
+	const int marker_kinds[] = { KIND_LIGHT, KIND_RAY }; // Stage 4D: their small handles come first.
+	for (int kind : marker_kinds) {
+		for (int i = _get_entities(kind).size() - 1; i >= 0; i--) {
+			if (_get_entity_canvas_rect(kind, i).has_point(p_canvas_point)) {
+				r_kind = kind;
+				r_index = i;
+				return true;
+			}
+		}
+	}
 	const Array props = _get_entities(KIND_PROP);
 	const auto prop_hit = [&](bool p_in_front) {
 		for (int i = props.size() - 1; i >= 0; i--) {
@@ -2771,6 +3094,7 @@ StudioStoryPage::StudioStoryPage() {
 	canvas->connect(SceneStringName(gui_input), callable_mp(this, &StudioStoryPage::_canvas_gui_input));
 	canvas->connect(SceneStringName(mouse_exited), callable_mp(this, &StudioStoryPage::_canvas_mouse_exited));
 	viewport_frame->add_child(canvas);
+	atmosphere_overlay = StudioFx::add_atmosphere_overlay(canvas);
 
 	camera_label = memnew(Label);
 	below_canvas->add_child(camera_label);
@@ -2784,6 +3108,27 @@ StudioStoryPage::StudioStoryPage() {
 	readout_label = memnew(Label);
 	readout_label->set_text(TTRC("Cursor: outside the preview"));
 	below_canvas->add_child(readout_label);
+
+	// Camera safe-area and perspective guides (Stage 4D): editor-only, remembered per project.
+	HBoxContainer *guides_row = memnew(HBoxContainer);
+	below_canvas->add_child(guides_row);
+	guides_check = memnew(CheckBox);
+	guides_check->set_text(TTRC("Camera Guides"));
+	guides_check->set_tooltip_text(TTRC("Show the Play camera's frame (Camera Zoom, Camera Offset Y) with a 90% safe area, plus a horizon line and perspective lines. Editor-only; nothing is saved in the scene."));
+	guides_row->add_child(guides_check);
+	Label *horizon_label = memnew(Label);
+	horizon_label->set_text(TTRC("Horizon Y"));
+	guides_row->add_child(horizon_label);
+	horizon_spin = _make_spin(0, VIEW_HEIGHT, 1);
+	horizon_spin->set_suffix("px");
+	guides_row->add_child(horizon_spin);
+	const bool guides_on = EditorSettings::get_singleton() ? bool(EditorSettings::get_singleton()->get_project_metadata("studio_story_guides", "enabled", false)) : false;
+	const int horizon = EditorSettings::get_singleton() ? int(EditorSettings::get_singleton()->get_project_metadata("studio_story_guides", "horizon_y", 420)) : 420;
+	guides_check->set_pressed_no_signal(guides_on);
+	horizon_spin->set_value_no_signal(horizon);
+	horizon_spin->set_editable(guides_on);
+	guides_check->connect(SceneStringName(toggled), callable_mp(this, &StudioStoryPage::_guides_changed).unbind(1));
+	horizon_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioStoryPage::_guides_changed).unbind(1));
 
 	Label *click_hint = memnew(Label);
 	click_hint->set_text(TTRC("Left-click the preview to place the selected item (or the selected layer). Positions are the bottom-center point. Full-screen backgrounds at (0, 0) only move with their X and Y fields."));
@@ -2857,6 +3202,18 @@ StudioStoryPage::StudioStoryPage() {
 	music_browse->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_browse).bind(int(BROWSE_MUSIC)));
 	music_row->add_child(music_browse);
 	_add_field_row(scene_grid, TTRC("Music"), music_row);
+
+	// Atmosphere (Stage 4D): screen effects over the whole view, also shown in this preview.
+	VBoxContainer *atmosphere_section = _make_section(right, TTRC("Atmosphere"));
+	GridContainer *atmosphere_grid = _make_grid(atmosphere_section);
+	const char *atmosphere_labels[] = { TTRC("Blur"), TTRC("Heat Shimmer"), TTRC("Film Grain") };
+	const char *atmosphere_tips[] = { TTRC("Softens the whole view (0: sharp)."), TTRC("Wavy, rising air over the whole view."), TTRC("Moving film-grain noise.") };
+	for (int i = 0; i < 3; i++) {
+		atmosphere_spins[i] = _make_spin(0.0, 1.0, 0.05);
+		atmosphere_spins[i]->set_tooltip_text(atmosphere_tips[i]);
+		atmosphere_spins[i]->connect(SceneStringName(value_changed), callable_mp(this, &StudioStoryPage::_atmosphere_changed));
+		_add_field_row(atmosphere_grid, atmosphere_labels[i], _with_slider(atmosphere_spins[i]));
+	}
 
 	// Ambience Crowd (Stage 4C.5): Tier 3 background walkers in the Play tab.
 	VBoxContainer *ambience_section = _make_section(right, TTRC("Ambience Crowd"));
@@ -3026,6 +3383,13 @@ StudioStoryPage::StudioStoryPage() {
 					widget = check;
 				} break;
 				case FIELD_ENUM:
+				case FIELD_COLOR: {
+					ColorPickerButton *picker = memnew(ColorPickerButton);
+					picker->set_edit_alpha(false);
+					picker->set_custom_minimum_size(Size2(80, 24) * EDSCALE);
+					picker->connect("color_changed", callable_mp(this, &StudioStoryPage::_entity_color_changed).bind(kind, i));
+					widget = picker;
+				} break;
 				case FIELD_CHARACTER:
 				case FIELD_SWITCH:
 				case FIELD_NPC: {

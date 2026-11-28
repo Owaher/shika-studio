@@ -47,6 +47,8 @@
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioDoors.
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc: presets for ambience walkers and prop NPCs.
 #include "editor/plugins/studio_prop_pages.h"
+#include "editor/plugins/studio_canvas_fx.h"
+#include "scene/resources/canvas_item_material.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/audio/audio_stream_player.h"
 #include "scene/gui/aspect_ratio_container.h"
@@ -655,7 +657,7 @@ void StudioPlayPage::_stop() {
 	stop_button->set_disabled(true);
 	play_button->set_text(TTR("Play"));
 	status_label->set_text(TTR("Pick a start target, then press Play. Click the game view to control the player."));
-	canvas->queue_redraw();
+	_redraw_layers();
 }
 
 // The area's Player start. Older files have spawns instead: the one named "start", else the first.
@@ -744,6 +746,17 @@ bool StudioPlayPage::_enter_area(const String &p_kind, const String &p_id, const
 	}
 	prop_npc_presets = StudioNpc::load_presets(); // Prop NPCs and their State Pages' presets.
 	npc_sheet_cache.clear();
+	// Door nameplates name the area a door leads into (Stage 4D).
+	door_titles.clear();
+	const Array all_areas = StudioDoors::list_areas();
+	for (int i = 0; i < all_areas.size(); i++) {
+		const Dictionary entry = all_areas[i];
+		const String title = String(entry.get("title", String())).is_empty() ? String(entry.get("id", String())) : String(entry.get("title", String()));
+		const PackedStringArray doors = entry.get("doors", PackedStringArray());
+		for (const String &door : doors) {
+			door_titles[door] = title;
+		}
+	}
 	if (is_map) {
 		tileset = _load_texture(_get_string(area, "tileset"));
 	} else {
@@ -959,7 +972,7 @@ void StudioPlayPage::_update(double p_delta) {
 	}
 	camera = snap_camera ? desired : camera.lerp(desired, real_t(1.0 - Math::exp(-CAMERA_EASE * p_delta)));
 	snap_camera = false;
-	canvas->queue_redraw();
+	_redraw_layers();
 }
 
 void StudioPlayPage::_move_scene_player(const Vector2 &p_input, double p_delta) {
@@ -1063,6 +1076,29 @@ Vector<int> StudioPlayPage::_get_blocking_props(const Vector2 &p_feet) const {
 	return result;
 }
 
+// Maps: within 1.5 tiles of the prop's feet. Scenes: within half its drawn width plus 90 px across and
+// 240 px up or down.
+bool StudioPlayPage::_is_prop_in_reach(int p_index, const Dictionary &p_state) const {
+	const Array props = _get_array(area, "props");
+	if (p_index < 0 || p_index >= props.size() || props[p_index].get_type() != Variant::DICTIONARY) {
+		return false;
+	}
+	const Dictionary prop = props[p_index];
+	const Vector2 offset = Vector2(_get_int(prop, "x", 0), _get_int(prop, "y", 0)) - player_position;
+	if (mode == MODE_MAP) {
+		return offset.length() <= MAX(1, _get_int(area, "tile_size", 48)) * 1.5;
+	}
+	Ref<Texture2D> sheet;
+	Rect2 source;
+	real_t width = 64;
+	if (_get_prop_npc_frame(p_state, sheet, source)) {
+		width = source.size.x;
+	} else if (p_index < prop_textures.size() && prop_textures[p_index].is_valid()) {
+		width = prop_textures[p_index]->get_width();
+	}
+	return Math::abs(offset.x) <= width * _get_float(prop, "scale", 1.0) * 0.5 + 90 && Math::abs(offset.y) <= 240;
+}
+
 int StudioPlayPage::_find_talking_prop() const {
 	const Array props = _get_array(area, "props");
 	const real_t tile = MAX(1, _get_int(area, "tile_size", 48));
@@ -1076,23 +1112,8 @@ int StudioPlayPage::_find_talking_prop() const {
 		if (!bool(state["visible"]) || PackedStringArray(state["lines"]).is_empty()) {
 			continue;
 		}
-		const Vector2 feet(_get_int(props[i], "x", 0), _get_int(props[i], "y", 0));
-		const Vector2 offset = feet - player_position;
-		bool in_reach = false;
-		if (mode == MODE_MAP) {
-			in_reach = offset.length() <= tile * 1.5;
-		} else {
-			Ref<Texture2D> sheet;
-			Rect2 source;
-			real_t width = 64;
-			if (_get_prop_npc_frame(state, sheet, source)) {
-				width = source.size.x;
-			} else if (i < prop_textures.size() && prop_textures[i].is_valid()) {
-				width = prop_textures[i]->get_width();
-			}
-			in_reach = Math::abs(offset.x) <= width * _get_float(props[i], "scale", 1.0) * 0.5 + 90 && Math::abs(offset.y) <= 240;
-		}
-		if (in_reach && (best < 0 || offset.length() < best_distance)) {
+		const Vector2 offset = Vector2(_get_int(props[i], "x", 0), _get_int(props[i], "y", 0)) - player_position;
+		if (_is_prop_in_reach(i, state) && (best < 0 || offset.length() < best_distance)) {
 			best = i;
 			best_distance = offset.length();
 		}
@@ -1404,7 +1425,9 @@ bool StudioPlayPage::_play_transition_video(const String &p_path, const String &
 void StudioPlayPage::_canvas_draw() {
 	const Size2 size = canvas->get_size();
 	canvas->draw_rect(Rect2(Point2(), size), Color(0, 0, 0));
-	if (!playing || mode == MODE_NONE) {
+	const bool live = playing && mode != MODE_NONE;
+	StudioFx::set_atmosphere(atmosphere_overlay, live ? _get_float(area, "atmo_blur", 0) : 0, live ? _get_float(area, "atmo_heat", 0) : 0, live ? _get_float(area, "atmo_grain", 0) : 0);
+	if (!live) {
 		return;
 	}
 	const real_t scale = size.x / _get_view_size().x;
@@ -1420,17 +1443,190 @@ void StudioPlayPage::_canvas_draw() {
 	canvas->draw_set_transform(Vector2());
 
 	_draw_screen_effects();
+	// Fades, nameplates and the focus hint are drawn by the HUD layer, over the lights and atmosphere.
+}
+
+// ---------------------------------------------------------------------------
+// Stage 4D Part 1: lights, god rays, the HUD and hover nameplates.
+
+void StudioPlayPage::_redraw_layers() {
+	canvas->queue_redraw();
+	if (light_layer) {
+		light_layer->queue_redraw();
+	}
+	if (hud_layer) {
+		hud_layer->queue_redraw();
+	}
+}
+
+Color StudioPlayPage::_light_tint(const Vector2 &p_world) const {
+	return StudioFx::light_tint_at(_get_array(area, "lights"), p_world, anim_time);
+}
+
+// Add-blended over the world (shaking with it), so lights brighten what's under them.
+void StudioPlayPage::_draw_light_layer() {
+	if (!playing || mode == MODE_NONE) {
+		return;
+	}
+	const real_t scale = canvas->get_size().x / _get_view_size().x;
+	if (shake_time > 0) {
+		const real_t strength = shake_power * 2 * (shake_time / MAX(real_t(0.01), shake_duration));
+		light_layer->draw_set_transform(Vector2(Math::sin(anim_time * 90.0), Math::cos(anim_time * 75.0)) * strength * EDSCALE);
+	}
+	const Array rays = _get_array(area, "god_rays");
+	for (int i = 0; i < rays.size(); i++) {
+		if (rays[i].get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		const Dictionary ray = rays[i];
+		const Vector2 origin = (Vector2(_get_int(ray, "x", 0), _get_int(ray, "y", 0)) - camera) * scale;
+		StudioFx::draw_god_ray(light_layer, origin, _get_float(ray, "angle", 15), _get_float(ray, "width", 220) * scale, _get_float(ray, "length", 700) * scale, StudioFx::get_color(ray, "color", Color(1.0, 0.95, 0.75)), _get_float(ray, "intensity", 0.7) * StudioFx::ray_shimmer(ray, anim_time, i));
+	}
+	const Array lights = _get_array(area, "lights");
+	for (int i = 0; i < lights.size(); i++) {
+		if (lights[i].get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		const Dictionary light = lights[i];
+		const Vector2 center = (Vector2(_get_int(light, "x", 0), _get_int(light, "y", 0)) - camera) * scale;
+		StudioFx::draw_light(light_layer, center, _get_float(light, "radius", 280) * scale, StudioFx::get_color(light, "color", Color(1.0, 0.85, 0.6)), _get_float(light, "intensity", 1.0) * StudioFx::light_flicker(light, anim_time, i));
+	}
+	light_layer->draw_set_transform(Vector2());
+}
+
+void StudioPlayPage::_draw_hud() {
+	if (!playing || mode == MODE_NONE) {
+		return;
+	}
+	const Size2 size = hud_layer->get_size();
+	_draw_play_nameplates(size.x / _get_view_size().x);
 	if (story_fade > 0) {
-		canvas->draw_rect(Rect2(Point2(), size), Color(story_fade_color, story_fade * story_fade_color.a));
+		hud_layer->draw_rect(Rect2(Point2(), size), Color(story_fade_color, story_fade * story_fade_color.a));
 	}
 	if (fade_alpha > 0) {
-		canvas->draw_rect(Rect2(Point2(), size), Color(0, 0, 0, fade_alpha));
+		hud_layer->draw_rect(Rect2(Point2(), size), Color(0, 0, 0, fade_alpha));
 	}
 	if (!canvas->has_focus()) {
-		const Ref<Font> font = canvas->get_theme_font(SceneStringName(font), SNAME("Label"));
+		const Ref<Font> font = hud_layer->get_theme_font(SceneStringName(font), SNAME("Label"));
 		if (font.is_valid()) {
-			canvas->draw_string(font, Vector2(12, 24) * EDSCALE, TTR("Click here to control the player."), HORIZONTAL_ALIGNMENT_LEFT, -1, canvas->get_theme_font_size(SceneStringName(font_size), SNAME("Label")), Color(1, 1, 0.6));
+			hud_layer->draw_string(font, Vector2(12, 24) * EDSCALE, TTR("Click here to control the player."), HORIZONTAL_ALIGNMENT_LEFT, -1, hud_layer->get_theme_font_size(SceneStringName(font_size), SNAME("Label")), Color(1, 1, 0.6));
 		}
+	}
+}
+
+// The interactable thing under the mouse: a shown cast member, a prop with Quick Talk, a door, or an
+// interact trigger. Its name shows next to the cursor: full when the player can reach it, faint (40%)
+// when not.
+// Nothing shows during dialogue, cutscenes, fades or events.
+void StudioPlayPage::_draw_play_nameplates(real_t p_scale) {
+	if (p_scale <= 0 || dialogue_active || cutscene_player->is_visible() || fade_state != FADE_NONE || !event_stack.is_empty()) {
+		return;
+	}
+	const Vector2 mouse = hud_layer->get_local_mouse_position();
+	if (!Rect2(Point2(), hud_layer->get_size()).has_point(mouse)) {
+		return;
+	}
+	const Vector2 world = mouse / p_scale + camera;
+	const bool is_map = mode == MODE_MAP;
+	const real_t tile = MAX(1, _get_int(area, "tile_size", 48));
+	String best_name;
+	Rect2 best_rect;
+	real_t best_area = 0;
+	bool best_reach = false;
+	// The smallest box under the mouse wins, so a cast member beats the zone it stands in.
+	const auto consider = [&](const Rect2 &p_rect, const String &p_name, bool p_reach) {
+		if (p_name.is_empty() || !p_rect.has_point(world) || (!best_name.is_empty() && p_rect.get_area() >= best_area)) {
+			return;
+		}
+		best_name = p_name;
+		best_rect = p_rect;
+		best_area = p_rect.get_area();
+		best_reach = p_reach;
+	};
+
+	for (const KeyValue<String, Actor> &E : actors) {
+		const Actor &actor = E.value;
+		if (!actor.visible || !_switch_matches(actor.condition_switch, actor.condition_on)) {
+			continue;
+		}
+		const CharacterVisual *visual = characters.getptr(E.key);
+		Size2 box_size = is_map ? Size2(tile, tile * 1.3) : Size2(96, 192) * actor.scale;
+		if (!is_map && visual && visual->sprite.is_valid()) {
+			box_size = Size2(visual->sprite->get_width() / MAX(1, _get_int(visual->record, "columns", 13)), visual->sprite->get_height() / MAX(1, _get_int(visual->record, "rows", 4))) * actor.scale;
+		}
+		String name = visual ? _get_string(visual->record, "display_name") : String();
+		if (name.is_empty() && visual) {
+			name = _get_string(visual->record, "name");
+		}
+		if (name.is_empty()) {
+			name = E.key;
+		}
+		const Vector2 offset = actor.feet - player_position;
+		const bool reach = is_map ? offset.length() <= tile * 1.5 : (Math::abs(offset.x) <= 150 && Math::abs(offset.y) <= 240);
+		consider(Rect2(actor.feet - Vector2(box_size.x * 0.5, box_size.y), box_size), name, reach);
+	}
+
+	const Array props = _get_array(area, "props");
+	for (int i = 0; i < props.size(); i++) {
+		if (props[i].get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		const Dictionary prop = props[i];
+		const Dictionary state = _get_prop_state(prop);
+		if (!bool(state["visible"]) || PackedStringArray(state["lines"]).is_empty()) {
+			continue; // Only props that can be talked to are interactable.
+		}
+		Ref<Texture2D> sheet;
+		Rect2 source;
+		Size2 size(64, 64);
+		if (_get_prop_npc_frame(state, sheet, source)) {
+			size = source.size;
+		} else if (i < prop_textures.size() && prop_textures[i].is_valid()) {
+			size = prop_textures[i]->get_size();
+		}
+		size *= _get_float(prop, "scale", 1.0);
+		const Vector2 feet(_get_int(prop, "x", 0), _get_int(prop, "y", 0));
+		String name = _get_string(prop, "display_name");
+		if (name.is_empty()) {
+			name = state["speaker"];
+		}
+		if (name.is_empty()) {
+			name = state["npc_preset"];
+		}
+		if (name.is_empty()) {
+			name = _get_string(prop, "id");
+		}
+		consider(Rect2(feet - Vector2(size.x * 0.5, size.y), size), name, _is_prop_in_reach(i, state));
+	}
+
+	const Array exits = _get_array(area, "exits");
+	for (int i = 0; i < exits.size(); i++) {
+		if (exits[i].get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		const Dictionary exit = exits[i];
+		String name = _get_string(exit, "display_name");
+		if (name.is_empty()) {
+			const String title = door_titles.get(_get_string(exit, "target_door"), String());
+			name = !title.is_empty() ? vformat(TTR("To %s"), title) : _get_string(exit, "id");
+		}
+		if (_get_string(exit, "type") == "locked") {
+			name += TTR(" (locked)");
+		}
+		consider(_get_zone_rect(exit), name, _player_in_zone(exit));
+	}
+
+	const Array triggers = _get_array(area, "triggers");
+	for (int i = 0; i < triggers.size(); i++) {
+		if (triggers[i].get_type() != Variant::DICTIONARY || _get_string(triggers[i], "type") != "interact" || !_condition_met(triggers[i])) {
+			continue;
+		}
+		const String custom = _get_string(triggers[i], "display_name");
+		consider(_get_zone_rect(triggers[i]), custom.is_empty() ? _get_string(triggers[i], "id") : custom, _player_in_zone(triggers[i]));
+	}
+
+	if (!best_name.is_empty()) {
+		StudioFx::draw_nameplate(hud_layer, mouse, best_name, best_reach ? 1.0 : 0.4, Rect2(Point2(), hud_layer->get_size()));
 	}
 }
 
@@ -1475,7 +1671,7 @@ void StudioPlayPage::_draw_scene(real_t p_scale) {
 				if (String(state["facing"]) == "left") {
 					dest.size.x = -dest.size.x; // Mirrored over the same span, as for the cast.
 				}
-				canvas->draw_texture_rect_region(sheet, dest, source);
+				canvas->draw_texture_rect_region(sheet, dest, source, _light_tint(bottom_center));
 			} else if (i < prop_textures.size() && prop_textures[i].is_valid()) {
 				const Size2 prop_size = prop_textures[i]->get_size() * prop_scale;
 				canvas->draw_texture_rect(prop_textures[i], Rect2((bottom_center - Vector2(prop_size.x * 0.5, prop_size.y) - camera) * p_scale, prop_size * p_scale));
@@ -1491,11 +1687,11 @@ void StudioPlayPage::_draw_scene(real_t p_scale) {
 	const real_t player_scale = CLAMP(real_t(area.has("player_scale") ? _get_float(area, "player_scale", 1.0) : _get_float(area, "character_scale", 1.0)), real_t(0.25), real_t(4.0));
 	for (const KeyValue<String, Actor> &E : actors) {
 		if (E.value.visible && _switch_matches(E.value.condition_switch, E.value.condition_on)) {
-			_draw_character(E.key, E.value.feet, E.value.facing, E.value.moving, p_scale, E.value.scale, E.value.anim_until > anim_time ? E.value.animation : String());
+			_draw_character(E.key, E.value.feet, E.value.facing, E.value.moving, p_scale, E.value.scale, E.value.anim_until > anim_time ? E.value.animation : String(), _light_tint(E.value.feet));
 		}
 	}
 	if (player_visible) {
-		_draw_character(player_id, player_position, facing, moving, p_scale, player_scale, player_anim_until > anim_time ? player_animation : String());
+		_draw_character(player_id, player_position, facing, moving, p_scale, player_scale, player_anim_until > anim_time ? player_animation : String(), _light_tint(player_position));
 	}
 	draw_layers(true);
 	draw_props(true);
@@ -1570,7 +1766,7 @@ void StudioPlayPage::_draw_map(real_t p_scale) {
 			Rect2 source;
 			if (_get_prop_npc_frame(state, sheet, source)) {
 				const Size2 prop_size = source.size * prop_scale;
-				canvas->draw_texture_rect_region(sheet, Rect2(to_screen(bottom_center - Vector2(prop_size.x * 0.5, prop_size.y)), prop_size * p_scale), source);
+				canvas->draw_texture_rect_region(sheet, Rect2(to_screen(bottom_center - Vector2(prop_size.x * 0.5, prop_size.y)), prop_size * p_scale), source, _light_tint(bottom_center));
 			} else if (i < prop_textures.size() && prop_textures[i].is_valid()) {
 				const Size2 prop_size = prop_textures[i]->get_size() * prop_scale;
 				canvas->draw_texture_rect(prop_textures[i], Rect2(to_screen(bottom_center - Vector2(prop_size.x * 0.5, prop_size.y)), prop_size * p_scale));
@@ -1581,11 +1777,11 @@ void StudioPlayPage::_draw_map(real_t p_scale) {
 	_draw_walkers(p_scale); // Ambience walkers stay under the cast and the player.
 	for (const KeyValue<String, Actor> &E : actors) {
 		if (E.value.visible && _switch_matches(E.value.condition_switch, E.value.condition_on)) {
-			_draw_character(E.key, E.value.feet, E.value.facing, E.value.moving, p_scale);
+			_draw_character(E.key, E.value.feet, E.value.facing, E.value.moving, p_scale, 1.0, String(), _light_tint(E.value.feet));
 		}
 	}
 	if (player_visible) {
-		_draw_character(player_id, player_position, facing, moving, p_scale);
+		_draw_character(player_id, player_position, facing, moving, p_scale, 1.0, String(), _light_tint(player_position));
 	}
 	draw_props(true);
 	_draw_overheads(p_scale);
@@ -1617,7 +1813,7 @@ void StudioPlayPage::_draw_map(real_t p_scale) {
 // Draws a character standing at p_feet (world pixels, bottom-center). Maps use the RPG sheet by
 // facing (walk cycle 0-1-2-1, idle on the middle frame); scenes use the story sheet's walk / idle
 // animation. Characters without a usable sheet are drawn as a box.
-void StudioPlayPage::_draw_character(const String &p_character_id, const Vector2 &p_feet, const String &p_facing, bool p_moving, real_t p_scale, real_t p_character_scale, const String &p_animation) {
+void StudioPlayPage::_draw_character(const String &p_character_id, const Vector2 &p_feet, const String &p_facing, bool p_moving, real_t p_scale, real_t p_character_scale, const String &p_animation, const Color &p_modulate) {
 	const CharacterVisual *visual = characters.getptr(p_character_id);
 	const Vector2 feet = (p_feet - camera) * p_scale;
 	const Size2 box_size = (mode == MODE_MAP ? Size2(1, 1.3) * _get_int(area, "tile_size", 48) : Size2(96, 192) * p_character_scale) * p_scale;
@@ -1662,7 +1858,7 @@ void StudioPlayPage::_draw_character(const String &p_character_id, const Vector2
 			cell = row * columns + column;
 		}
 		const Size2 size = frame * p_scale;
-		canvas->draw_texture_rect_region(visual->rpg, Rect2(feet - Vector2(size.x * 0.5, size.y), size), Rect2(Vector2(cell % columns, cell / columns) * frame, frame));
+		canvas->draw_texture_rect_region(visual->rpg, Rect2(feet - Vector2(size.x * 0.5, size.y), size), Rect2(Vector2(cell % columns, cell / columns) * frame, frame), p_modulate);
 		return;
 	}
 
@@ -1699,7 +1895,7 @@ void StudioPlayPage::_draw_character(const String &p_character_id, const Vector2
 		// width back, so the mirrored frame covers the same [x - w / 2, x + w / 2] as facing right.
 		dest.size.x = -dest.size.x;
 	}
-	canvas->draw_texture_rect_region(visual->sprite, dest, Rect2(Vector2(index % columns, index / columns) * frame, frame));
+	canvas->draw_texture_rect_region(visual->sprite, dest, Rect2(Vector2(index % columns, index / columns) * frame, frame), p_modulate);
 }
 
 // A simple stand-in for the area's mood: tint, fog, vignette, glow, and light dust and rain. Starts
@@ -3102,7 +3298,7 @@ void StudioPlayPage::_draw_walkers(real_t p_scale) {
 		if (!is_map && walker.facing == "left") {
 			dest.size.x = -dest.size.x; // Mirrored over the same span, as for the cast.
 		}
-		canvas->draw_texture_rect_region(walker.sheet, dest, source, walker.tint);
+		canvas->draw_texture_rect_region(walker.sheet, dest, source, walker.tint * _light_tint(walker.feet));
 	}
 }
 
@@ -3965,6 +4161,22 @@ StudioPlayPage::StudioPlayPage() {
 	canvas->connect(SceneStringName(focus_entered), callable_mp((CanvasItem *)canvas, &CanvasItem::queue_redraw));
 	canvas->connect(SceneStringName(focus_exited), callable_mp((CanvasItem *)canvas, &CanvasItem::queue_redraw));
 	frame->add_child(canvas);
+	// Stage 4D: add-blended lights, then the atmosphere shader, then the sharp HUD, all over the canvas.
+	light_layer = memnew(Control);
+	light_layer->set_mouse_filter(MOUSE_FILTER_IGNORE);
+	Ref<CanvasItemMaterial> additive;
+	additive.instantiate();
+	additive->set_blend_mode(CanvasItemMaterial::BLEND_MODE_ADD);
+	light_layer->set_material(additive);
+	light_layer->connect(SceneStringName(draw), callable_mp(this, &StudioPlayPage::_draw_light_layer));
+	canvas->add_child(light_layer);
+	light_layer->set_anchors_and_offsets_preset(PRESET_FULL_RECT);
+	atmosphere_overlay = StudioFx::add_atmosphere_overlay(canvas);
+	hud_layer = memnew(Control);
+	hud_layer->set_mouse_filter(MOUSE_FILTER_IGNORE);
+	hud_layer->connect(SceneStringName(draw), callable_mp(this, &StudioPlayPage::_draw_hud));
+	canvas->add_child(hud_layer);
+	hud_layer->set_anchors_and_offsets_preset(PRESET_FULL_RECT);
 
 	Ref<StyleBoxFlat> box_style;
 	box_style.instantiate();

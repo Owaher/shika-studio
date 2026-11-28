@@ -471,6 +471,52 @@ Prop NPCs and State Pages (resolved 2026-11-28, Stage 4C.5 Part 3)
   - Pressing E / Enter / Space checks doors and locked exits, then interact triggers, then the nearest shown prop in reach whose active page has Quick Talk lines. Reach on maps: within 1.5 tiles of its feet. Reach in scenes: within half its drawn width plus 90 px across and 240 px up or down.
   - The player turns to face the prop. Then its lines play in the dialogue box as a short built-in event, with no event file: `<speaker>: <line>` each, so inline tags work, and the optional Set Switch follows the last line. Movement is locked while it plays, as for any event, and the log shows `Talk to <prop> (page N)`.
 
+Hover nameplates (resolved 2026-11-28, Stage 4D Part 1)
+- Props, exits (doors) and triggers in scenes and maps have an optional `display_name` (the popup's **Display Name**, after the ID), written only when set.
+- The name shown for each kind:
+  - Cast: the character's Display Name, then `name`, then the character ID.
+  - Props: `display_name`, then the active State Page's speaker, then its NPC preset, then the prop ID.
+  - Doors: `display_name`, then "To <title of the area the door leads into>", then the Door ID. Locked doors add "(locked)".
+  - Triggers: `display_name`, then the ID.
+- A nameplate is the name in white text with a thin dark outline (2 px, scaled with the editor) and no background box. It sits just below-right of the mouse cursor (+14 px, +16 px) and is pushed back inside the visible view near its edges, so it never clips.
+- Only the entity under the mouse gets a nameplate (the smallest one, when several overlap); nothing else is labeled.
+- Story and Maps canvases: the cast member, prop, door or trigger under the mouse shows its name at full opacity. Nothing shows while the mouse is off the canvas or over empty space.
+- Play:
+  - Only interactable things get nameplates: shown cast members, props whose active page has Quick Talk lines, doors, and interact triggers whose Switch condition matches.
+  - The name is at full opacity when the player can reach the entity, and 40% (text and outline) when not. Reach means: cast within 1.5 tiles on maps, or 150 px across and 240 px up / down in scenes; props in Quick Talk reach; doors and triggers when the player is inside their zone.
+  - No nameplate shows during dialogue, cutscenes, fades or running events.
+  - Nameplates draw on the HUD layer, so the atmosphere effects never blur them.
+
+Lights and god rays (resolved 2026-11-28, Stage 4D Part 1)
+- Two new entity tabs in Story and Maps, **Lights** (`lights`) and **God Rays** (`god_rays`), with the usual list, Insert +, popup, click-to-place, undo and (Story) copy / paste. Positions are pixels in both scenes and maps (like props). Files keep the lists only while they have entries.
+- Lights are centered on (x, y), and new ones in scenes start 320 px above the floor. Fields:
+  - `id` (`light_<n>`), `x`, `y`
+  - `color` (`rrggbb`, default `ffd9a0`, edited with a color button)
+  - `radius` (16-4000 px, default 280) and `intensity` (0-2, default 1)
+  - `flicker_speed` (0-10) and `flicker_amount` (0-1), both default 0
+  - `affect_characters` (**Tint Characters**, default on)
+- God rays shine from (x, y), and new ones in scenes start at the top. Fields:
+  - `id` (`ray_<n>`), `x`, `y`
+  - `angle` (degrees from straight down, -180 to 180, positive leans right, default 15)
+  - `width` (8-4000 px, default 220) and `length` (16-8000 px, default 700)
+  - `color` (default `fff2c0`), `intensity` (0-2, default 0.7) and `shimmer` (0-1, default 0.3)
+- Editors: lights draw as soft round glows and rays as beams that widen and fade along their length. Each has a small handle with its ID; rays add a tick showing their direction. In Story the handles are hit-tested first for the right-click menu.
+- Play:
+  - Lights and rays draw on an add-blended layer over the world, so they brighten what's under them, and they shake with the camera.
+  - Lights flicker by `flicker_speed` / `flicker_amount`, and rays pulse by `shimmer`.
+  - A light with Tint Characters tints the cast members, prop NPCs, ambience walkers and player standing inside its radius toward its color, by up to 60%, strongest at the center and weighted by intensity and flicker.
+
+Atmosphere effects (resolved 2026-11-28, Stage 4D Part 1)
+- Scenes and maps have `atmo_blur`, `atmo_heat` and `atmo_grain` (0-1, default 0, written only above 0). They're edited as **Blur**, **Heat Shimmer** and **Film Grain** in an **Atmosphere** section, after Scene & Audio on Story and Map Settings on Maps.
+- A screen-texture shader overlay redraws the view: Blur softens it (mipmap blur), Heat Shimmer wobbles it like rising air, and Film Grain adds moving noise. It runs over the Story and Maps canvases as a preview and over the Play view. It's hidden while all three are 0.
+- In Play, it sits above the world and the lights but under the HUD (fades, nameplates and the focus hint).
+
+Story camera guides (resolved 2026-11-28, Stage 4D Part 1)
+- **Camera Guides** under the Story preview, with **Horizon Y** (0-1080 px, default 420), draws editor-only aids:
+  - the Play camera's frame for the scene's Camera Zoom and Camera Offset Y (centered on the current view), with a dashed 90% safe area and rule-of-thirds lines
+  - a horizon line with a vanishing point in the middle and perspective lines running down through the floor line
+- Nothing is written to the scene. The toggle and Horizon Y are kept in the project's editor settings (`studio_story_guides`).
+
 ## WANT
 
 - Auto-sorted props by their base when depth lanes exist

@@ -429,6 +429,20 @@ class StudioPlayPage : public HBoxContainer {
 	int _find_talking_prop() const; // The nearest shown prop in reach whose page has Quick Talk lines, or -1.
 	void _start_prop_talk(int p_index);
 	void _start_quick_talk(const String &p_speaker, const Array &p_lines, const String &p_prop_id);
+	bool _is_prop_in_reach(int p_index, const Dictionary &p_state) const;
+
+	// Stage 4D Part 1 (see STUDIO_SPEC.md, "Hover nameplates", "Lights and god rays", "Atmosphere effects").
+	// Over the canvas, in this order: lights and god rays (add-blended), the atmosphere shader, then the
+	// HUD (fades, nameplates, the focus hint), which stays sharp.
+	Control *light_layer = nullptr;
+	Control *atmosphere_overlay = nullptr;
+	Control *hud_layer = nullptr;
+	Dictionary door_titles; // Door ID -> the title of the area it's in, for door nameplates.
+	void _draw_light_layer();
+	void _draw_hud();
+	void _draw_play_nameplates(real_t p_scale);
+	Color _light_tint(const Vector2 &p_world) const; // Lights with Tint Characters, at a character's feet.
+	void _redraw_layers();
 	Rect2 _get_zone_rect(const Dictionary &p_zone) const;
 	bool _player_in_zone(const Dictionary &p_zone) const;
 	void _check_zones();
@@ -440,7 +454,7 @@ class StudioPlayPage : public HBoxContainer {
 	void _canvas_draw();
 	void _draw_scene(real_t p_scale);
 	void _draw_map(real_t p_scale);
-	void _draw_character(const String &p_character_id, const Vector2 &p_feet, const String &p_facing, bool p_moving, real_t p_scale, real_t p_character_scale = 1.0, const String &p_animation = String());
+	void _draw_character(const String &p_character_id, const Vector2 &p_feet, const String &p_facing, bool p_moving, real_t p_scale, real_t p_character_scale = 1.0, const String &p_animation = String(), const Color &p_modulate = Color(1, 1, 1));
 	void _draw_overheads(real_t p_scale);
 	void _draw_screen_effects();
 	Vector2 _get_focus_point() const;

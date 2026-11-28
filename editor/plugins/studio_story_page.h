@@ -67,6 +67,8 @@ public:
 		KIND_SPAWN, // Always exactly one entry, the Player, which edits scene["start"].
 		KIND_EXIT,
 		KIND_TRIGGER,
+		KIND_LIGHT, // Stage 4D: point lights.
+		KIND_RAY, // Stage 4D: god rays.
 		KIND_MAX,
 	};
 
@@ -115,7 +117,7 @@ private:
 	Vector<Ref<Texture2D>> layer_textures; // Parallel to scene["layers"].
 	Vector<Ref<Texture2D>> prop_textures; // Parallel to scene["props"].
 	int current_layer = -1;
-	int current_entity[KIND_MAX] = { -1, -1, -1, -1, -1 };
+	int current_entity[KIND_MAX] = { -1, -1, -1, -1, -1, -1, -1 };
 	int active_kind = KIND_CHARACTER;
 	real_t camera_x = 0;
 	int click_target = CLICK_ENTITY;
@@ -286,6 +288,24 @@ private:
 	void _id_changed(const String &p_text);
 	void _title_changed(const String &p_text);
 	void _music_changed(const String &p_text);
+	// Stage 4D Part 1: hover nameplates, atmosphere, lights and god rays.
+	Dictionary character_names; // Character ID -> Display Name, for cast nameplates.
+	Vector2 hover_point; // The mouse over the canvas (canvas pixels), while hover_inside.
+	bool hover_inside = false;
+	Control *atmosphere_overlay = nullptr; // Blur / Heat Shimmer / Film Grain preview (StudioFx).
+	SpinBox *atmosphere_spins[3] = {}; // atmo_blur, atmo_heat, atmo_grain.
+	Rect2 _get_entity_canvas_rect(int p_kind, int p_index) const;
+	String _entity_display_name(int p_kind, const Dictionary &p_entity) const;
+	void _draw_nameplates();
+	void _draw_lights_and_rays(bool p_markers);
+	void _fill_atmosphere_fields();
+	void _atmosphere_changed(double p_value);
+	void _entity_color_changed(const Color &p_color, int p_kind, int p_field);
+	// Camera safe-area and perspective guides (editor-only; kept in the project's editor settings).
+	CheckBox *guides_check = nullptr;
+	SpinBox *horizon_spin = nullptr;
+	void _guides_changed();
+	void _draw_camera_guides(real_t p_scale);
 	// Prop NPCs and State Pages (Stage 4C.5 Part 3, see STUDIO_SPEC.md, "Prop NPCs and State Pages").
 	Array npc_presets; // StudioNpc::load_presets(), for prop NPCs' idle frames.
 	Dictionary switch_defaults; // flags.json defaults, so the canvas shows each prop's active page.

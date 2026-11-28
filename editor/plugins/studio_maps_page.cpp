@@ -44,6 +44,8 @@
 #include "editor/plugins/studio_database_page.h"
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc: pools, presets and idle frames.
 #include "editor/plugins/studio_prop_pages.h"
+#include "editor/plugins/studio_canvas_fx.h"
+#include "scene/gui/color_picker.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioDoors, StudioDoorPicker, StudioAreas.
 #include "editor/plugins/studio_folder_tree.h"
 #include "editor/themes/editor_scale.h"
@@ -98,6 +100,7 @@ enum MapFieldType {
 	FIELD_CHARACTER, // An ID from res://data/characters.json.
 	FIELD_SWITCH, // A Switch ID from the Database (flags.json), or empty for "always".
 	FIELD_NPC, // An NPC preset ID (npc_presets.json), or empty for a static image prop (Stage 4C.5).
+	FIELD_COLOR, // A "rrggbb" color with a picker; the spec's options hold the default (Stage 4D).
 };
 
 struct MapFieldSpec {
@@ -122,6 +125,7 @@ static const MapFieldSpec CAST_FIELDS[] = {
 
 static const MapFieldSpec PROP_FIELDS[] = {
 	{ "id", TTRC("ID"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "display_name", TTRC("Display Name"), FIELD_TEXT, 0, 0, 0, "" }, // Stage 4D: hover nameplates; empty uses the ID.
 	{ "texture", TTRC("Texture"), FIELD_PATH, 0, 0, 0, "" },
 	{ "npc_preset", TTRC("NPC Preset"), FIELD_NPC, 0, 0, 0, "" }, // Stage 4C.5: empty shows the Texture.
 	{ "facing", TTRC("Facing"), FIELD_ENUM, 0, 0, 0, "down,up,left,right" },
@@ -143,6 +147,7 @@ static const MapFieldSpec SPAWN_FIELDS[] = {
 
 static const MapFieldSpec EXIT_FIELDS[] = {
 	{ "id", TTRC("ID"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "display_name", TTRC("Display Name"), FIELD_TEXT, 0, 0, 0, "" }, // Stage 4D: hover nameplates; empty uses the ID.
 	{ "x", TTRC("Tile X"), FIELD_INT, 0, MAX_MAP_SIZE - 1, 0, "" },
 	{ "y", TTRC("Tile Y"), FIELD_INT, 0, MAX_MAP_SIZE - 1, 0, "" },
 	{ "width", TTRC("Width (tiles)"), FIELD_INT, 1, MAX_MAP_SIZE, 1, "" },
@@ -155,6 +160,7 @@ static const MapFieldSpec EXIT_FIELDS[] = {
 
 static const MapFieldSpec TRIGGER_FIELDS[] = {
 	{ "id", TTRC("ID"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "display_name", TTRC("Display Name"), FIELD_TEXT, 0, 0, 0, "" }, // Stage 4D: hover nameplates; empty uses the ID.
 	{ "type", TTRC("Type"), FIELD_ENUM, 0, 0, 0, "tripwire,interact,on_enter" },
 	{ "x", TTRC("Tile X"), FIELD_INT, 0, MAX_MAP_SIZE - 1, 0, "" },
 	{ "y", TTRC("Tile Y"), FIELD_INT, 0, MAX_MAP_SIZE - 1, 0, "" },
@@ -164,6 +170,31 @@ static const MapFieldSpec TRIGGER_FIELDS[] = {
 	{ "once", TTRC("Once"), FIELD_BOOL, 0, 0, 1, "" },
 	{ "condition_switch", TTRC("Only When Switch"), FIELD_SWITCH, 0, 0, 0, "" }, // Stage 4C: empty means always.
 	{ "condition_state", TTRC("Switch Is"), FIELD_ENUM, 0, 0, 0, "on,off" },
+};
+
+// Stage 4D: point lights, centered on (x, y), and god rays, shining from (x, y).
+static const MapFieldSpec LIGHT_FIELDS[] = {
+	{ "id", TTRC("ID"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "x", TTRC("X (px)"), FIELD_INT, 0, MAX_PIXEL, 0, "" },
+	{ "y", TTRC("Y (px)"), FIELD_INT, 0, MAX_PIXEL, 0, "" },
+	{ "color", TTRC("Color"), FIELD_COLOR, 0, 0, 0, "ffd9a0" },
+	{ "radius", TTRC("Radius (px)"), FIELD_FLOAT, 16, 4000, 280, "" },
+	{ "intensity", TTRC("Intensity"), FIELD_FLOAT, 0, 2, 1, "" },
+	{ "flicker_speed", TTRC("Flicker Speed"), FIELD_FLOAT, 0, 10, 0, "" },
+	{ "flicker_amount", TTRC("Flicker Amount"), FIELD_FLOAT, 0, 1, 0, "" },
+	{ "affect_characters", TTRC("Tint Characters"), FIELD_BOOL, 0, 0, 1, "" }, // Play tints cast, prop NPCs, walkers and the player inside the radius.
+};
+
+static const MapFieldSpec RAY_FIELDS[] = {
+	{ "id", TTRC("ID"), FIELD_TEXT, 0, 0, 0, "" },
+	{ "x", TTRC("X (px)"), FIELD_INT, 0, MAX_PIXEL, 0, "" },
+	{ "y", TTRC("Y (px)"), FIELD_INT, 0, MAX_PIXEL, 0, "" },
+	{ "angle", TTRC("Angle (degrees from down)"), FIELD_FLOAT, -180, 180, 15, "" },
+	{ "width", TTRC("Width (px)"), FIELD_FLOAT, 8, 4000, 220, "" },
+	{ "length", TTRC("Length (px)"), FIELD_FLOAT, 16, 8000, 700, "" },
+	{ "color", TTRC("Color"), FIELD_COLOR, 0, 0, 0, "fff2c0" },
+	{ "intensity", TTRC("Intensity"), FIELD_FLOAT, 0, 2, 0.7, "" },
+	{ "shimmer", TTRC("Shimmer"), FIELD_FLOAT, 0, 1, 0.3, "" },
 };
 
 struct MapFieldList {
@@ -181,6 +212,10 @@ static MapFieldList _get_fields(int p_kind) {
 			return { SPAWN_FIELDS, int(std_size(SPAWN_FIELDS)) };
 		case StudioMapsPage::KIND_EXIT:
 			return { EXIT_FIELDS, int(std_size(EXIT_FIELDS)) };
+		case StudioMapsPage::KIND_LIGHT:
+			return { LIGHT_FIELDS, int(std_size(LIGHT_FIELDS)) };
+		case StudioMapsPage::KIND_RAY:
+			return { RAY_FIELDS, int(std_size(RAY_FIELDS)) };
 		default:
 			return { TRIGGER_FIELDS, int(std_size(TRIGGER_FIELDS)) };
 	}
@@ -188,10 +223,10 @@ static MapFieldList _get_fields(int p_kind) {
 
 // Map file key, tab title, ID prefix and canvas color for each kind. The Player is map["start"], one
 // Dictionary rather than a list. Exit IDs are Door IDs, made by _add_entity.
-static constexpr const char *KIND_KEYS[] = { "characters", "props", "start", "exits", "triggers" };
-static constexpr const char *KIND_TITLES[] = { TTRC("Cast"), TTRC("Props"), TTRC("Spawns"), TTRC("Exits"), TTRC("Triggers") };
-static constexpr const char *KIND_ID_PREFIXES[] = { "", "prop", "", "", "trigger" };
-static const Color KIND_COLORS[] = { Color(0.35, 0.6, 1.0), Color(0.9, 0.9, 0.5), Color(0.35, 0.9, 0.45), Color(1.0, 0.6, 0.2), Color(0.75, 0.45, 1.0) };
+static constexpr const char *KIND_KEYS[] = { "characters", "props", "start", "exits", "triggers", "lights", "god_rays" };
+static constexpr const char *KIND_TITLES[] = { TTRC("Cast"), TTRC("Props"), TTRC("Spawns"), TTRC("Exits"), TTRC("Triggers"), TTRC("Lights"), TTRC("God Rays") };
+static constexpr const char *KIND_ID_PREFIXES[] = { "", "prop", "", "", "trigger", "light", "ray" };
+static const Color KIND_COLORS[] = { Color(0.35, 0.6, 1.0), Color(0.9, 0.9, 0.5), Color(0.35, 0.9, 0.45), Color(1.0, 0.6, 0.2), Color(0.75, 0.45, 1.0), Color(1.0, 0.82, 0.35), Color(1.0, 0.95, 0.7) };
 
 static constexpr const char *TOOL_LABELS[] = { TTRC("Paint Tile"), TTRC("Erase Tile"), TTRC("Toggle Collision"), TTRC("Place Entity") };
 static constexpr const char *TOOL_TOOLTIPS[] = {
@@ -297,6 +332,10 @@ static void _normalize_entity(Dictionary &r_entity, int p_kind) {
 			case FIELD_NPC:
 				r_entity[field.key] = _get_string(r_entity, field.key);
 				break;
+			case FIELD_COLOR: {
+				const String value = _get_string(r_entity, field.key);
+				r_entity[field.key] = Color::html_is_valid(value) ? Color::html(value).to_html(false) : String(field.options);
+			} break;
 			case FIELD_INT:
 				r_entity[field.key] = CLAMP(_get_int(r_entity, field.key, int(field.default_value)), int(field.min_value), int(field.max_value));
 				break;
@@ -552,6 +591,38 @@ static void _strip_unused_conditions(Dictionary &r_area) {
 			}
 		}
 	}
+	// Stage 4D: an empty display_name, empty light / god ray lists and atmosphere effects at 0 aren't
+	// written, so older files save unchanged.
+	const char *named_keys[] = { "props", "exits", "triggers" };
+	for (const char *key : named_keys) {
+		const Variant named = r_area.get(key, Array());
+		if (named.get_type() != Variant::ARRAY) {
+			continue;
+		}
+		const Array named_list = named;
+		for (int i = 0; i < named_list.size(); i++) {
+			if (named_list[i].get_type() == Variant::DICTIONARY && _get_string(named_list[i], "display_name").is_empty()) {
+				Dictionary entity = named_list[i];
+				entity.erase("display_name");
+			}
+		}
+	}
+	const char *fx_lists[] = { "lights", "god_rays" };
+	for (const char *key : fx_lists) {
+		const Variant list = r_area.get(key, Variant());
+		if (list.get_type() != Variant::ARRAY || Array(list).is_empty()) {
+			r_area.erase(key);
+		}
+	}
+	const char *atmosphere_keys[] = { "atmo_blur", "atmo_heat", "atmo_grain" };
+	for (const char *key : atmosphere_keys) {
+		const double value = CLAMP(_get_float(r_area, key, 0.0), 0.0, 1.0);
+		if (value > 0) {
+			r_area[key] = value;
+		} else {
+			r_area.erase(key);
+		}
+	}
 	// Ambience Crowd: written only while a pool is chosen, so older files save unchanged.
 	if (_get_string(r_area, "ambience_pool").is_empty()) {
 		r_area.erase("ambience_pool");
@@ -733,6 +804,7 @@ void StudioMapsPage::_set_status(const String &p_text) {
 // Character IDs for the Cast picker, plus each character's RPG sheet for drawing placed cast.
 void StudioMapsPage::_load_characters() {
 	character_ids.clear();
+	character_names.clear();
 	rpg_sprites.clear();
 	if (!FileAccess::exists(CHARACTERS_PATH)) {
 		return;
@@ -755,6 +827,7 @@ void StudioMapsPage::_load_characters() {
 				continue;
 			}
 			character_ids.push_back(id);
+			character_names[id] = _get_string(character, "display_name");
 			RpgSprite sprite;
 			sprite.texture = _load_texture(_get_string(character, "rpg_sprite_sheet"));
 			sprite.columns = CLAMP(_get_int(character, "rpg_columns", 3), 1, 64);
@@ -1205,6 +1278,7 @@ void StudioMapsPage::_fill_settings() {
 	camera_offset_y_spin->set_value_no_signal(map["camera_offset_y"]);
 	updating_fields = false;
 	_fill_ambience_fields();
+	_fill_atmosphere_fields();
 }
 
 // ---------------------------------------------------------------------------
@@ -1568,6 +1642,9 @@ void StudioMapsPage::_fill_entity_fields(int p_kind) {
 				const PackedStringArray options = String(field.options).split(",");
 				option->select(MAX(0, options.find(entity[field.key])));
 			} break;
+			case FIELD_COLOR:
+				Object::cast_to<ColorPickerButton>(widget)->set_pick_color(Color::html(String(entity[field.key])));
+				break;
 			case FIELD_NPC: {
 				// "(none)" first (a static image prop), then the NPC Generator's presets; keep a missing ID.
 				OptionButton *option = Object::cast_to<OptionButton>(widget);
@@ -1726,6 +1803,161 @@ void StudioMapsPage::_prop_pages_done(const Array &p_pages) {
 }
 
 // ---------------------------------------------------------------------------
+// Stage 4D Part 1: hover nameplates, atmosphere, lights and god rays.
+
+// Where an entity is drawn, in canvas pixels (empty for kinds without nameplates).
+Rect2 StudioMapsPage::_get_entity_canvas_rect(int p_kind, int p_index) const {
+	const Dictionary entity = _get_entity(p_kind, p_index);
+	if (entity.is_empty()) {
+		return Rect2();
+	}
+	const Vector2 position(_get_int(entity, "x", 0), _get_int(entity, "y", 0));
+	const real_t cell = _get_tile_size() * zoom;
+	switch (p_kind) {
+		case KIND_PROP: {
+			const Vector2 bottom_center = position * zoom;
+			const Size2 size = (p_index < prop_textures.size() && prop_textures[p_index].is_valid()) ? prop_textures[p_index]->get_size() * real_t(_get_float(entity, "scale", 1.0)) * zoom : Size2(cell, cell);
+			return Rect2(bottom_center - Vector2(size.x * 0.5, size.y), size);
+		}
+		case KIND_CHARACTER:
+			return Rect2(position * cell, Vector2(cell, cell));
+		case KIND_EXIT:
+		case KIND_TRIGGER:
+			return Rect2(position * cell, Vector2(_get_int(entity, "width", 1), _get_int(entity, "height", 1)) * cell);
+		case KIND_LIGHT:
+		case KIND_RAY: {
+			const real_t half = 12 * EDSCALE;
+			return Rect2(position * zoom - Vector2(half, half), Vector2(half, half) * 2);
+		}
+		default:
+			return Rect2();
+	}
+}
+
+// Cast: the character's Display Name. Props: display_name, else the active State Page's speaker, else
+// the NPC preset, else the ID. Doors and triggers: display_name, else the ID.
+String StudioMapsPage::_entity_display_name(int p_kind, const Dictionary &p_entity) const {
+	const String custom = _get_string(p_entity, "display_name");
+	if (p_kind == KIND_CHARACTER) {
+		const String id = _get_string(p_entity, "character_id");
+		const String name = character_names.get(id, String());
+		return name.is_empty() ? id : name;
+	}
+	if (!custom.is_empty()) {
+		return custom;
+	}
+	if (p_kind == KIND_PROP) {
+		const Dictionary state = StudioPropPages::resolve(p_entity, switch_defaults);
+		if (!String(state["speaker"]).is_empty()) {
+			return state["speaker"];
+		}
+		if (!String(state["npc_preset"]).is_empty()) {
+			return state["npc_preset"];
+		}
+	}
+	return _get_string(p_entity, "id");
+}
+
+// The cast member, prop, door or trigger under the mouse (the smallest, when several overlap) gets its
+// name next to the cursor. Nothing shows while the mouse is off the canvas or over nothing.
+void StudioMapsPage::_draw_nameplates() {
+	if (!hover_inside) {
+		return;
+	}
+	const int kinds[] = { KIND_CHARACTER, KIND_PROP, KIND_EXIT, KIND_TRIGGER };
+	int hovered_kind = -1;
+	int hovered_index = -1;
+	real_t hovered_area = 0;
+	for (int kind : kinds) {
+		const int count = _get_entities(kind).size();
+		for (int i = 0; i < count; i++) {
+			const Rect2 rect = _get_entity_canvas_rect(kind, i);
+			if (rect.has_area() && rect.has_point(hover_point) && (hovered_kind < 0 || rect.get_area() < hovered_area)) {
+				hovered_kind = kind;
+				hovered_index = i;
+				hovered_area = rect.get_area();
+			}
+		}
+	}
+	if (hovered_kind >= 0) {
+		StudioFx::draw_nameplate(canvas, hover_point, _entity_display_name(hovered_kind, _get_entity(hovered_kind, hovered_index)), 1.0, Rect2(Vector2(canvas_scroll->get_h_scroll(), canvas_scroll->get_v_scroll()), canvas_scroll->get_size()));
+	}
+}
+
+// Lights glow and god rays shine over the preview; with p_markers, a small handle and the ID mark each.
+void StudioMapsPage::_draw_lights_and_rays(bool p_markers) {
+	const real_t world_scale = zoom;
+	const auto to_canvas = [&](const Vector2 &p_world) {
+		return p_world * zoom;
+	};
+	const Array rays = _get_entities(KIND_RAY);
+	for (int i = 0; i < rays.size(); i++) {
+		const Dictionary ray = rays[i];
+		const Vector2 origin = to_canvas(Vector2(_get_int(ray, "x", 0), _get_int(ray, "y", 0)));
+		StudioFx::draw_god_ray(canvas, origin, _get_float(ray, "angle", 15), _get_float(ray, "width", 220) * world_scale, _get_float(ray, "length", 700) * world_scale, StudioFx::get_color(ray, "color", Color(1.0, 0.95, 0.75)), _get_float(ray, "intensity", 0.7));
+	}
+	const Array lights = _get_entities(KIND_LIGHT);
+	for (int i = 0; i < lights.size(); i++) {
+		const Dictionary light = lights[i];
+		const Vector2 center = to_canvas(Vector2(_get_int(light, "x", 0), _get_int(light, "y", 0)));
+		StudioFx::draw_light(canvas, center, _get_float(light, "radius", 280) * world_scale, StudioFx::get_color(light, "color", Color(1.0, 0.85, 0.6)), _get_float(light, "intensity", 1.0));
+	}
+	if (!p_markers) {
+		return;
+	}
+	const Ref<Font> font = canvas->get_theme_font(SceneStringName(font), SNAME("Label"));
+	const int font_size = canvas->get_theme_font_size(SceneStringName(font_size), SNAME("Label"));
+	const int marker_kinds[] = { KIND_LIGHT, KIND_RAY };
+	for (int kind : marker_kinds) {
+		const Array entities = _get_entities(kind);
+		for (int i = 0; i < entities.size(); i++) {
+			const Rect2 rect = _get_entity_canvas_rect(kind, i);
+			canvas->draw_circle(rect.get_center(), rect.size.x * 0.35, Color(KIND_COLORS[kind], 0.85));
+			canvas->draw_arc(rect.get_center(), rect.size.x * 0.5, 0, Math::TAU, 24, Color(0, 0, 0, 0.8), 1.5 * EDSCALE);
+			if (kind == KIND_RAY) {
+				// A short tick shows which way the ray points.
+				const real_t angle = Math::deg_to_rad(real_t(_get_float(entities[i], "angle", 15)));
+				canvas->draw_line(rect.get_center(), rect.get_center() + Vector2(-Math::sin(angle), Math::cos(angle)) * rect.size.x * 1.2, KIND_COLORS[kind], 2 * EDSCALE);
+			}
+			if (font.is_valid()) {
+				canvas->draw_string(font, rect.get_end() + Vector2(2, 0) * EDSCALE, _get_string(entities[i], "id"), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, KIND_COLORS[kind]);
+			}
+		}
+	}
+}
+
+void StudioMapsPage::_fill_atmosphere_fields() {
+	const char *keys[] = { "atmo_blur", "atmo_heat", "atmo_grain" };
+	updating_fields = true;
+	for (int i = 0; i < 3; i++) {
+		atmosphere_spins[i]->set_value_no_signal(CLAMP(_get_float(map, keys[i], 0.0), 0.0, 1.0));
+	}
+	updating_fields = false;
+}
+
+// Blur, Heat Shimmer and Film Grain: kept only while above 0.
+void StudioMapsPage::_atmosphere_changed(double p_value) {
+	if (updating_fields || !map_open) {
+		return;
+	}
+	const char *keys[] = { "atmo_blur", "atmo_heat", "atmo_grain" };
+	for (int i = 0; i < 3; i++) {
+		const double value = atmosphere_spins[i]->get_value();
+		if (value > 0) {
+			map[keys[i]] = value;
+		} else {
+			map.erase(keys[i]);
+		}
+	}
+	canvas->queue_redraw();
+	_set_dirty(true);
+}
+
+void StudioMapsPage::_entity_color_changed(const Color &p_color, int p_kind, int p_field) {
+	_set_entity_field(p_kind, p_field, p_color.to_html(false));
+}
+
+// ---------------------------------------------------------------------------
 // Map settings.
 
 void StudioMapsPage::_id_changed(const String &p_text) {
@@ -1845,7 +2077,7 @@ void StudioMapsPage::_add_entity(int p_kind) {
 	// New items appear in the middle of the visible part of the canvas.
 	const int tile = _get_tile_size();
 	const Vector2 center = (Vector2(canvas_scroll->get_h_scroll(), canvas_scroll->get_v_scroll()) + canvas_scroll->get_size() * 0.5) / zoom;
-	if (p_kind == KIND_PROP) {
+	if (p_kind == KIND_PROP || p_kind == KIND_LIGHT || p_kind == KIND_RAY) {
 		entity["x"] = CLAMP(int(center.x), 0, _get_width() * tile);
 		entity["y"] = CLAMP(int(center.y), 0, _get_height() * tile);
 	} else {
@@ -2248,7 +2480,7 @@ void StudioMapsPage::_apply_tool(const Vector2 &p_canvas_point, bool p_first) {
 			_set_status(vformat(TTR("Select an item in the %s tab, then click the map to place it."), KIND_TITLES[active_kind]));
 			return;
 		}
-		if (active_kind == KIND_PROP) {
+		if (active_kind == KIND_PROP || active_kind == KIND_LIGHT || active_kind == KIND_RAY) {
 			const Vector2 pixel = p_canvas_point / zoom;
 			entity["x"] = CLAMP(int(Math::round(pixel.x)), 0, _get_width() * _get_tile_size());
 			entity["y"] = CLAMP(int(Math::round(pixel.y)), 0, _get_height() * _get_tile_size());
@@ -2304,6 +2536,8 @@ void StudioMapsPage::_apply_tool(const Vector2 &p_canvas_point, bool p_first) {
 }
 
 void StudioMapsPage::_canvas_draw() {
+	// Blur / Heat Shimmer / Film Grain preview (Stage 4D), drawn by the overlay over this canvas.
+	StudioFx::set_atmosphere(atmosphere_overlay, map_open ? _get_float(map, "atmo_blur", 0) : 0, map_open ? _get_float(map, "atmo_heat", 0) : 0, map_open ? _get_float(map, "atmo_grain", 0) : 0);
 	if (!map_open) {
 		return;
 	}
@@ -2412,6 +2646,7 @@ void StudioMapsPage::_canvas_draw() {
 		draw_label(rect.position + Vector2(0, -2 * EDSCALE), TTR("Player"), KIND_COLORS[KIND_SPAWN]);
 	}
 	draw_props(true);
+	_draw_lights_and_rays(false); // Stage 4D: light glows and god rays (handles after the grid).
 
 	// 5. Collision tint over blocked cells.
 	const Array collision = map["collision"];
@@ -2455,11 +2690,26 @@ void StudioMapsPage::_canvas_draw() {
 			rect = Rect2(bottom_center - Vector2(size.x * 0.5, size.y), size);
 		} else if (active_kind == KIND_EXIT || active_kind == KIND_TRIGGER) {
 			rect = tile_rect(selected, _get_int(selected, "width", 1), _get_int(selected, "height", 1));
+		} else if (active_kind == KIND_LIGHT || active_kind == KIND_RAY) {
+			rect = _get_entity_canvas_rect(active_kind, current_entity[active_kind]);
 		} else {
 			rect = tile_rect(selected, 1, 1);
 		}
 		canvas->draw_rect(rect.grow(2 * EDSCALE), Color(1, 1, 1), false, 2 * EDSCALE);
 	}
+
+	// 9. Light and god ray handles, then hover nameplates (Stage 4D), over everything.
+	const int marker_kinds[] = { KIND_LIGHT, KIND_RAY };
+	for (int kind : marker_kinds) {
+		const Array markers = _get_entities(kind);
+		for (int i = 0; i < markers.size(); i++) {
+			const Rect2 marker = _get_entity_canvas_rect(kind, i);
+			canvas->draw_circle(marker.get_center(), marker.size.x * 0.35, Color(KIND_COLORS[kind], 0.85));
+			canvas->draw_arc(marker.get_center(), marker.size.x * 0.5, 0, Math::TAU, 24, Color(0, 0, 0, 0.8), 1.5 * EDSCALE);
+			draw_label(marker.get_end() + Vector2(2, 0) * EDSCALE, _get_string(markers[i], "id"), KIND_COLORS[kind]);
+		}
+	}
+	_draw_nameplates();
 }
 
 void StudioMapsPage::_canvas_gui_input(const Ref<InputEvent> &p_event) {
@@ -2483,6 +2733,13 @@ void StudioMapsPage::_canvas_gui_input(const Ref<InputEvent> &p_event) {
 	const Ref<InputEventMouse> mouse = p_event;
 	if (mouse.is_null()) {
 		return;
+	}
+	// Hover nameplates (Stage 4D) follow the mouse.
+	hover_point = mouse->get_position();
+	hover_inside = true;
+	const Ref<InputEventMouseMotion> hover_motion = p_event;
+	if (hover_motion.is_valid()) {
+		canvas->queue_redraw();
 	}
 	const Vector2 point = mouse->get_position();
 	const Vector2i cell = _cell_at(point);
@@ -2540,6 +2797,8 @@ void StudioMapsPage::_canvas_gui_input(const Ref<InputEvent> &p_event) {
 
 void StudioMapsPage::_canvas_mouse_exited() {
 	readout_label->set_text(TTR("Cursor: outside the map"));
+	hover_inside = false;
+	canvas->queue_redraw();
 }
 
 // ---------------------------------------------------------------------------
@@ -2754,6 +3013,7 @@ StudioMapsPage::StudioMapsPage() {
 	canvas->connect(SceneStringName(gui_input), callable_mp(this, &StudioMapsPage::_canvas_gui_input));
 	canvas->connect(SceneStringName(mouse_exited), callable_mp(this, &StudioMapsPage::_canvas_mouse_exited));
 	canvas_scroll->add_child(canvas);
+	atmosphere_overlay = StudioFx::add_atmosphere_overlay(canvas);
 	// The canvas only draws the cells in view, so redraw when the view scrolls.
 	canvas_scroll->get_h_scroll_bar()->connect(SceneStringName(value_changed), callable_mp((CanvasItem *)canvas, &CanvasItem::queue_redraw).unbind(1));
 	canvas_scroll->get_v_scroll_bar()->connect(SceneStringName(value_changed), callable_mp((CanvasItem *)canvas, &CanvasItem::queue_redraw).unbind(1));
@@ -2901,6 +3161,18 @@ StudioMapsPage::StudioMapsPage() {
 	layers_dialog->add_child(layer_delete_dialog);
 
 	// Cast, props, the Player, doors and triggers: one tab each, built from the field specs.
+	// Atmosphere (Stage 4D): screen effects over the whole view, also shown in this preview.
+	VBoxContainer *atmosphere_section = _make_section(right, TTRC("Atmosphere"));
+	GridContainer *atmosphere_grid = _make_grid(atmosphere_section);
+	const char *atmosphere_labels[] = { TTRC("Blur"), TTRC("Heat Shimmer"), TTRC("Film Grain") };
+	const char *atmosphere_tips[] = { TTRC("Softens the whole view (0: sharp)."), TTRC("Wavy, rising air over the whole view."), TTRC("Moving film-grain noise.") };
+	for (int i = 0; i < 3; i++) {
+		atmosphere_spins[i] = _make_spin(0.0, 1.0, 0.05);
+		atmosphere_spins[i]->set_tooltip_text(atmosphere_tips[i]);
+		atmosphere_spins[i]->connect(SceneStringName(value_changed), callable_mp(this, &StudioMapsPage::_atmosphere_changed));
+		_add_field_row(atmosphere_grid, atmosphere_labels[i], _with_slider(atmosphere_spins[i]));
+	}
+
 	// Ambience Crowd (Stage 4C.5): Tier 3 background walkers in the Play tab.
 	VBoxContainer *ambience_section = _make_section(right, TTRC("Ambience Crowd"));
 	GridContainer *ambience_grid = _make_grid(ambience_section);
@@ -3034,6 +3306,13 @@ StudioMapsPage::StudioMapsPage() {
 					widget = check;
 				} break;
 				case FIELD_ENUM:
+				case FIELD_COLOR: {
+					ColorPickerButton *picker = memnew(ColorPickerButton);
+					picker->set_edit_alpha(false);
+					picker->set_custom_minimum_size(Size2(80, 24) * EDSCALE);
+					picker->connect("color_changed", callable_mp(this, &StudioMapsPage::_entity_color_changed).bind(kind, i));
+					widget = picker;
+				} break;
 				case FIELD_CHARACTER:
 				case FIELD_SWITCH:
 				case FIELD_NPC: {

@@ -864,3 +864,45 @@ Built on the uncommitted Stage 4C work. Each part is left ready for the user to 
   - Play: a solid prop NPC blocks the player in a scene and on a map; a passable one doesn't; a player placed on top of one can walk off.
   - A static prop with a Quick Talk page talks too, and hiding pages make props vanish and stop talking.
   - Older scenes and maps load and save unchanged.
+
+## Stage 4D plan: canvas polish, lighting and atmosphere
+
+Built on Stage 4C.5 Part 3 (`643e8cf`). Each part is left ready for the user to compile; I don't run scons.
+
+- [x] **Part 1: hover nameplates, lights and god rays, atmosphere effects, and Story camera guides.** Applied, not built (see below).
+- [ ] **Part 2 (proposed; to confirm):**
+  - events that drive the new effects mid-scene: Set Light (on / off, color, intensity), Set Atmosphere (blur / heat / grain, with fades)
+  - Only When Switch on lights and god rays
+  - Problem Checker and Studio Search coverage for lights, god rays and display names
+  - a live flicker / shimmer preview in the editors
+
+## Stage 4D Part 1 (applied 2026-11-28, not built)
+
+- [x] **`studio_canvas_fx.h/.cpp` (new):**
+  - `StudioFx::draw_nameplate`
+  - `get_color`, `light_flicker`, `draw_light`, `draw_god_ray`, `ray_shimmer`, `light_tint_at`
+  - `add_atmosphere_overlay` / `set_atmosphere`: a screen-texture shader (blur, heat, grain) on a full-rect child Control
+- [x] **Story and Maps (`studio_story_page.*`, `studio_maps_page.*`):**
+  - Kinds: `KIND_LIGHT` / `KIND_RAY` (keys `lights` / `god_rays`), with field specs, a new `FIELD_COLOR` (`ColorPickerButton`), tables, defaults and placement (pixels on maps).
+  - Fields: `display_name` on props, exits and triggers.
+  - Saving: `_strip_unused_conditions()` drops empty display names, empty light / ray lists and zero atmosphere.
+  - Drawing: `_draw_lights_and_rays()` (glows, beams, handles); Story's `_hit_test()` and both selection outlines know the handles.
+  - Nameplates: `_get_entity_canvas_rect()`, `_entity_display_name()` (cast names from `characters.json`) and `_draw_nameplates()`. Hover tracking runs in `_canvas_gui_input` / `_canvas_mouse_exited`.
+  - Atmosphere: the section (`_fill_atmosphere_fields()` / `_atmosphere_changed()`) and the canvas overlay.
+  - Story only: Camera Guides and Horizon Y (`_draw_camera_guides()`, `_guides_changed()`, project metadata `studio_story_guides`).
+- [x] **Play (`studio_play_page.*`):**
+  - Layers over the canvas: `light_layer` (add blend; `_draw_light_layer()`), `atmosphere_overlay`, then `hud_layer` (`_draw_hud()`: nameplates, fades and the focus hint, moved out of `_canvas_draw()`). `_redraw_layers()` refreshes all three each frame.
+  - `_draw_character()` takes a tint, and `_light_tint()` is applied to the cast, the player, prop NPCs and walkers.
+  - Nameplates: `_draw_play_nameplates()` with `door_titles` (from `StudioDoors::list_areas()` on area entry). `_is_prop_in_reach()` is now shared with Quick Talk.
+- [x] **Spec:** "Hover nameplates", "Lights and god rays", "Atmosphere effects" and "Story camera guides".
+- [x] **Nameplate polish:**
+  - `StudioFx::draw_nameplate(canvas, cursor, text, alpha, bounds)` draws outlined white text (`draw_string_outline`, 2 px) with no pill, next to the cursor (+14, +16) and clamped inside the visible view. Maps clamp to the scroll view.
+  - Only the hovered entity is labeled; the distance-faded neighbors are gone. Play keeps 100% in reach and 40% out of reach.
+- [ ] **Build (user):** `scons platform=windows target=editor accesskit=no d3d12=no -j12`. `git add` the two new `studio_canvas_fx.*` files.
+- [ ] **Test (user):**
+  - Story and Maps: hover cast, props, prop NPCs, doors and triggers. The hovered one's name shows next to the cursor as outlined text (no box), stays inside the view at the edges, and nothing else is labeled. Display Name changes the text, and clearing it falls back.
+  - Lights and God Rays tabs: Insert +, place by clicking, edit every field (color button, flicker, angle), copy / paste (Story), undo. Glows and beams show in the preview. Older scenes and maps save without new keys.
+  - Atmosphere sliders: the preview blurs, shimmers and grains; at 0 the overlay is gone and the keys aren't saved.
+  - Play: lights and rays add light, flicker and shimmer, and shake with the camera. Tint Characters colors the cast, the player, prop NPCs and walkers inside the radius. The atmosphere covers the view, but nameplates and fades stay sharp.
+  - Play nameplates: next to the cursor, full opacity in reach and 40% out of reach. Doors show "To <area>". Nothing shows during dialogue, cutscenes, fades or events.
+  - Story Camera Guides: the frame follows Camera Zoom and Offset Y. Horizon Y moves the horizon and vanishing point, and the toggle and value survive restarting the editor.
