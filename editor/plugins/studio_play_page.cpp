@@ -46,6 +46,7 @@
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioDoors.
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc: presets for ambience walkers and prop NPCs.
+#include "editor/plugins/studio_prop_pages.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/audio/audio_stream_player.h"
 #include "scene/gui/aspect_ratio_container.h"
@@ -741,6 +742,8 @@ bool StudioPlayPage::_enter_area(const String &p_kind, const String &p_id, const
 	for (int i = 0; i < props.size(); i++) {
 		prop_textures.push_back(props[i].get_type() == Variant::DICTIONARY ? _load_texture(_get_string(props[i], "texture")) : Ref<Texture2D>());
 	}
+	prop_npc_presets = StudioNpc::load_presets(); // Prop NPCs and their State Pages' presets.
+	npc_sheet_cache.clear();
 	if (is_map) {
 		tileset = _load_texture(_get_string(area, "tileset"));
 	} else {
@@ -965,7 +968,15 @@ void StudioPlayPage::_move_scene_player(const Vector2 &p_input, double p_delta) 
 	}
 	facing = p_input.x < 0 ? "left" : "right";
 	const real_t width = MAX(SCENE_VIEW.x, real_t(_get_int(area, "width", 1920)));
-	player_position.x = CLAMP(player_position.x + p_input.x * SCENE_SPEED * real_t(p_delta), real_t(0), width);
+	const Vector2 next(CLAMP(player_position.x + p_input.x * SCENE_SPEED * real_t(p_delta), real_t(0), width), player_position.y);
+	// Solid prop NPCs (Stage 4C.5) stop the player, unless the player already overlaps one.
+	const Vector<int> already = _get_blocking_props(player_position);
+	for (int index : _get_blocking_props(next)) {
+		if (!already.has(index)) {
+			return;
+		}
+	}
+	player_position = next;
 }
 
 void StudioPlayPage::_move_map_player(const Vector2 &p_input, double p_delta) {
@@ -984,6 +995,152 @@ void StudioPlayPage::_move_map_player(const Vector2 &p_input, double p_delta) {
 	if (!_is_map_blocked(along_y)) {
 		player_position = along_y;
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Prop NPCs and Quick Talk (Stage 4C.5 Part 3).
+
+Dictionary StudioPlayPage::_get_prop_state(const Dictionary &p_prop) const {
+	return StudioPropPages::resolve(p_prop, run_flags);
+}
+
+bool StudioPlayPage::_get_prop_npc_frame(const Dictionary &p_state, Ref<Texture2D> &r_sheet, Rect2 &r_source) const {
+	const String preset_id = p_state.get("npc_preset", String());
+	if (preset_id.is_empty()) {
+		return false;
+	}
+	const Dictionary preset = StudioNpc::find_preset(prop_npc_presets, preset_id);
+	const bool is_map = mode == MODE_MAP;
+	const String path = _get_string(preset, is_map ? "rpg_sheet" : "story_sheet");
+	if (path.is_empty()) {
+		return false;
+	}
+	if (!npc_sheet_cache.has(path)) {
+		npc_sheet_cache[path] = StudioNpc::load_sheet(path);
+	}
+	r_sheet = npc_sheet_cache[path];
+	if (r_sheet.is_null()) {
+		return false;
+	}
+	const String facing = p_state.get("facing", String());
+	r_source = StudioNpc::get_idle_rect(preset, is_map, facing.is_empty() ? String(is_map ? "down" : "right") : facing, r_sheet->get_size());
+	return true;
+}
+
+// Maps: the same box as a solid cast member. Scenes: a span around the prop's x, so walking into it
+// stops the player. A Set Collision "player passable" walks through these too.
+Vector<int> StudioPlayPage::_get_blocking_props(const Vector2 &p_feet) const {
+	Vector<int> result;
+	if ((mode != MODE_MAP && mode != MODE_SCENE) || player_passable) {
+		return result;
+	}
+	const real_t tile = MAX(1, _get_int(area, "tile_size", 48));
+	const Rect2 player_box(p_feet + Vector2(-tile * 0.3, -tile * 0.35), Vector2(tile * 0.6, tile * 0.35 - 1));
+	const Array props = _get_array(area, "props");
+	for (int i = 0; i < props.size(); i++) {
+		if (props[i].get_type() != Variant::DICTIONARY || _get_bool(props[i], "passable", false)) {
+			continue;
+		}
+		const Dictionary state = _get_prop_state(props[i]);
+		Ref<Texture2D> sheet;
+		Rect2 source;
+		if (!bool(state["visible"]) || !_get_prop_npc_frame(state, sheet, source)) {
+			continue; // Only shown prop NPCs are solid; static props never were.
+		}
+		const Vector2 feet(_get_int(props[i], "x", 0), _get_int(props[i], "y", 0));
+		if (mode == MODE_MAP) {
+			const Rect2 prop_box(feet + Vector2(-tile * 0.45, -tile * 0.7), Vector2(tile * 0.9, tile * 0.65));
+			if (player_box.intersects(prop_box)) {
+				result.push_back(i);
+			}
+		} else {
+			const real_t half = source.size.x * _get_float(props[i], "scale", 1.0) * 0.3 + 30;
+			if (Math::abs(p_feet.x - feet.x) < half) {
+				result.push_back(i);
+			}
+		}
+	}
+	return result;
+}
+
+int StudioPlayPage::_find_talking_prop() const {
+	const Array props = _get_array(area, "props");
+	const real_t tile = MAX(1, _get_int(area, "tile_size", 48));
+	int best = -1;
+	real_t best_distance = 0;
+	for (int i = 0; i < props.size(); i++) {
+		if (props[i].get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		const Dictionary state = _get_prop_state(props[i]);
+		if (!bool(state["visible"]) || PackedStringArray(state["lines"]).is_empty()) {
+			continue;
+		}
+		const Vector2 feet(_get_int(props[i], "x", 0), _get_int(props[i], "y", 0));
+		const Vector2 offset = feet - player_position;
+		bool in_reach = false;
+		if (mode == MODE_MAP) {
+			in_reach = offset.length() <= tile * 1.5;
+		} else {
+			Ref<Texture2D> sheet;
+			Rect2 source;
+			real_t width = 64;
+			if (_get_prop_npc_frame(state, sheet, source)) {
+				width = source.size.x;
+			} else if (i < prop_textures.size() && prop_textures[i].is_valid()) {
+				width = prop_textures[i]->get_width();
+			}
+			in_reach = Math::abs(offset.x) <= width * _get_float(props[i], "scale", 1.0) * 0.5 + 90 && Math::abs(offset.y) <= 240;
+		}
+		if (in_reach && (best < 0 || offset.length() < best_distance)) {
+			best = i;
+			best_distance = offset.length();
+		}
+	}
+	return best;
+}
+
+// Turns the player toward the prop and runs its Quick Talk as a built-in event, so movement locks as
+// for any event and the optional Set Switch happens after the last line.
+void StudioPlayPage::_start_prop_talk(int p_index) {
+	const Array props = _get_array(area, "props");
+	if (p_index < 0 || p_index >= props.size() || props[p_index].get_type() != Variant::DICTIONARY) {
+		return;
+	}
+	const Dictionary prop = props[p_index];
+	const Dictionary state = _get_prop_state(prop);
+	const Vector2 offset = Vector2(_get_int(prop, "x", 0), _get_int(prop, "y", 0)) - player_position;
+	if (mode == MODE_MAP) {
+		facing = Math::abs(offset.x) > Math::abs(offset.y) ? (offset.x < 0 ? "left" : "right") : (offset.y < 0 ? "up" : "down");
+	} else if (offset.x != 0) {
+		facing = offset.x < 0 ? "left" : "right";
+	}
+	const String prop_id = _get_string(prop, "id");
+	Array commands;
+	Dictionary talk;
+	talk["cmd"] = "quick_talk";
+	talk["speaker"] = state["speaker"];
+	Array lines;
+	const PackedStringArray state_lines = state["lines"];
+	for (const String &line : state_lines) {
+		lines.push_back(line);
+	}
+	talk["lines"] = lines;
+	talk["prop"] = prop_id;
+	commands.push_back(talk);
+	const String set_switch = state["set_switch"];
+	if (!set_switch.is_empty()) {
+		Dictionary set;
+		set["cmd"] = "set_flag";
+		set["flag"] = set_switch;
+		set["value"] = state["set_switch_value"];
+		commands.push_back(set);
+	}
+	EventFrame frame;
+	frame.event_id = "prop:" + prop_id;
+	frame.commands = commands;
+	event_stack.push_back(frame);
+	_log(vformat(TTR("Talk to %s (page %d)"), prop_id, int(state["page"]) + 1), LOG_WORLD);
 }
 
 // A cast member's solid box is most of its tile, up from its feet. A cast member the player already
@@ -1031,6 +1188,12 @@ bool StudioPlayPage::_is_map_blocked(const Vector2 &p_feet) const {
 	const Vector<String> already = _get_blocking_cast(player_position);
 	for (const String &who : _get_blocking_cast(p_feet)) {
 		if (!already.has(who)) {
+			return true;
+		}
+	}
+	const Vector<int> props_already = _get_blocking_props(player_position);
+	for (int index : _get_blocking_props(p_feet)) {
+		if (!props_already.has(index)) {
 			return true;
 		}
 	}
@@ -1120,6 +1283,11 @@ void StudioPlayPage::_interact() {
 			_fire_trigger(triggers[i], false);
 			return;
 		}
+	}
+	// Then props whose active State Page has Quick Talk lines (Stage 4C.5).
+	const int talker = _find_talking_prop();
+	if (talker >= 0) {
+		_start_prop_talk(talker);
 	}
 }
 
@@ -1288,13 +1456,30 @@ void StudioPlayPage::_draw_scene(real_t p_scale) {
 	// over the player and cast, after the in-front layers.
 	const Array props = _get_array(area, "props");
 	const auto draw_props = [&](bool p_in_front) {
-		for (int i = 0; i < props.size() && i < prop_textures.size(); i++) {
-			if (prop_textures[i].is_null() || props[i].get_type() != Variant::DICTIONARY || _get_bool(props[i], "in_front", false) != p_in_front || !_condition_met(props[i])) {
+		for (int i = 0; i < props.size(); i++) {
+			if (props[i].get_type() != Variant::DICTIONARY || _get_bool(props[i], "in_front", false) != p_in_front) {
 				continue;
 			}
-			const Size2 prop_size = prop_textures[i]->get_size() * _get_float(props[i], "scale", 1.0);
+			// The active State Page decides visibility, facing and NPC preset (Stage 4C.5).
+			const Dictionary state = _get_prop_state(props[i]);
+			if (!bool(state["visible"])) {
+				continue;
+			}
+			const real_t prop_scale = _get_float(props[i], "scale", 1.0);
 			const Vector2 bottom_center(_get_int(props[i], "x", 0), _get_int(props[i], "y", 0));
-			canvas->draw_texture_rect(prop_textures[i], Rect2((bottom_center - Vector2(prop_size.x * 0.5, prop_size.y) - camera) * p_scale, prop_size * p_scale));
+			Ref<Texture2D> sheet;
+			Rect2 source;
+			if (_get_prop_npc_frame(state, sheet, source)) {
+				const Size2 prop_size = source.size * prop_scale;
+				Rect2 dest((bottom_center - Vector2(prop_size.x * 0.5, prop_size.y) - camera) * p_scale, prop_size * p_scale);
+				if (String(state["facing"]) == "left") {
+					dest.size.x = -dest.size.x; // Mirrored over the same span, as for the cast.
+				}
+				canvas->draw_texture_rect_region(sheet, dest, source);
+			} else if (i < prop_textures.size() && prop_textures[i].is_valid()) {
+				const Size2 prop_size = prop_textures[i]->get_size() * prop_scale;
+				canvas->draw_texture_rect(prop_textures[i], Rect2((bottom_center - Vector2(prop_size.x * 0.5, prop_size.y) - camera) * p_scale, prop_size * p_scale));
+			}
 		}
 	};
 
@@ -1370,13 +1555,26 @@ void StudioPlayPage::_draw_map(real_t p_scale) {
 	// Props below the player, cast and the player, then props above the player ("walk behind").
 	const Array props = _get_array(area, "props");
 	const auto draw_props = [&](bool p_above) {
-		for (int i = 0; i < props.size() && i < prop_textures.size(); i++) {
-			if (prop_textures[i].is_null() || props[i].get_type() != Variant::DICTIONARY || _get_bool(props[i], "above_player", false) != p_above || !_condition_met(props[i])) {
+		for (int i = 0; i < props.size(); i++) {
+			if (props[i].get_type() != Variant::DICTIONARY || _get_bool(props[i], "above_player", false) != p_above) {
 				continue;
 			}
-			const Size2 prop_size = prop_textures[i]->get_size() * _get_float(props[i], "scale", 1.0);
+			// The active State Page decides visibility, facing and NPC preset (Stage 4C.5).
+			const Dictionary state = _get_prop_state(props[i]);
+			if (!bool(state["visible"])) {
+				continue;
+			}
+			const real_t prop_scale = _get_float(props[i], "scale", 1.0);
 			const Vector2 bottom_center(_get_int(props[i], "x", 0), _get_int(props[i], "y", 0));
-			canvas->draw_texture_rect(prop_textures[i], Rect2(to_screen(bottom_center - Vector2(prop_size.x * 0.5, prop_size.y)), prop_size * p_scale));
+			Ref<Texture2D> sheet;
+			Rect2 source;
+			if (_get_prop_npc_frame(state, sheet, source)) {
+				const Size2 prop_size = source.size * prop_scale;
+				canvas->draw_texture_rect_region(sheet, Rect2(to_screen(bottom_center - Vector2(prop_size.x * 0.5, prop_size.y)), prop_size * p_scale), source);
+			} else if (i < prop_textures.size() && prop_textures[i].is_valid()) {
+				const Size2 prop_size = prop_textures[i]->get_size() * prop_scale;
+				canvas->draw_texture_rect(prop_textures[i], Rect2(to_screen(bottom_center - Vector2(prop_size.x * 0.5, prop_size.y)), prop_size * p_scale));
+			}
 		}
 	};
 	draw_props(false);
@@ -1585,6 +1783,28 @@ void StudioPlayPage::_canvas_gui_input(const Ref<InputEvent> &p_event) {
 // Dialogue (same script rules as the Dialogue tab's preview; @set changes stay for the playtest).
 
 // p_dialogue_id is a Title or an older dialogue ID (a trigger's dialogue_id); see STUDIO_SPEC.md.
+// p_lines become a short dialogue: each "<speaker>: <line>" (or the bare line without a speaker), so
+// voice tags, [CAMERA: ...] and other inline tags work as in dialogue files.
+void StudioPlayPage::_start_quick_talk(const String &p_speaker, const Array &p_lines, const String &p_prop_id) {
+	run_lines.clear();
+	for (int i = 0; i < p_lines.size(); i++) {
+		const String line = p_lines[i].get_type() == Variant::STRING ? String(p_lines[i]).strip_edges() : String();
+		if (!line.is_empty()) {
+			run_lines.push_back(p_speaker.is_empty() ? line : p_speaker + ": " + line);
+		}
+	}
+	if (run_lines.is_empty()) {
+		return;
+	}
+	run_dialogue_id = vformat("quick talk %s", p_prop_id);
+	_log(vformat(TTR("Quick Talk: %s"), p_prop_id), LOG_DIALOGUE);
+	run_pc = 0;
+	lock_movement = true;
+	dialogue_active = true;
+	dialogue_panel->show();
+	_run_until_pause();
+}
+
 void StudioPlayPage::_start_dialogue(const String &p_dialogue_id) {
 	Dictionary data;
 	const String path = StudioDialogueEditor::find_dialogue_path(p_dialogue_id);
@@ -2262,6 +2482,12 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 			return;
 		}
 		_start_dialogue(title);
+		if (dialogue_active) {
+			event_wait = WAIT_DIALOGUE;
+		}
+	} else if (cmd == "quick_talk") {
+		// A prop's Quick Talk (Stage 4C.5): its lines, without a dialogue file.
+		_start_quick_talk(_get_string(p_command, "speaker"), _get_array(p_command, "lines"), _get_string(p_command, "prop"));
 		if (dialogue_active) {
 			event_wait = WAIT_DIALOGUE;
 		}

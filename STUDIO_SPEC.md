@@ -447,6 +447,30 @@ Ambience crowds (resolved 2026-11-28, Stage 4C.5)
 - The crowd respawns when its pool, density, Switch condition or visibility changes, and starts over when the area changes.
 - `ambience` (Set Ambience Crowd..., Characters & Movement): `pool` (empty keeps the area's pool; a picker lists every pool), `density` (-1, the default, keeps the area's; 0-20 otherwise), `visible` (default true; false hides the crowd). An event can start a crowd in an area that has none by naming a pool; the density is the area's, or 6. The overrides last until the area changes.
 
+Prop NPCs and State Pages (resolved 2026-11-28, Stage 4C.5 Part 3)
+- Placed props in scenes and maps have optional fields:
+  - `npc_preset`: an NPC preset ID. The popup's **NPC Preset** dropdown starts with **(none: static image)**, and a missing ID is kept and marked.
+  - With a preset, `facing` (scenes `right` / `left`; maps `down` / `up` / `left` / `right`) and `passable` (default false: solid in Play)
+  - `pages` (State Pages)
+- With a preset, the popup shows Facing and Passable and hides Texture. Without one, it's a static image prop as before.
+- Files keep `npc_preset`, `facing` and `passable` only while a preset is set, and `pages` only while there are some, so older files save unchanged.
+- Scale, In Front of Player / Above Player and the prop's own Only When Switch / Switch Is work for both kinds of prop.
+- A prop NPC shows its preset's idle frame: the preset's `idle` animation (or `idle_<facing>` on maps), else cell 0, using the story sheet in scenes and the RPG sheet on maps. In scenes it's mirrored when facing left.
+- Prop list labels add `[npc <preset>]` (`, passable` when set) and `[N pages]`.
+- **State Pages...** in the prop popup (it reads **State Pages (N)...** when there are pages) opens a shared dialog (`StudioPropPagesDialog`): the page list (+ Page, Remove, Up, Down) and the selected page's fields. **Apply Pages** writes them as one change (one undo step on Story).
+- Each page has these keys, in this order. Empty optional keys are dropped and unknown keys are kept.
+  - `condition_switch` / `condition_state` (`on` or `off`): **Only When Switch** / **Switch Is**. With no Switch, the page always matches.
+  - `visible` (default true)
+  - `facing` and `npc_preset`: optional overrides; empty uses the prop's own
+  - Quick Talk: `speaker` (optional name), `lines` (1-4 lines; empty lines are dropped, and no lines means no Quick Talk), and `set_switch` / `set_switch_state` (`on` or `off`), set when the conversation ends
+- Pages are checked from the last to Page 1, and the first page whose Switch matches is used. When none matches, the prop shows as placed and has no Quick Talk. The prop's own Only When Switch still applies: a page can hide a shown prop but not show a hidden one.
+- The Story and Maps canvases show each prop's active page, judged by the Switches' Database defaults: its preset and facing. A prop the page hides is drawn faint, so it can still be selected and moved.
+- In Play, judged by the playtest's current Switches:
+  - Props draw with their active page's preset, facing and visibility; hidden ones aren't drawn.
+  - A prop NPC that's shown and not `passable` blocks the player. On maps it uses the same box as a solid cast member; in scenes it covers a span around its x (30% of its drawn width plus 30 px on each side). A player who already overlaps it isn't trapped, and Set Character Collision with the player passable walks through prop NPCs too. Static image props never block.
+  - Pressing E / Enter / Space checks doors and locked exits, then interact triggers, then the nearest shown prop in reach whose active page has Quick Talk lines. Reach on maps: within 1.5 tiles of its feet. Reach in scenes: within half its drawn width plus 90 px across and 240 px up or down.
+  - The player turns to face the prop. Then its lines play in the dialogue box as a short built-in event, with no event file: `<speaker>: <line>` each, so inline tags work, and the optional Set Switch follows the last line. Movement is locked while it plays, as for any event, and the log shows `Talk to <prop> (page N)`.
+
 ## WANT
 
 - Auto-sorted props by their base when depth lanes exist

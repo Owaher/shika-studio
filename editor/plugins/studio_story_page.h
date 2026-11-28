@@ -33,6 +33,7 @@
 #include "scene/gui/box_container.h" // HBoxContainer and VBoxContainer.
 #include "scene/resources/texture.h"
 
+class StudioPropPagesDialog;
 class AcceptDialog;
 class AspectRatioContainer;
 class Button;
@@ -285,6 +286,15 @@ private:
 	void _id_changed(const String &p_text);
 	void _title_changed(const String &p_text);
 	void _music_changed(const String &p_text);
+	// Prop NPCs and State Pages (Stage 4C.5 Part 3, see STUDIO_SPEC.md, "Prop NPCs and State Pages").
+	Array npc_presets; // StudioNpc::load_presets(), for prop NPCs' idle frames.
+	Dictionary switch_defaults; // flags.json defaults, so the canvas shows each prop's active page.
+	Button *prop_pages_button = nullptr; // In the prop popup.
+	StudioPropPagesDialog *prop_pages_dialog = nullptr;
+	Ref<Texture2D> _make_prop_texture(const Dictionary &p_prop) const;
+	void _update_prop_rows();
+	void _edit_prop_pages();
+	void _prop_pages_done(const Array &p_pages);
 	// Ambience Crowd (Stage 4C.5, see STUDIO_SPEC.md, "Ambience crowds"): ambience_pool, ambience_density,
 	// ambience_switch and ambience_state, kept only while a pool is chosen.
 	OptionButton *ambience_pool_option = nullptr;

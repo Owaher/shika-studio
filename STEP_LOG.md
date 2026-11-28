@@ -773,7 +773,7 @@ Built on the uncommitted Stage 4C work. Each part is left ready for the user to 
   - Story / Maps area properties: `ambience_pool` (dropdown from `StudioNpc::list_pools()`), `ambience_density` (0-20), `ambience_switch` and `ambience_state`.
   - Play: non-solid, non-interactive walkers from the pool. Scenes walk left and right between the room edges and doors; maps walk between walkable edge and door tiles on BFS paths around blocked cells.
   - Events: a new `ambience` command (Set Ambience Crowd: pool override, density override, visible).
-- [ ] **Part 3: Prop NPCs, State Pages and Quick Talk.**
+- [x] **Part 3: Prop NPCs, State Pages and Quick Talk.** Applied, not built (see "Stage 4C.5 Part 3" below).
   - Story / Maps props: `npc_preset` (dropdown), `facing` and `passable`. The idle frame stands in for the texture in the editors and Play.
   - `pages`: State Pages edited in a shared dialog (`studio_prop_pages.*`, new). Each page has a condition switch / state, visible, facing, and Quick Talk (speaker, 1-4 lines, optional set-switch on finish). Pages are evaluated last to first.
   - Play: interact runs Quick Talk through the existing event runner, and solid prop NPCs block the player.
@@ -840,3 +840,27 @@ Built on the uncommitted Stage 4C work. Each part is left ready for the user to 
   - Story and Maps: choose a pool, density and Switch; the keys appear in the saved file, and choosing (none) removes them
   - Play a scene and a map with a crowd: walkers use the walk and idle frames, tints and scales; they walk between edges and doors (maps: around walls), never block the player, and appear or vanish as the Switch changes
   - an event with Set Ambience Crowd (another pool, a density, visible off); re-entering the area resets it
+
+## Stage 4C.5 Part 3: Prop NPCs, State Pages and Quick Talk (applied 2026-11-28, not built)
+
+- [x] **`studio_prop_pages.h/.cpp` (new):**
+  - `StudioPropPages::load_switch_defaults / normalize_pages / switch_matches / resolve / describe_page`
+  - `StudioPropPagesDialog`: the page list (+ Page, Remove, Up, Down) and the fields (Only When Switch, Switch Is, Visible, Facing, NPC Preset, Speaker, Lines 1-4, Then Set Switch, To). Apply Pages returns the cleaned array.
+- [x] **Story and Maps (`studio_story_page.*`, `studio_maps_page.*`):**
+  - Fields: `FIELD_NPC` (`npc_preset`, a dropdown from `StudioNpc::list_ids()`), plus `facing` and `passable` in the prop field specs.
+  - The popup: `_update_prop_rows()` shows Facing and Passable only with a preset and Texture only without one. The **State Pages...** button opens a `StudioPropPagesDialog`, a child of the entity popup, and `_prop_pages_done()` applies its result.
+  - Textures: `_make_prop_texture()` uses the active page's (by Switch defaults) preset idle frame, else the static Texture, in every `prop_textures` path. The canvas mirrors left-facing NPC props in Story and draws hidden props faint.
+  - Saving: `_strip_unused_conditions()` drops the NPC keys without a preset and drops empty `pages`. Labels show `[npc ...]` / `[N pages]`.
+- [x] **Play (`studio_play_page.*`):**
+  - Drawing: props draw from `_get_prop_state()` (`resolve` with `run_flags`) and `_get_prop_npc_frame()`, with sheets cached per area.
+  - Collision: `_get_blocking_props()` in map movement (`_is_map_blocked`) and scene movement (`_move_scene_player`), with the same "already overlapping" rule as solid cast.
+  - Talking: `_find_talking_prop()` and `_start_prop_talk()` run after interact triggers. The built-in `quick_talk` command calls `_start_quick_talk()`, then a `set_flag` follows when the page has Then Set Switch.
+- [x] **Spec:** added "Prop NPCs and State Pages".
+- [ ] **Build (user):** `scons platform=windows target=editor accesskit=no d3d12=no -j12`. `git add` the two new `studio_prop_pages.*` files.
+- [ ] **Test (user):**
+  - Story and Maps: pick an NPC Preset on a prop. Facing and Passable appear and Texture hides; the idle frame shows (mirrored facing left in Story). Choosing (none) brings the Texture back, and the saved file has no NPC keys.
+  - State Pages: add pages with Switch conditions, overrides and Quick Talk, then reorder and remove them. The canvas follows the Database defaults: a hidden page is drawn faint, and an override preset or facing shows.
+  - Play: talk to a prop NPC (E / Enter / Space) next to it. The player faces it, the lines play, and Then Set Switch changes the next page, so a second talk uses the new page.
+  - Play: a solid prop NPC blocks the player in a scene and on a map; a passable one doesn't; a player placed on top of one can walk off.
+  - A static prop with a Quick Talk page talks too, and hiding pages make props vanish and stop talking.
+  - Older scenes and maps load and save unchanged.

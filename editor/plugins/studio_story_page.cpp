@@ -42,7 +42,8 @@
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
 #include "editor/plugins/studio_database_page.h"
-#include "editor/plugins/studio_npc_generator.h" // StudioNpc::list_pools().
+#include "editor/plugins/studio_npc_generator.h" // StudioNpc: pools, presets and idle frames.
+#include "editor/plugins/studio_prop_pages.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioDoors, StudioDoorPicker, StudioAreas.
 #include "editor/plugins/studio_folder_tree.h"
 #include "editor/themes/editor_scale.h"
@@ -99,6 +100,7 @@ enum StoryFieldType {
 	FIELD_ENUM,
 	FIELD_CHARACTER, // An ID from res://data/characters.json.
 	FIELD_SWITCH, // A Switch ID from the Database (flags.json), or empty for "always".
+	FIELD_NPC, // An NPC preset ID (npc_presets.json), or empty for a static image prop (Stage 4C.5).
 };
 
 struct StoryFieldSpec {
@@ -124,6 +126,9 @@ static const StoryFieldSpec CAST_FIELDS[] = {
 static const StoryFieldSpec PROP_FIELDS[] = {
 	{ "id", TTRC("ID"), FIELD_TEXT, 0, 0, 0, "" },
 	{ "texture", TTRC("Texture"), FIELD_TEXTURE, 0, 0, 0, "" },
+	{ "npc_preset", TTRC("NPC Preset"), FIELD_NPC, 0, 0, 0, "" }, // Stage 4C.5: empty shows the Texture.
+	{ "facing", TTRC("Facing"), FIELD_ENUM, 0, 0, 0, "right,left" },
+	{ "passable", TTRC("Passable"), FIELD_BOOL, 0, 0, 0, "" }, // Off (the default): solid in Play.
 	{ "x", TTRC("X"), FIELD_INT, 0, MAX_SCENE_WIDTH, 960, "" },
 	{ "y", TTRC("Y"), FIELD_INT, 0, VIEW_HEIGHT, -1, "" },
 	{ "scale", TTRC("Scale"), FIELD_FLOAT, LAYER_MIN_SCALE, LAYER_MAX_SCALE, 1.0, "" },
@@ -273,6 +278,7 @@ static void _normalize_entity(Dictionary &r_entity, int p_kind, int p_floor_y) {
 			case FIELD_DOOR:
 			case FIELD_CHARACTER:
 			case FIELD_SWITCH:
+			case FIELD_NPC:
 				r_entity[field.key] = _get_string(r_entity, field.key);
 				break;
 			case FIELD_INT: {
@@ -480,6 +486,29 @@ static void _strip_unused_conditions(Dictionary &r_area) {
 			}
 		}
 	}
+	// Prop NPCs (Stage 4C.5): Facing and Passable only matter with an NPC preset, and pages only when there
+	// are some, so static props save unchanged.
+	const Variant prop_list = r_area.get("props", Array());
+	if (prop_list.get_type() == Variant::ARRAY) {
+		const Array props = prop_list;
+		for (int i = 0; i < props.size(); i++) {
+			if (props[i].get_type() != Variant::DICTIONARY) {
+				continue;
+			}
+			Dictionary prop = props[i];
+			if (_get_string(prop, "npc_preset").is_empty()) {
+				prop.erase("npc_preset");
+				prop.erase("facing");
+				prop.erase("passable");
+			}
+			const Array pages = StudioPropPages::normalize_pages(prop.get("pages", Array()));
+			if (pages.is_empty()) {
+				prop.erase("pages");
+			} else {
+				prop["pages"] = pages;
+			}
+		}
+	}
 	// Ambience Crowd: written only while a pool is chosen, so older files save unchanged.
 	if (_get_string(r_area, "ambience_pool").is_empty()) {
 		r_area.erase("ambience_pool");
@@ -520,8 +549,25 @@ static String _entity_base_label(const Dictionary &p_entity, int p_kind) {
 	}
 }
 
+// Prop NPCs and State Pages (Stage 4C.5): shown after a prop's label.
+static String _prop_suffix(const Dictionary &p_entity, int p_kind) {
+	if (p_kind != StudioStoryPage::KIND_PROP) {
+		return String();
+	}
+	String suffix;
+	const String preset = _get_string(p_entity, "npc_preset");
+	if (!preset.is_empty()) {
+		suffix += vformat("  [npc %s%s]", preset, _get_bool(p_entity, "passable", false) ? TTR(", passable") : String());
+	}
+	const Variant pages = p_entity.get("pages", Array());
+	if (pages.get_type() == Variant::ARRAY && !Array(pages).is_empty()) {
+		suffix += vformat(TTR("  [%d pages]"), Array(pages).size());
+	}
+	return suffix;
+}
+
 static String _entity_label(const Dictionary &p_entity, int p_kind) {
-	return _entity_base_label(p_entity, p_kind) + _condition_suffix(p_entity);
+	return _entity_base_label(p_entity, p_kind) + _condition_suffix(p_entity) + _prop_suffix(p_entity, p_kind);
 }
 
 static String _layer_label(int p_index, const Dictionary &p_layer) {
@@ -1293,10 +1339,12 @@ void StudioStoryPage::_reload_layer_textures() {
 }
 
 void StudioStoryPage::_reload_prop_textures() {
+	npc_presets = StudioNpc::load_presets();
+	switch_defaults = StudioPropPages::load_switch_defaults();
 	prop_textures.clear();
 	const Array props = scene.get("props", Array());
 	for (int i = 0; i < props.size(); i++) {
-		prop_textures.push_back(_load_texture(_get_string(props[i], "texture")));
+		prop_textures.push_back(_make_prop_texture(props[i]));
 	}
 }
 
@@ -1363,6 +1411,30 @@ void StudioStoryPage::_fill_entity_fields(int p_kind) {
 				const PackedStringArray options = String(field.options).split(",");
 				option->select(MAX(0, options.find(entity[field.key])));
 			} break;
+			case FIELD_NPC: {
+				// "(none)" first (a static image prop), then the NPC Generator's presets; keep a missing ID.
+				OptionButton *option = Object::cast_to<OptionButton>(widget);
+				const String current = entity[field.key];
+				const PackedStringArray ids = StudioNpc::list_ids();
+				option->clear();
+				option->add_item(TTR("(none: static image)"));
+				option->set_item_metadata(-1, String());
+				for (const String &id : ids) {
+					option->add_item(id);
+					option->set_item_metadata(-1, id);
+				}
+				if (!current.is_empty() && !ids.has(current)) {
+					option->add_item(vformat(TTR("%s (not in the NPC Generator)"), current));
+					option->set_item_metadata(-1, current);
+				}
+				int selected = 0;
+				for (int item = 0; item < option->get_item_count(); item++) {
+					if (String(option->get_item_metadata(item)) == current) {
+						selected = item;
+					}
+				}
+				option->select(selected);
+			} break;
 			case FIELD_SWITCH: {
 				// "(always)" first, then the Database's Switches; keep an ID that isn't there so it isn't lost.
 				OptionButton *option = Object::cast_to<OptionButton>(widget);
@@ -1415,6 +1487,85 @@ void StudioStoryPage::_fill_entity_fields(int p_kind) {
 		}
 	}
 	updating_fields = false;
+	if (p_kind == KIND_PROP) {
+		_update_prop_rows();
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Prop NPCs and State Pages (Stage 4C.5 Part 3).
+
+// The active page's NPC preset idle frame (facing as the page or prop says), else the static Texture.
+Ref<Texture2D> StudioStoryPage::_make_prop_texture(const Dictionary &p_prop) const {
+	const Dictionary state = StudioPropPages::resolve(p_prop, switch_defaults);
+	const String preset_id = state["npc_preset"];
+	if (!preset_id.is_empty()) {
+		const String facing = String(state["facing"]).is_empty() ? String("right") : String(state["facing"]);
+		const Ref<Texture2D> idle = StudioNpc::make_idle_texture(StudioNpc::find_preset(npc_presets, preset_id), false, facing);
+		if (idle.is_valid()) {
+			return idle;
+		}
+	}
+	return _load_texture(_get_string(p_prop, "texture"));
+}
+
+// Facing and Passable show only with an NPC preset, Texture only without one.
+void StudioStoryPage::_update_prop_rows() {
+	const Dictionary prop = _get_entity(KIND_PROP, current_entity[KIND_PROP]);
+	const bool npc = !_get_string(prop, "npc_preset").is_empty();
+	const StoryFieldList list = _get_fields(KIND_PROP);
+	for (int i = 0; i < list.count && i < entity_widgets[KIND_PROP].size(); i++) {
+		const String key = list.fields[i].key;
+		if (key != "facing" && key != "passable" && key != "texture") {
+			continue;
+		}
+		const bool show = key == "texture" ? !npc : npc;
+		Node *cell = entity_widgets[KIND_PROP][i];
+		while (cell && cell->get_parent() && !Object::cast_to<GridContainer>(cell->get_parent())) {
+			cell = cell->get_parent();
+		}
+		GridContainer *grid = cell ? Object::cast_to<GridContainer>(cell->get_parent()) : nullptr;
+		if (!grid) {
+			continue;
+		}
+		Object::cast_to<Control>(cell)->set_visible(show);
+		const int index = cell->get_index();
+		Control *label = index > 0 ? Object::cast_to<Control>(grid->get_child(index - 1)) : nullptr;
+		if (label) {
+			label->set_visible(show);
+		}
+	}
+	const Variant pages = prop.get("pages", Array());
+	const int count = pages.get_type() == Variant::ARRAY ? Array(pages).size() : 0;
+	prop_pages_button->set_text(count == 0 ? TTR("State Pages...") : vformat(TTR("State Pages (%d)..."), count));
+}
+
+void StudioStoryPage::_edit_prop_pages() {
+	const Dictionary prop = _get_entity(KIND_PROP, current_entity[KIND_PROP]);
+	if (prop.is_empty()) {
+		return;
+	}
+	prop_pages_dialog->edit(prop.get("pages", Array()), false, vformat(TTR("State Pages - %s"), _get_string(prop, "id")), callable_mp(this, &StudioStoryPage::_prop_pages_done));
+}
+
+void StudioStoryPage::_prop_pages_done(const Array &p_pages) {
+	const int index = current_entity[KIND_PROP];
+	Dictionary prop = _get_entity(KIND_PROP, index);
+	if (!scene_open || prop.is_empty()) {
+		return;
+	}
+	if (p_pages.is_empty()) {
+		prop.erase("pages");
+	} else {
+		prop["pages"] = p_pages;
+	}
+	if (index < prop_textures.size()) {
+		prop_textures.write[index] = _make_prop_texture(prop);
+	}
+	entity_lists[KIND_PROP]->set_item_text(index, _entity_label(prop, KIND_PROP));
+	_update_prop_rows();
+	canvas->queue_redraw();
+	_scene_changed();
 }
 
 // ---------------------------------------------------------------------------
@@ -1783,8 +1934,11 @@ void StudioStoryPage::_set_entity_field(int p_kind, int p_field, const Variant &
 	}
 	const String key = _get_fields(p_kind).fields[p_field].key;
 	entity[key] = p_value;
-	if (p_kind == KIND_PROP && key == "texture" && current_entity[p_kind] < prop_textures.size()) {
-		prop_textures.write[current_entity[p_kind]] = _load_texture(p_value);
+	if (p_kind == KIND_PROP && current_entity[p_kind] < prop_textures.size()) {
+		prop_textures.write[current_entity[p_kind]] = _make_prop_texture(entity); // Texture, NPC Preset or Facing.
+	}
+	if (p_kind == KIND_PROP && key == "npc_preset") {
+		_update_prop_rows();
 	}
 	entity_lists[p_kind]->set_item_text(current_entity[p_kind], _entity_label(entity, p_kind));
 	canvas->queue_redraw();
@@ -1806,7 +1960,7 @@ void StudioStoryPage::_entity_toggled(bool p_pressed, int p_kind, int p_field) {
 
 void StudioStoryPage::_entity_option_selected(int p_index, int p_kind, int p_field) {
 	const StoryFieldSpec &field = _get_fields(p_kind).fields[p_field];
-	if (field.type == FIELD_CHARACTER || field.type == FIELD_SWITCH) {
+	if (field.type == FIELD_CHARACTER || field.type == FIELD_SWITCH || field.type == FIELD_NPC) {
 		OptionButton *option = Object::cast_to<OptionButton>(entity_widgets[p_kind][p_field]);
 		_set_entity_field(p_kind, p_field, String(option->get_item_metadata(p_index)));
 	} else {
@@ -2094,7 +2248,14 @@ void StudioStoryPage::_draw_props(bool p_in_front, real_t p_scale) {
 		const Rect2 rect = _get_prop_rect(i);
 		const Rect2 dest(rect.position * p_scale, rect.size * p_scale);
 		if (i < prop_textures.size() && prop_textures[i].is_valid()) {
-			canvas->draw_texture_rect(prop_textures[i], dest);
+			// The active State Page (by the Switches' defaults): NPC sprites face right and mirror for left,
+			// and a hidden prop is drawn faint so it can still be placed.
+			const Dictionary state = StudioPropPages::resolve(prop, switch_defaults);
+			Rect2 drawn = dest;
+			if (!String(state["npc_preset"]).is_empty() && String(state["facing"]) == "left") {
+				drawn.size.x = -drawn.size.x; // Mirrored over the same span, as in the Play tab.
+			}
+			canvas->draw_texture_rect(prop_textures[i], drawn, false, Color(1, 1, 1, bool(state["visible"]) ? 1.0 : 0.35));
 		} else {
 			canvas->draw_rect(dest, KIND_COLORS[KIND_PROP], false, 2 * EDSCALE); // No image yet.
 		}
@@ -2400,7 +2561,7 @@ void StudioStoryPage::_canvas_menu_id_pressed(int p_id) {
 			Array entities = _get_entities(clipboard_kind);
 			entities.push_back(entity);
 			if (clipboard_kind == KIND_PROP) {
-				prop_textures.push_back(_load_texture(_get_string(entity, "texture")));
+				prop_textures.push_back(_make_prop_texture(entity));
 			}
 			_rebuild_entity_list(clipboard_kind);
 			entity_tabs->set_current_tab(clipboard_kind);
@@ -2772,7 +2933,9 @@ StudioStoryPage::StudioStoryPage() {
 	prop_file_dialog->set_access(FileDialog::ACCESS_RESOURCES);
 	prop_file_dialog->add_filter("*.png", TTRC("PNG Images"));
 	prop_file_dialog->connect("file_selected", callable_mp(this, &StudioStoryPage::_file_selected));
-	entity_dialog->add_child(prop_file_dialog); // Exclusive windows can't stack from the main window.
+	entity_dialog->add_child(prop_file_dialog);
+	prop_pages_dialog = memnew(StudioPropPagesDialog);
+	entity_dialog->add_child(prop_pages_dialog); // Over the prop popup, like its file dialog. // Exclusive windows can't stack from the main window.
 
 	entity_delete_dialog = memnew(ConfirmationDialog);
 	entity_dialog->add_child(entity_delete_dialog);
@@ -2806,6 +2969,13 @@ StudioStoryPage::StudioStoryPage() {
 		field_box->hide();
 		dialog_body->add_child(field_box);
 		entity_field_boxes[kind] = field_box;
+		if (kind == KIND_PROP) {
+			prop_pages_button = memnew(Button);
+			prop_pages_button->set_text(TTRC("State Pages..."));
+			prop_pages_button->set_tooltip_text(TTRC("Pages switch this prop's visibility, facing and NPC preset by Switch, and give it Quick Talk lines on interact."));
+			prop_pages_button->connect(SceneStringName(pressed), callable_mp(this, &StudioStoryPage::_edit_prop_pages));
+			field_box->add_child(prop_pages_button);
+		}
 		if (kind == KIND_TRIGGER) {
 			edit_event_button = memnew(Button);
 			edit_event_button->set_text(TTRC("Edit Event"));
@@ -2857,7 +3027,8 @@ StudioStoryPage::StudioStoryPage() {
 				} break;
 				case FIELD_ENUM:
 				case FIELD_CHARACTER:
-				case FIELD_SWITCH: {
+				case FIELD_SWITCH:
+				case FIELD_NPC: {
 					OptionButton *option = memnew(OptionButton);
 					if (field.type == FIELD_ENUM) {
 						for (const String &item : String(field.options).split(",")) {

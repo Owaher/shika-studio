@@ -186,6 +186,9 @@ class StudioPlayPage : public HBoxContainer {
 	Vector<Ref<Texture2D>> layer_textures; // Scene: parallel to area["layers"].
 	Ref<Texture2D> tileset; // Map.
 	Vector<Ref<Texture2D>> prop_textures; // Scenes and maps: parallel to area["props"].
+	// Prop NPCs (Stage 4C.5 Part 3): the NPC presets and their sheets, loaded per area.
+	Array prop_npc_presets;
+	mutable HashMap<String, Ref<Texture2D>> npc_sheet_cache;
 	String player_id;
 	Vector2 player_position; // Scene: pixels (bottom-center). Map: pixels (feet, bottom-center).
 	String facing = "down"; // Map: down / up / left / right. Scene: left / right.
@@ -418,6 +421,14 @@ class StudioPlayPage : public HBoxContainer {
 	bool _is_map_blocked(const Vector2 &p_feet) const;
 	// Maps: the solid, shown cast members the player's feet box at p_feet would overlap.
 	Vector<String> _get_blocking_cast(const Vector2 &p_feet) const;
+	// Prop NPCs and Quick Talk (Stage 4C.5 Part 3, see STUDIO_SPEC.md, "Prop NPCs and State Pages").
+	Dictionary _get_prop_state(const Dictionary &p_prop) const; // The active State Page, by run_flags.
+	// The NPC sheet and idle frame a prop shows in p_state, or false for a static image (or none).
+	bool _get_prop_npc_frame(const Dictionary &p_state, Ref<Texture2D> &r_sheet, Rect2 &r_source) const;
+	Vector<int> _get_blocking_props(const Vector2 &p_feet) const; // Solid, shown prop NPCs the player's feet at p_feet would overlap.
+	int _find_talking_prop() const; // The nearest shown prop in reach whose page has Quick Talk lines, or -1.
+	void _start_prop_talk(int p_index);
+	void _start_quick_talk(const String &p_speaker, const Array &p_lines, const String &p_prop_id);
 	Rect2 _get_zone_rect(const Dictionary &p_zone) const;
 	bool _player_in_zone(const Dictionary &p_zone) const;
 	void _check_zones();
