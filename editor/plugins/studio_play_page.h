@@ -141,8 +141,16 @@ class StudioPlayPage : public HBoxContainer {
 		bool passable = false; // Maps: a solid cast member blocks the player (map "passable", or a collision command).
 	};
 
+	// Ambience walker styles (Stage 4D Part 2), rolled per walker from the area's ambience_behavior.
+	enum WalkerBehavior {
+		WALK_PASS_THROUGH, // From one off-screen side across the view and out the other side.
+		WALK_STROLL_PAUSE, // Into the view, a 1-3 s idle pause (looking around), then out.
+		WALK_DOOR_TO_DOOR, // Between an off-screen side and a door, fading at the doorway.
+	};
+
 	// A Tier 3 ambience walker (Stage 4C.5, see STUDIO_SPEC.md, "Ambience crowds"): drawn from an NPC
-	// preset, never solid and never interactive.
+	// preset, never solid and never interactive. Stage 4D Part 2: walkers only appear and vanish out of
+	// view (or fading at a door), never inside the camera rect.
 	struct Walker {
 		Dictionary preset;
 		Ref<Texture2D> sheet; // The preset's story sheet in scenes, RPG sheet on maps.
@@ -154,6 +162,28 @@ class StudioPlayPage : public HBoxContainer {
 		real_t speed = 0; // Pixels per second.
 		real_t pause = 0; // Seconds left standing before the next walk.
 		real_t phase = 0; // Animation offset, so walkers don't step in sync.
+		int behavior = WALK_PASS_THROUGH;
+		int stage = 1; // 0: walking to its stroll pause spot. 1: its last leg (out of view, or into a door).
+		bool fade_at_end = false; // Walking into a door: fades out when the path ends.
+		bool leaving = false; // The crowd changed or shrank: it goes as soon as it's out of view.
+		real_t alpha = 1;
+		real_t fade_rate = 0; // Alpha per second: + fading in at a door, - fading out.
+		real_t look_time = 0; // While paused: seconds to the next look-around turn (0: none).
+		real_t offscreen_time = 0; // Seconds spent out of view on its last leg.
+		Size2 size; // Sprite size in world pixels, for the off-screen tests.
+		Vector2 exit_dir; // Where it's heading; an exit spot that ended up in view is extended this way.
+	};
+
+	// Set Light / Ray color and intensity blends (Stage 4D Part 2).
+	struct LightBlend {
+		int list = 0; // 0: area["lights"], 1: area["god_rays"].
+		int index = -1;
+		Color from;
+		Color to;
+		real_t from_intensity = 1;
+		real_t to_intensity = 1;
+		real_t time = 0;
+		real_t duration = 0;
 	};
 
 	// A Quick Bubble or Emote Balloon over a character's head.
@@ -201,10 +231,16 @@ class StudioPlayPage : public HBoxContainer {
 	Dictionary run_quests; // Quest ID -> "started" / "advanced: <step>" / "complete" / "failed".
 	HashSet<String> fired_triggers; // "area:trigger" for `once` triggers that already ran.
 	HashSet<String> zones_inside; // "area:trigger" for tripwires the player is standing in.
+	HashSet<String> auto_armed; // "area:trigger" for autorun triggers that may still fire (Stage 4D Part 2).
 	String arrived_door; // The door the player arrived at; it can't fire until the player steps out of it.
 	String current_music;
 	real_t music_fade_time = 0; // `music` fade_out: seconds left, of music_fade_duration.
 	real_t music_fade_duration = 0;
+	// Stage 4D Part 2: the Database Music entry of the current track (volume and loop points).
+	real_t music_volume = 1;
+	bool music_loop = false;
+	real_t music_loop_start = 0;
+	real_t music_loop_end = 0; // 0: the track's end.
 
 	// Characters while the area is played.
 	HashMap<String, Actor> actors; // By character ID, from the area's placed cast.
@@ -213,10 +249,16 @@ class StudioPlayPage : public HBoxContainer {
 	// Ambience crowd: the walkers and the Set Ambience Crowd overrides (both reset when the area changes).
 	Vector<Walker> walkers;
 	String ambience_pool_override; // Empty keeps the area's pool.
-	int ambience_density_override = -1; // -1 keeps the area's density.
+	int ambience_density_override = -1; // -1 keeps the area's density range.
+	String ambience_behavior_override; // Empty keeps the area's ambience_behavior.
 	bool ambience_visible = true;
-	String ambience_signature; // "<pool>:<density>" of the crowd now walking, "" for none; a change respawns it.
-	Vector<Vector2> ambience_targets; // Scenes: x positions (room edges and doors). Maps: walkable edge and door cells.
+	String ambience_signature; // The pool of the crowd now walking, "" for none; a change sends walkers off.
+	Vector<Vector2> ambience_doors; // Feet positions of the area's doors (scenes and maps), for door_to_door.
+	Vector<Dictionary> ambience_pool_presets; // The pool's presets with a sheet for this mode...
+	Vector<Ref<Texture2D>> ambience_pool_sheets; // ...and those sheets.
+	int ambience_target_count = 0; // Rolled within ambience_density_min..max.
+	real_t ambience_spawn_timer = 0; // Seconds to the next off-screen spawn while below the target.
+	bool ambience_fill_now = true; // The area just loaded under its fade: the first crowd starts in place.
 	bool player_scripted = false; // A `move` of the player is running.
 	Vector2 player_target;
 	real_t player_speed = 0;
@@ -232,6 +274,11 @@ class StudioPlayPage : public HBoxContainer {
 	int event_choice_head = -1; // WAIT_CHOICE: the `choice` command's index in the top frame.
 	int event_choice_cancel = -1;
 	Array queued_triggers; // on_enter triggers of an area entered while an event was running.
+	Vector<LightBlend> light_blends;
+	// Atmosphere (blur, heat, grain): the area's values, then Set Atmosphere fades (Stage 4D Part 2).
+	real_t atmo_values[3] = {};
+	real_t atmo_targets[3] = {};
+	real_t atmo_rates[3] = {};
 
 	// Mood, shaders and screen effects (events blend them; they last until the area changes).
 	real_t mood_amounts[6] = {};
@@ -441,6 +488,8 @@ class StudioPlayPage : public HBoxContainer {
 	Dictionary door_titles; // Door ID -> the title of the area it's in, for door nameplates.
 	void _draw_light_layer();
 	void _draw_ray_layer();
+	bool _is_light_on(const Dictionary &p_light) const; // Stage 4D Part 2: "enabled" and Only When Switch.
+	Array _get_active_lights() const;
 	void _set_shake_transform(CanvasItem *p_layer) const; // The camera shake, for a layer over the canvas.
 
 	// Hover and click targets in Play: a shown cast member, a prop with Quick Talk, a door, or an
@@ -465,6 +514,9 @@ class StudioPlayPage : public HBoxContainer {
 	String reach_hint_text; // "Out of reach" note near the cursor after clicking something too far away.
 	Vector2 reach_hint_point;
 	real_t reach_hint_time = 0;
+	// After a dialogue closes, E / Enter / Space and clicks don't interact for a moment, so the press
+	// that ended the text can't also open a door or talk to someone.
+	real_t interact_block_time = 0;
 	void _draw_hud();
 	void _draw_play_nameplates(real_t p_scale);
 	Color _light_tint(const Vector2 &p_world) const; // Lights with Tint Characters, at a character's feet.
@@ -472,6 +524,7 @@ class StudioPlayPage : public HBoxContainer {
 	Rect2 _get_zone_rect(const Dictionary &p_zone) const;
 	bool _player_in_zone(const Dictionary &p_zone) const;
 	void _check_zones();
+	bool _check_autorun(); // Stage 4D Part 2: true when an autorun trigger started something.
 	void _interact();
 	void _fire_trigger(const Dictionary &p_trigger, bool p_force);
 	void _take_exit(const Dictionary &p_exit);
@@ -497,11 +550,22 @@ class StudioPlayPage : public HBoxContainer {
 	void _update_event_waits(double p_delta);
 	void _update_actors(double p_delta);
 	// Ambience crowd (Stage 4C.5).
-	String _get_ambience_signature(String &r_pool, int &r_density) const;
+	String _get_ambience_signature(String &r_pool) const;
+	void _get_ambience_settings(int &r_min, int &r_max, real_t &r_spawn_min, real_t &r_spawn_max, String &r_behavior) const;
 	void _reset_ambience();
 	void _update_ambience(double p_delta);
-	void _spawn_walkers(const String &p_pool, int p_density);
-	void _plan_walker(Walker &r_walker);
+	// Stage 4D Part 2: off-screen walker lifecycle.
+	bool _load_ambience_pool(const String &p_pool);
+	void _collect_ambience_doors();
+	Rect2 _get_view_rect() const; // The world rect the camera shows.
+	real_t _ambience_margin() const; // Extra world pixels around the view that still count as visible.
+	bool _walker_visible(const Walker &p_walker) const;
+	Vector2i _feet_cell(const Vector2 &p_feet) const;
+	bool _pick_offscreen_point(const Size2 &p_size, int p_side, Vector2 &r_feet) const;
+	bool _make_walker(Walker &r_walker, bool p_in_place, const String &p_behavior);
+	bool _plan_walker_exit(Walker &r_walker);
+	bool _plan_walker_stroll(Walker &r_walker);
+	bool _step_walker(Walker &r_walker, double p_delta); // True when the walker is gone.
 	bool _is_walkable(int p_x, int p_y) const;
 	Vector<Vector2> _find_map_path(const Vector2i &p_from, const Vector2i &p_to) const;
 	void _draw_walkers(real_t p_scale);
@@ -519,6 +583,9 @@ class StudioPlayPage : public HBoxContainer {
 
 	// Dialogue.
 	void _start_dialogue(const String &p_dialogue_id);
+	bool _is_free_walk_dialogue() const;
+	void _close_free_walk_dialogue(const String &p_reason);
+	bool _check_free_walk_exits();
 	void _show_message(const String &p_text);
 	void _end_dialogue();
 	void _advance();

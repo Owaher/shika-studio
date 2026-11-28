@@ -356,6 +356,9 @@ Array StudioDialogueEditor::list_dialogues() {
 		entry["title"] = title.is_empty() ? file.get_basename() : title;
 		entry["path"] = path;
 		entry["notes"] = data.is_empty() ? TTR("(This file can't be read.)") : _get_string(data, "notes");
+		// An older file's own lock_movement (the Dialogue tab's checkbox before it moved to the command).
+		const Variant lock = data.get("lock_movement", true);
+		entry["lock_movement"] = lock.get_type() == Variant::BOOL ? bool(lock) : true;
 		const Variant script = data.get("script", Array());
 		entry["script"] = script.get_type() == Variant::ARRAY ? Array(script) : Array();
 		entry["folder"] = _get_string(data, "folder");
@@ -599,12 +602,10 @@ void StudioDialogueEditor::_open_dialogue_file(const String &p_path) {
 	// Rebuilt in spec key order, then any unknown keys. An older file's "id" and "scene_id" are left
 	// out, so they disappear on the next save (see STUDIO_SPEC.md, "Dialogue format decisions").
 	const Dictionary loaded = json->get_data();
-	const Variant lock = loaded.get("lock_movement", true);
 	const String file_title = _get_string(loaded, "title");
 	dialogue = Dictionary();
 	dialogue["schema_version"] = loaded.get("schema_version", DIALOGUE_SCHEMA_VERSION);
 	dialogue["title"] = file_title.is_empty() ? p_path.get_file().get_basename() : file_title;
-	dialogue["lock_movement"] = lock.get_type() == Variant::BOOL ? bool(lock) : true;
 	dialogue["notes"] = _get_string(loaded, "notes");
 	dialogue["script"] = loaded.get("script", Array());
 	const Array keys = loaded.keys();
@@ -639,7 +640,6 @@ void StudioDialogueEditor::_create_dialogue(const String &p_title) {
 	dialogue = Dictionary();
 	dialogue["schema_version"] = DIALOGUE_SCHEMA_VERSION;
 	dialogue["title"] = p_title;
-	dialogue["lock_movement"] = true;
 	dialogue["notes"] = "";
 	dialogue["script"] = script;
 	dialogue["created"] = StudioFolders::now(); // For the Most Recent sort.
@@ -778,12 +778,238 @@ bool StudioDialogueEditor::_save_dialogue() {
 	return true;
 }
 
+// ---------------------------------------------------------------------------
+// Script export and re-import (Stage 4D Part 2, see STUDIO_SPEC.md, "Script export and re-import").
+// Each exported line carries its script line number ([L012] in .txt, <!-- L012 --> in .md), so a
+// proofread file maps back line by line. Commands and choices (lines starting with "@" other than "@ "
+// headers) are always kept from the original script, whatever the file says.
+
+static bool _dlg_is_protected(const String &p_line) {
+	const String text = p_line.strip_edges();
+	return text.begins_with("@") && !text.begins_with("@ ");
+}
+
+static String _dlg_line_id(int p_index) {
+	return "L" + String::num_int64(p_index + 1).pad_zeros(3);
+}
+
+static String _dlg_export(const Dictionary &p_dialogue, const PackedStringArray &p_lines, bool p_markdown) {
+	PackedStringArray out;
+	const String title = p_dialogue.get("title", String());
+	const String notes = p_dialogue.get("notes", String());
+	if (p_markdown) {
+		out.push_back("# " + title);
+		out.push_back("");
+		for (const String &note : notes.split("\n", false)) {
+			out.push_back("_" + note.strip_edges() + "_");
+		}
+		out.push_back("");
+		out.push_back("<!-- " + TTR("Shika Studio script. Edit the text and keep each Lnnn marker. Lines in backticks are commands and choices: re-import keeps them from the original.") + " -->");
+		out.push_back("<!-- shika-script -->");
+		out.push_back("");
+		for (int i = 0; i < p_lines.size(); i++) {
+			const String line = p_lines[i];
+			const String text = line.strip_edges();
+			const String marker = "<!-- " + _dlg_line_id(i) + " -->";
+			String body;
+			if (text.is_empty()) {
+				body = String();
+			} else if (text.begins_with("@ ")) {
+				body = "## " + text.substr(2).strip_edges();
+			} else if (text.begins_with("#")) {
+				body = "> " + text.substr(1).strip_edges();
+			} else if (_dlg_is_protected(text)) {
+				body = "`" + text + "`";
+			} else {
+				const int colon = text.find(":");
+				const String speaker = colon > 0 ? text.substr(0, colon).strip_edges() : String();
+				// "Speaker: text" (a speaker name has no spaces outside its [Expression]).
+				if (!speaker.is_empty() && !speaker.get_slicec('[', 0).strip_edges().contains(" ") && !speaker.get_slicec('[', 0).strip_edges().is_empty()) {
+					body = "**" + speaker + ":** " + text.substr(colon + 1).strip_edges();
+				} else {
+					body = text;
+				}
+			}
+			out.push_back(body.is_empty() ? marker : body + "  " + marker);
+			out.push_back("");
+		}
+	} else {
+		out.push_back("#! " + TTR("Shika Studio script export. Edit the text after each [Lnnn] marker and keep the markers."));
+		out.push_back("#! " + TTR("Lines marked ~ are commands and choices: re-import keeps them from the original script."));
+		out.push_back("#! Title: " + title);
+		for (const String &note : notes.split("\n", false)) {
+			out.push_back("#! Notes: " + note.strip_edges());
+		}
+		for (int i = 0; i < p_lines.size(); i++) {
+			const String line = p_lines[i];
+			const String marker = "[" + _dlg_line_id(i) + "]";
+			if (line.strip_edges().is_empty()) {
+				out.push_back(marker);
+			} else {
+				out.push_back(marker + (_dlg_is_protected(line) ? " ~ " : " ") + line.strip_edges());
+			}
+		}
+	}
+	return String("\n").join(out) + "\n";
+}
+
+// One line of an exported file: false for export header lines. r_id is the 0-based script line it
+// came from (-1: a line the writer added); r_text is in script syntax again.
+static bool _dlg_parse_line(const String &p_raw, bool p_markdown, int &r_id, String &r_text) {
+	r_id = -1;
+	String raw = p_raw.strip_edges(false, true);
+	if (p_markdown) {
+		const int at = raw.rfind("<!-- L");
+		if (at >= 0) {
+			const int close = raw.find("-->", at);
+			const String digits = close > at ? raw.substr(at + 6, close - at - 6).strip_edges() : String();
+			if (digits.is_valid_int()) {
+				r_id = digits.to_int() - 1;
+				raw = raw.substr(0, at).strip_edges(false, true);
+			}
+		}
+		String text = raw.strip_edges();
+		if (r_id < 0 && text.is_empty()) {
+			return false; // Spacing between paragraphs.
+		}
+		if (text.begins_with("## ")) {
+			text = "@ " + text.substr(3).strip_edges();
+		} else if (text.begins_with("> ") || text == ">") {
+			text = "# " + text.substr(1).strip_edges();
+		} else if (text.begins_with("`") && text.ends_with("`") && text.length() >= 2) {
+			text = text.substr(1, text.length() - 2);
+		} else if (text.begins_with("**")) {
+			const int close = text.find(":**", 2);
+			if (close > 2) {
+				text = text.substr(2, close - 2).strip_edges() + ": " + text.substr(close + 3).strip_edges();
+			}
+		}
+		r_text = text;
+		return true;
+	}
+	if (raw.begins_with("#!")) {
+		return false;
+	}
+	if (raw.begins_with("[L")) {
+		const int close = raw.find("]");
+		const String digits = close > 2 ? raw.substr(2, close - 2) : String();
+		if (digits.is_valid_int()) {
+			r_id = digits.to_int() - 1;
+			raw = raw.substr(close + 1);
+		}
+	} else if (raw.strip_edges().is_empty()) {
+		return false;
+	}
+	String text = raw.strip_edges();
+	if (text.begins_with("~ ") || text == "~") {
+		text = text.substr(1).strip_edges();
+	}
+	r_text = text;
+	return true;
+}
+
+// Merges a proofread export into p_original. Text lines take the file's wording, in the file's order;
+// commands and choices keep their original text, and any the file dropped go back after the line
+// before them. A file with no markers at all replaces the script (the older plain-text import).
+static PackedStringArray _dlg_reimport(const PackedStringArray &p_original, const String &p_file_text, bool p_markdown, String &r_report) {
+	PackedStringArray file_lines = p_file_text.replace("\r\n", "\n").split("\n");
+	if (p_markdown) {
+		// Everything above the <!-- shika-script --> marker is the export's header.
+		for (int i = 0; i < file_lines.size(); i++) {
+			if (file_lines[i].strip_edges() == "<!-- shika-script -->") {
+				file_lines = file_lines.slice(i + 1);
+				break;
+			}
+		}
+	}
+	bool has_markers = false;
+	for (const String &raw : file_lines) {
+		int id = -1;
+		String text;
+		has_markers = has_markers || (_dlg_parse_line(raw, p_markdown, id, text) && id >= 0);
+	}
+	if (!has_markers) {
+		r_report = TTR("No line markers found, so the whole script was replaced by the file.");
+		PackedStringArray plain;
+		for (const String &raw : p_file_text.replace("\r\n", "\n").split("\n")) {
+			plain.push_back(raw);
+		}
+		while (!plain.is_empty() && plain[plain.size() - 1].strip_edges().is_empty()) {
+			plain.resize(plain.size() - 1);
+		}
+		return plain;
+	}
+	struct OutLine {
+		int origin = -1;
+		String text;
+	};
+	Vector<OutLine> out;
+	Vector<bool> seen;
+	seen.resize(p_original.size());
+	seen.fill(false);
+	int changed = 0;
+	int added = 0;
+	int kept_commands = 0;
+	for (const String &raw : file_lines) {
+		int id = -1;
+		String text;
+		if (!_dlg_parse_line(raw, p_markdown, id, text)) {
+			continue;
+		}
+		OutLine line;
+		if (id >= 0 && id < p_original.size() && !seen[id]) {
+			seen.write[id] = true;
+			line.origin = id;
+			if (_dlg_is_protected(p_original[id])) {
+				line.text = p_original[id]; // Commands and choices never change from a text file.
+				kept_commands += text.strip_edges() != p_original[id].strip_edges() ? 1 : 0;
+			} else {
+				line.text = text;
+				changed += text.strip_edges() != p_original[id].strip_edges() ? 1 : 0;
+			}
+		} else {
+			line.text = text; // A line the writer added (or a repeated marker).
+			added++;
+		}
+		out.push_back(line);
+	}
+	// Commands and choices the file left out go back in, after the closest earlier original line.
+	int restored = 0;
+	int removed = 0;
+	for (int i = 0; i < p_original.size(); i++) {
+		if (seen[i]) {
+			continue;
+		}
+		if (!_dlg_is_protected(p_original[i])) {
+			removed++;
+			continue;
+		}
+		int at = 0;
+		for (int o = 0; o < out.size(); o++) {
+			if (out[o].origin >= 0 && out[o].origin < i) {
+				at = o + 1;
+			}
+		}
+		OutLine line;
+		line.origin = i;
+		line.text = p_original[i];
+		out.insert(at, line);
+		restored++;
+	}
+	PackedStringArray result;
+	for (const OutLine &line : out) {
+		result.push_back(line.text);
+	}
+	r_report = vformat(TTR("%d lines changed, %d added, %d removed. Commands and choices kept as they were (%d edited in the file were ignored, %d missing ones restored)."), changed, added, removed, kept_commands, restored);
+	return result;
+}
+
 void StudioDialogueEditor::_export_pressed() {
 	if (!dialogue_open) {
 		return;
 	}
 	file_action = FILE_EXPORT_TXT;
-	file_dialog->set_title(TTRC("Export Script as Text"));
+	file_dialog->set_title(TTRC("Export Script (.txt or .md)"));
 	file_dialog->set_file_mode(FileDialog::FILE_MODE_SAVE_FILE);
 	file_dialog->set_current_dir(ProjectSettings::get_singleton()->globalize_path(DIALOGUE_DIR));
 	file_dialog->set_current_file(slugify_title(dialogue["title"]) + ".txt");
@@ -795,22 +1021,24 @@ void StudioDialogueEditor::_import_pressed() {
 		return;
 	}
 	file_action = FILE_IMPORT_TXT;
-	file_dialog->set_title(TTRC("Import Script from Text"));
+	file_dialog->set_title(TTRC("Re-Import a Proofread Script"));
 	file_dialog->set_file_mode(FileDialog::FILE_MODE_OPEN_FILE);
 	file_dialog->set_current_dir(ProjectSettings::get_singleton()->globalize_path(DIALOGUE_DIR));
 	file_dialog->popup_file_dialog();
 }
 
 void StudioDialogueEditor::_file_selected(const String &p_path) {
+	const bool markdown = p_path.get_extension().to_lower() == "md";
+	const PackedStringArray lines = script_edit->get_text().split("\n");
 	if (file_action == FILE_EXPORT_TXT) {
-		// The text file holds exactly the script lines, so exporting and importing again changes nothing.
+		// Every line carries its line marker, so re-importing an untouched export changes nothing.
 		Error err = OK;
 		Ref<FileAccess> file = FileAccess::open(p_path, FileAccess::WRITE, &err);
-		if (file.is_null() || !file->store_string(script_edit->get_text())) {
+		if (file.is_null() || !file->store_string(_dlg_export(dialogue, lines, markdown))) {
 			EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't write %s (error %d)."), p_path, file.is_null() ? err : ERR_FILE_CANT_WRITE));
 			return;
 		}
-		_set_status(vformat(TTR("Exported the script to %s."), p_path));
+		_set_status(vformat(TTR("Exported the script to %s (%d lines)."), p_path, lines.size()));
 	} else {
 		Error err = OK;
 		const String text = FileAccess::get_file_as_string(p_path, &err);
@@ -818,9 +1046,11 @@ void StudioDialogueEditor::_file_selected(const String &p_path) {
 			EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't read %s (error %d)."), p_path, err));
 			return;
 		}
-		script_edit->set_text(text.replace("\r\n", "\n"));
+		String report;
+		const PackedStringArray merged = _dlg_reimport(lines, text, markdown, report);
+		script_edit->set_text(String("\n").join(merged));
 		_script_changed();
-		_set_status(vformat(TTR("Imported %s. Press Save All (Ctrl+S) to keep it."), p_path));
+		_set_status(vformat(TTR("Re-imported %s: %s Press Save All (Ctrl+S) to keep it."), p_path.get_file(), report));
 	}
 }
 
@@ -838,7 +1068,6 @@ void StudioDialogueEditor::_fill_fields() {
 	}
 	updating_fields = true;
 	title_edit->set_text(dialogue["title"]);
-	lock_movement_check->set_pressed_no_signal(dialogue["lock_movement"]);
 	notes_edit->set_text(dialogue["notes"]);
 	const PackedStringArray lines = Variant(dialogue["script"]);
 	clean_script_text = String("\n").join(lines);
@@ -974,14 +1203,6 @@ void StudioDialogueEditor::_notes_changed() {
 		dialogue["notes"] = notes;
 		_set_dirty(true);
 	}
-}
-
-void StudioDialogueEditor::_lock_movement_toggled(bool p_pressed) {
-	if (updating_fields || !dialogue_open) {
-		return;
-	}
-	dialogue["lock_movement"] = p_pressed;
-	_set_dirty(true);
 }
 
 void StudioDialogueEditor::_script_changed() {
@@ -1742,15 +1963,15 @@ StudioDialogueEditor::StudioDialogueEditor() {
 	HBoxContainer *text_buttons = memnew(HBoxContainer);
 	left->add_child(text_buttons);
 	export_button = memnew(Button);
-	export_button->set_text(TTRC("Export .txt"));
+	export_button->set_text(TTRC("Export Script..."));
 	export_button->set_h_size_flags(SIZE_EXPAND_FILL);
-	export_button->set_tooltip_text(TTRC("Save the script as plain text for proofreading."));
+	export_button->set_tooltip_text(TTRC("Save the script as .txt or .md for proofreading. Each line keeps a marker so Re-Import Script can map edits back."));
 	export_button->connect(SceneStringName(pressed), callable_mp(this, &StudioDialogueEditor::_export_pressed));
 	text_buttons->add_child(export_button);
 	import_button = memnew(Button);
-	import_button->set_text(TTRC("Import .txt"));
+	import_button->set_text(TTRC("Re-Import Script..."));
 	import_button->set_h_size_flags(SIZE_EXPAND_FILL);
-	import_button->set_tooltip_text(TTRC("Replace the script with a proofread text file. Nothing is saved until you press Save All (Ctrl+S)."));
+	import_button->set_tooltip_text(TTRC("Merge a proofread .txt or .md export back in: headers, notes and spoken lines take the file's text; commands and choices stay as they are. Nothing is saved until you press Save All (Ctrl+S)."));
 	import_button->connect(SceneStringName(pressed), callable_mp(this, &StudioDialogueEditor::_import_pressed));
 	text_buttons->add_child(import_button);
 
@@ -1792,10 +2013,6 @@ StudioDialogueEditor::StudioDialogueEditor() {
 	title_edit->set_tooltip_text(TTRC("The Title is this dialogue's ID: events find it by Title. It's saved as res://dialogue/<title_in_snake_case>.json."));
 	title_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioDialogueEditor::_title_changed));
 	add_info(TTRC("Title"), title_edit);
-	lock_movement_check = memnew(CheckBox);
-	lock_movement_check->set_text(TTRC("Player can't move during this dialogue"));
-	lock_movement_check->connect(SceneStringName(toggled), callable_mp(this, &StudioDialogueEditor::_lock_movement_toggled));
-	add_info(TTRC("Lock Movement"), lock_movement_check);
 
 	Label *notes_label = memnew(Label);
 	notes_label->set_text(TTRC("Notes / Outline"));
@@ -1935,6 +2152,7 @@ StudioDialogueEditor::StudioDialogueEditor() {
 	file_dialog = memnew(EditorFileDialog);
 	file_dialog->set_access(FileDialog::ACCESS_FILESYSTEM); // Proofreading copies can live outside the project.
 	file_dialog->add_filter("*.txt", TTRC("Text Files"));
+	file_dialog->add_filter("*.md", TTRC("Markdown Files"));
 	file_dialog->connect("file_selected", callable_mp(this, &StudioDialogueEditor::_file_selected));
 	add_child(file_dialog);
 

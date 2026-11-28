@@ -121,7 +121,6 @@ class StudioDialogueEditor : public HBoxContainer {
 	// Center column: dialogue info and script.
 	Control *editor_column = nullptr;
 	LineEdit *title_edit = nullptr;
-	CheckBox *lock_movement_check = nullptr;
 	TextEdit *notes_edit = nullptr; // The outline shown in the Event Manager's dialogue picker.
 	TextEdit *script_edit = nullptr;
 
@@ -203,7 +202,6 @@ class StudioDialogueEditor : public HBoxContainer {
 	void _rebuild_outline();
 	void _title_changed(const String &p_text);
 	void _notes_changed();
-	void _lock_movement_toggled(bool p_pressed);
 	void _script_changed();
 	void _script_gui_input(const Ref<InputEvent> &p_event);
 	void _outline_selected();

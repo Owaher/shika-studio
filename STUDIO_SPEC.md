@@ -41,7 +41,7 @@ Scene format decisions (resolved 2026-11-25)
 - `start`: the scene's single start point, `{ "x", "y", "walk_in_steps" }`. Doors bring the player to other doors (see "Universal doors"), so there are no other spawn points. An older file's `spawns` loads as `start` (the spawn named `start`, else the first); the rest are dropped on save, and the status line says so.
 - The **Spawns** tab (under Cast, Spawns, Exits & Triggers, in both the Story and Maps tabs) always holds exactly one entry, **Player**, which edits `start`. It has no `Insert +` row, so no other spawn (such as `spawn_1`) can be made. Its popup has no Delete button, and the Delete key does nothing on it. Both canvases draw it as a green `Player` marker.
 - `exits` (doors): `id` (the Door ID, see "Universal doors"), `type` (`door`, `screen_edge` or `locked`), `x`, `y`, `width`, `height`, `target_door`, `locked_message`, `transition` (`fade` or `video`), and `transition_video` (the video path when `transition` is `video`).
-- `triggers`: `id`, `type` (`tripwire`, `interact` or `on_enter`), `x`, `y`, `width`, `height`, `event_id` (runs `res://events/<event_id>.json`), `once`. The trigger popup's button is **Edit Event**. An older trigger with only `dialogue_id` still plays that dialogue in the Play tab, and Edit Event on it creates an event holding one Dialogues & Text command for that dialogue.
+- `triggers`: `id`, `type` (`tripwire`, `interact`, `on_enter` or `auto`; see "Autorun triggers"), `x`, `y`, `width`, `height`, `event_id` (runs `res://events/<event_id>.json`), `once`. The trigger popup's button is **Edit Event**. An older trigger with only `dialogue_id` still plays that dialogue in the Play tab, and Edit Event on it creates an event holding one Dialogues & Text command for that dialogue.
 
 Universal doors (resolved 2026-11-26)
 - Every exit in every scene and map is a door with a Door ID that is unique across the whole installment, following `<installment>_ch<NN>_door_<slug>` (for example `rm_ch01_door_dorm_to_hall`). Saving refuses a Door ID already used by another scene or map.
@@ -64,7 +64,7 @@ Dialogue format decisions (resolved 2026-11-25, revised 2026-11-26)
 - The Dialogue tab holds conversations only: what is said, by whom, with which face, voice and timing. Anything that changes the world (flags, camera, music, screen effects, movement, area changes) belongs to an event.
 - **Title is the dialogue's ID.** There is no separate Dialogue ID or Scene ID field. Titles are unique ignoring case (for example `Dorm Wake-Up`). Events and the Play tab find a dialogue by matching its `title` (ignoring case and surrounding spaces).
 - Each dialogue is saved as tab-indented JSON at `res://dialogue/<slug>.json`, where the slug is the title in lowercase with each run of characters other than `a-z` and `0-9` replaced by one `_`, trimmed of `_` at both ends (`Dorm Wake-Up` becomes `dorm_wake_up.json`; an empty slug becomes `untitled`). Two titles with the same slug can't both exist; saving says which dialogue already uses it.
-- Fields: `schema_version: 1`, `title`, `lock_movement` (default true), `notes` (the outline shown in the Event Manager's picker), and `script` (an array of script lines). Unknown keys survive a save. An older file's `id` and `scene_id` are dropped on its next save.
+- Fields: `schema_version: 1`, `title`, `notes` (the outline shown in the Event Manager's picker), and `script` (an array of script lines). Unknown keys survive a save. An older file's `id` and `scene_id` are dropped on its next save. Lock Movement moved to the Dialogues & Text command (see "Lock Movement"): new files no longer get `lock_movement`, and an older file's `lock_movement` is kept as-is and used only by commands saved without their own.
 - Renaming a title moves the file to the new slug (the old file is removed only after the new one is written) and the status line lists how many events still name the old title.
 - Lookups for older references (a trigger's `dialogue_id`) match the title first and then the file name without `.json`, so files from before this change keep working until they are renamed.
 - Script syntax, one line per entry:
@@ -100,11 +100,12 @@ Event format decisions (resolved 2026-11-26)
 - `commands` is a flat array, run top to bottom. Each entry is `{ "cmd": "<name>", ...parameters }`. Blocks are written flat, as in RPG Maker, and the editor works out their indentation:
   - `if` ... optional `else` ... `end`
   - `choice` ... one `when` per option (`{ "cmd": "when", "index": n }`) ... `end`
+  - `random_branch` ... one `when` per branch (`index` 0-3) ... `end` (Stage 4D Part 2)
   - On load, an `else`, `when` or `end` that doesn't fit its block is kept as a comment, and a block without `end` gets one at the end of the list. The status line lists each repair, and the event counts as edited so saving keeps the repairs.
 - Missing parameters load with their defaults. An unknown `cmd` is kept as-is, shown in grey and skipped by the Play tab.
 - Commands and their parameters. Coordinates use the area's units: scene pixels (bottom-center) or map tiles. `who` is `player`, a `character_id`, or a display name, matched like dialogue speakers. `frames` count at 60 fps; `wait` (true or false) makes the event wait for the command to finish.
   1. Dialogue & Text
-     - `dialogue` (Dialogues & Text...): `title`. Plays the dialogue with that Title.
+     - `dialogue` (Dialogues & Text...): `title`, `lock_movement` (bool, default true). Plays the dialogue with that Title. With `lock_movement` false the player can walk while it's open (see "Lock Movement"). The row adds `[player can walk]` when it's off.
      - `choice` (Show Choice Branch...): `options` (2-6 labels), `cancel` (-1 for none, or the option index that Esc picks).
      - `bubble` (Show Quick Bubble...): `who`, `text`, `frames` (default 120). A short line over a character's head, no dialogue box.
   2. Progression & Flags
@@ -114,6 +115,7 @@ Event format decisions (resolved 2026-11-26)
      - `item` (Give / Take Item...): `item_id`, `action` (`give` or `take`), `count` (default 1).
   3. Flow Control
      - `if` (If Condition...): `kind` (`flag`, `counter`, `item` or `quest`), `key`, `op` (`==`, `!=`, `>=`, `<=`, `>` or `<`), `value`, `has_else` (adds the `else` row).
+     - `random_branch` (Random Branch...): `branches` (2-4, default 2), `weight_1` ... `weight_4` (0-1000, default 50 each; only the first `branches` count). Play picks one branch with probability weight / total and runs its `when` rows' commands, then carries on after `end`. Its `When` rows read `When [Random n: p%]`. Lowering Branches refuses while a removed branch still holds commands (like Show Choices). All weights 0 is refused in the popup and is an error in the Problem Checker.
      - `common_event` (Run Common Event...): `event_id`. Runs that event, then carries on. An event can't run itself, even indirectly.
      - `wait` (Wait...): `frames` (default 60).
      - `stop` (Stop Event): ends this event.
@@ -124,6 +126,8 @@ Event format decisions (resolved 2026-11-26)
      - `shader` (Set Shader Effect...): `effect` (`vignette`, `fog`, `dust`, `rain`, `color_grade` or `glow`), `enabled`, `amount` (0.0-1.0), `frames`.
      - `fade` (Fade Screen Out/In): `direction` (`out` or `in`), `frames` (default 30), `color` (default black).
      - `tint` (Tint/Flash Screen...): `mode` (`tint` or `flash`), `color`, `frames`, `wait`.
+     - `set_light` (Set Light / Ray...): `target` (a light or god ray ID; the picker lists every ID in `res://scenes` and `res://maps`), `enabled` (default true), `change_color` (default false) and `color`, `intensity` (-1, the default, keeps it; 0-2 otherwise), `frames` (0: at once; otherwise color and intensity blend over that many frames). It changes every light and ray with that ID in the current area until the area changes. See "Lights and god rays".
+     - `set_atmosphere` (Set Atmosphere...): `blur`, `heat`, `grain` (0.0-1.0 each), `seconds` (fade time, 0-30, default 1). Fades the atmosphere from its current values; the area's own values come back when the area changes. See "Atmosphere effects".
   5. Characters & Movement
      - `move` (Move Character / Player...): `who`, `x`, `y`, `speed` (1-6), `wait`.
      - `set_position` (Set Character Position...): `who`, `x`, `y`, `facing`.
@@ -131,11 +135,11 @@ Event format decisions (resolved 2026-11-26)
      - `emote` (Show Emote Balloon...): `who`, `balloon` (`exclamation`, `question`, `music`, `heart`, `anger`, `sweat`, `frustration`, `silence`, `light` or `zzz`), `wait`.
      - `visibility` (Show / Hide Character...): `who`, `visible`.
      - `collision` (Set Character Collision...): `who`, `passable` (default true). See "Cast collision".
-     - `ambience` (Set Ambience Crowd...): `pool`, `density`, `visible`. See "Ambience crowds".
+     - `ambience` (Set Ambience Crowd...): `pool`, `density`, `visible`, `behavior`. See "Ambience crowds".
   6. Audio, Cutscenes & Transitions
      - `change_area` (Change Area (Door Transfer)...): `door_id`. Moves the player to that door, like walking through it.
-     - `music` (Play/Fade Music...): `action` (`play` or `fade_out`), `path`, `frames`.
-     - `sfx` (Play SFX...): `path`, `volume` (0.0-1.0, default 1.0).
+     - `music` (Play/Fade Music...): `action` (`play` or `fade_out`), `path`, `frames`. The popup has Browse... and a dropdown of Database > Music entries (picking one fills in its path). A track with a Database entry plays at its volume and honours its loop points.
+     - `sfx` (Play SFX...): `path`, `volume` (0.0-1.0, default 1.0). Browse... starts in `res://sfx`, and a dropdown lists Database > SFX entries.
      - `cutscene` (Play Cutscene Video...): `path` (an `.ogv` in `res://cutscenes`), `skippable`.
      - `minigame` (Start Minigame...): `minigame_id`. Logged only until minigames exist.
      - `save_screen` (Open Save Screen) and `title_screen` (Return to Title). Logged only until saves and menus exist.
@@ -200,7 +204,7 @@ Map format decisions (resolved 2026-11-25)
 - `props`: `id`, `texture` (a PNG path), `x`, `y` (pixels), `scale` (0.05-10.0, default 1.0), `above_player` (drawn over the player, for "walk behind" areas). Whether props get their own collision is still open.
 - `start`: the map's single start point, `{ "x", "y", "facing" }`. Older `spawns` load as in scenes.
 - `exits` (doors): `id` (the Door ID), `x`, `y`, `width`, `height`, `target_door`, `locked_message`, `transition` (`fade` or `video`), and `transition_video` (the video path when `transition` is `video`).
-- `triggers`: `id`, `type` (`tripwire`, `interact` or `on_enter`), `x`, `y`, `width`, `height`, `event_id`, `once`, as in scenes.
+- `triggers`: `id`, `type` (`tripwire`, `interact`, `on_enter` or `auto`), `x`, `y`, `width`, `height`, `event_id`, `once`, as in scenes.
 
 Mode switching
 - Sidescroller and RPG switch through doors and area changes; both are story-capable
@@ -239,20 +243,26 @@ Database
 - Entries with readable IDs (for example `rm_ch01_scene_dorm_room`)
 
 Database decisions (resolved 2026-11-26, Stage 4A)
-- The **Database** tab manages five registries, all in `res://data/`. Characters stay on the Characters tab; Music is later.
+- The **Database** tab manages nine registries, all in `res://data/`. Characters stay on the Characters tab.
   1. **Flags** (`flags.json`, `flags`): each entry has `id`, `default` (bool) and `description`.
   2. **Counters** (`flags.json`, `counters`): each entry has `id`, `default` (integer) and `description`.
   3. **Items** (`items.json`): `{ "schema_version": 1, "items": [ { "id", "name", "icon" (optional PNG path), "description", "key_item" (bool) } ] }`.
   4. **Quests** (`quests.json`): `{ "schema_version": 1, "quests": [ { "id", "title", "description", "steps": [ { "id", "text" } ] } ] }`. Steps are ordered.
   5. **Mood Presets** (`mood_presets.json`): `{ "schema_version": 1, "presets": [ { "id", "builtin", "vignette", "fog", "dust", "rain", "color_grade", "glow" } ] }`, each effect `{ "enabled": bool, "amount": 0.0-1.0 }`. The four built-ins (`neutral`, `warm_evening`, `sterile_white`, `cold_blizzard`) are always listed, can be adjusted but not renamed or deleted, and fall back to Studio's defaults when the file doesn't have them. Custom presets are added and removed freely. Built-ins keep their color tint in the Play tab; custom presets tint white.
+  6. **Music** (`music.json`, Stage 4D Part 2): `{ "schema_version": 1, "tracks": [ { "id", "name", "path", "volume" (0-1, default 1), "loop" (default true), "loop_start" (seconds, default 0), "loop_end" (seconds; 0, the default, means the track's end), "description" } ] }`. The fields have inline **Play**, **Play from Loop Start** and **Stop** buttons; the preview honours the loop points. In Play, a track with an entry (matched by path) plays at its volume and, with Loop on, jumps back to `loop_start` when it reaches `loop_end` (or its end).
+  7. **SFX** (`sfx.json`): `{ "schema_version": 1, "sounds": [ { "id", "name", "path", "volume", "description" } ] }`, with Play and Stop.
+  8. **Custom Shaders** (`shaders.json`): `{ "schema_version": 1, "shaders": [ { "id", "name", "path" (a `.gdshader`), "params" (`name = value` lines, applied as uniforms by the Stage 5 runtime), "description" } ] }`.
+  9. **Prop Library** (`prop_library.json`): `{ "schema_version": 1, "props": [ { "id", "name", "texture", "display_name", "npc_preset", "scale" (default 1), "passable" (default false), "description" } ] }`. Story and Maps place them with **Place from Library...** (see "Prop Library").
+- New IDs in Music, SFX, Custom Shaders and the Prop Library are `<installment>_<kind>_<NN>` (`rm_music_01`, `rm_sfx_01`, `rm_shader_01`, `rm_prop_01`). Their files are written only once they have edits, and missing fields load with their defaults.
 - `flags.json` keeps its existing shape so every reader still works: `flags` maps each flag ID to its default (`{ "rm_ch01_met_nova": false }`) and `counters` maps each counter ID to its default integer. Descriptions sit beside them in `descriptions`: `{ "flags": { "<id>": "text" }, "counters": { "<id>": "text" } }`. Other keys in the file (such as `_comment` and `_example`) survive a save.
 - IDs are lowercase letters, digits and `_`, not starting with a digit, unique within their registry (and step IDs unique within their quest). The naming rule is `<installment>_ch<NN>_<kind>_<slug>` by convention, as a reminder only.
-- Layout, in framed `HSplitContainer` columns: the registry list (Flags, Counters, Items, Quests, Mood Presets) on the left; that registry's entries with `Insert +` in the center; the selected entry's fields on the right. Numbers use slider + SpinBox pairs. The red Delete button asks first with a `ConfirmationDialog`. A quest's steps have their own list with + Step, Remove (asks first), Up and Down.
+- Layout, in framed `HSplitContainer` columns: the registry list (Switches, Variables, Items, Quests, Mood Presets, Music, SFX, Custom Shaders, Prop Library) on the left; that registry's entries with `Insert +` in the center; the selected entry's fields on the right. Numbers use slider + SpinBox pairs. The red Delete button asks first with a `ConfirmationDialog`. A quest's steps have their own list with + Step, Remove (asks first), Up and Down.
 - Saving goes through Save All (Ctrl+S) and the tab shows ` *` with unsaved edits, like the other tabs. Saving refuses invalid or duplicate IDs, shows why, and Save All stops on the Database tab.
 - Other tabs read the registries when they're shown, so new entries appear in their pickers without restarting.
 
 Event Manager database pickers (resolved 2026-11-26, Stage 4A)
 - The parameter popups of Control Switches (`flag`), Control Variables (`counter`), Update Quest (`quest_id`, and `step` from the chosen quest's steps), Give / Take Item (`item_id`), If Condition (`key`, listing flags, counters, items or quests to match the chosen `kind`) and Set Mood Preset (`preset`, built-in and custom presets) have a **Pick...** dropdown filled from the Database registries beside a text box. Typing an ID that isn't in the Database yet is still allowed.
+- Stage 4D Part 2: Play/Fade Music and Play SFX have a Database dropdown next to Browse..., and the Story and Maps **Music** field has a **Database...** dropdown of Music entries; picking one fills in the path. The dropdown lists jump to an entry as you type its first letters.
 - The Story tab's Mood preset dropdown lists the built-in and custom presets; choosing one copies its effect values into the scene's `mood`. A scene whose preset was deleted keeps its effect values and shows the preset name as missing.
 
 Playtest and testing
@@ -312,6 +322,10 @@ Problem Checker decisions (resolved 2026-11-26, Stage 4B)
 - A **Problems** button in the top Studio bar scans `res://scenes`, `res://maps`, `res://events`, `res://dialogue`, `res://data`, `res://cutscenes` and `res://characters` and opens a list of errors (red) and warnings (yellow), with the count on the button.
 - Errors: a `target_door` no scene or map has; a Door ID used in more than one area; a trigger whose `event_id` has no event file; a `dialogue` command naming a Title no dialogue has; a dialogue without a Title; a texture, audio or video path that doesn't exist; an event whose blocks don't close (`else` / `when` / `end` out of place, or a block with no `end`); a JSON file that can't be read.
 - Warnings: an unknown `[Expression]` or `:VoiceTag:` for a speaker who is a known character; a trigger with neither `event_id` nor `dialogue_id`; a switch used in an event or dialogue that isn't in the Database; an older exit with only `target_scene` / `target_id`.
+- Stage 4D Part 2 adds:
+  - errors: a Random Branch whose weights are all 0; a Database Music, SFX or Shader entry with no file or a missing one, and a Prop Library texture that's missing
+  - warnings: a light or god ray with no ID, or an ID used twice in one area; a light or ray whose Only When Switch isn't in the Database; an autorun trigger with Once off and no Switch condition (it runs on every entry); a Display Name over 40 characters or with a line break; a prop whose `library_id` is no longer in the Prop Library; an ambience pool with no NPC presets; a Set Light / Ray whose ID no scene or map has; Music Loop End not after Loop Start; a Custom Shader path that isn't a `.gdshader`
+- The Problems window has two tabs: **Problems**, and **Chapter Manifest** (see "Chapter Manifest & Notes Index").
 - Double-clicking a problem switches to its tab and opens the file (and selects the entity, command row or dialogue line where there is one). **Rescan** runs it again.
 - Export for Windows, macOS, Linux, and web (one-click export is not required)
 
@@ -377,11 +391,11 @@ Studio-wide search (resolved 2026-11-28, Stage 4C)
 - Opening a result switches to its tab and shows it, the same way as the Problem Checker: the area (and a door's, trigger's or prop's popup), the event at that command row, the dialogue with the caret on that line, the character, or the Switch / Variable in the Database. A tab with unsaved edits to another file asks first or says so, as with the Problem Checker.
 
 Conditional visibility (resolved 2026-11-28, Stage 4C)
-- Placed cast, props and triggers, in both scenes and maps, have two optional fields: `condition_switch` (a Switch ID; empty means always) and `condition_state` (`on`, the default, or `off`). Their popups show them as **Only When Switch** (a dropdown with **(always)** first, then the Database's Switches; an ID missing from the Database is kept and marked) and **Switch Is** (on / off).
+- Placed cast, props, triggers, lights and god rays (Stage 4D Part 2), in both scenes and maps, have two optional fields: `condition_switch` (a Switch ID; empty means always) and `condition_state` (`on`, the default, or `off`). Their popups show them as **Only When Switch** (a dropdown with **(always)** first, then the Database's Switches; an ID missing from the Database is kept and marked) and **Switch Is** (on / off).
 - Files keep the two keys only when `condition_switch` is set, so existing scenes and maps save unchanged. Lists and canvas labels show a set condition after the entry, as `[<switch> ON]` or `[<switch> OFF]`.
 - In the Play tab, checked against the playtest's current Switches (Database defaults, overrides, test presets, events, choices and loaded saves):
   - cast members and props are drawn only while their condition matches. An event's `visibility` command still hides or shows a cast member, and both must allow it.
-  - triggers run only while their condition matches: `on_enter` when the area loads, `interact` on E / Enter / Space, and `tripwire` while the player is inside. A tripwire whose Switch changes while the player stands in it fires then. `once` still counts per playtest.
+  - triggers run only while their condition matches: `on_enter` when the area loads, `auto` once the area has faded in (see "Autorun triggers"), `interact` on E / Enter / Space, and `tripwire` while the player is inside. A tripwire whose Switch changes while the player stands in it fires then. `once` still counts per playtest.
 - The Story and Maps editors always show every entity, whatever its condition.
 
 Cast collision (resolved 2026-11-28, Stage 4C)
@@ -434,18 +448,28 @@ Cast tiers and NPC presets (resolved 2026-11-28, Stage 4C.5)
 Ambience crowds (resolved 2026-11-28, Stage 4C.5)
 - Scenes and maps have optional area fields:
   - `ambience_pool` (an NPC preset pool)
-  - `ambience_density` (0-20, default 6)
+  - `ambience_density_min` / `ambience_density_max` (0-20, default 6 / 6): the range of walkers Play aims for at once (Stage 4D Part 2). An older file's single `ambience_density` loads as both ends and is replaced by the pair on the next save.
+  - `ambience_spawn_min` / `ambience_spawn_max` (0.5-30 seconds, default 2 / 6): the random wait before another walker enters while the crowd is below its target
+  - `ambience_behavior`: `mixed` (the default, not written), `pass_through`, `stroll_pause` or `door_to_door`
   - `ambience_switch` / `ambience_state` (`on` or `off`)
-- They're edited in an **Ambience Crowd** section: Pool (a dropdown with **(none)** first, then every pool in `npc_presets.json`), Density, **Only When Switch** and **Switch Is**. The section sits on the Story tab after Scene & Audio and on the Maps tab after Map Settings.
+- They're edited in an **Ambience Crowd** section: Pool (a dropdown with **(none)** first, then every pool in `npc_presets.json`), **Density Min**, **Density Max**, **Spawn Every Min (s)**, **Spawn Every Max (s)**, **Behavior**, **Only When Switch** and **Switch Is**. Moving one end of a range past the other drags the other end along, and saving always writes min <= max. The section sits on the Story tab after Scene & Audio and on the Maps tab after Map Settings.
 - Files keep these keys only while a pool is chosen, and the Switch keys only while a Switch is chosen, so older files save unchanged. A pool or Switch that's gone is kept and marked in its dropdown.
-- In Play, while the crowd is on (a pool is set, the density is above 0, the Switch condition matches and no event hid it), the area gets that many walkers:
+- In Play, while the crowd is on (a pool is set, Density Max is above 0, the Switch condition matches and no event hid it):
   - each walker picks a random preset of the pool that has a sheet for the mode (story sheet in scenes, RPG sheet on maps), one of its tints and a size in its scale range
-  - they play the preset's walk and idle animations, never block the player or the cast, can't be interacted with, and draw behind the cast and the player
-  - Scenes: they stand on the floor line (`floor_y`) and walk left and right between the room's edges and its doors (at least 120 px each trip), pausing 0.5-3 s at each stop.
-  - Maps: they start on random walkable cells and walk to walkable edge cells and door cells, taking the shortest path around blocked cells (4-direction steps), pausing at each stop. A map with no walkable edge or door cells uses random open cells.
-  - A pool with no usable presets, or a map with no walkable cells, logs an error and spawns nobody.
-- The crowd respawns when its pool, density, Switch condition or visibility changes, and starts over when the area changes.
-- `ambience` (Set Ambience Crowd..., Characters & Movement): `pool` (empty keeps the area's pool; a picker lists every pool), `density` (-1, the default, keeps the area's; 0-20 otherwise), `visible` (default true; false hides the crowd). An event can start a crowd in an area that has none by naming a pool; the density is the area's, or 6. The overrides last until the area changes.
+  - they play the preset's walk and idle animations, never block the player or the cast, can't be interacted with, and draw behind the cast and the player. Scenes keep them on the floor line (`floor_y`); maps walk them along the shortest 4-direction path around blocked cells.
+  - A pool with no usable presets logs an error and spawns nobody.
+- Off-screen lifecycle (Stage 4D Part 2). The visible rect is the live camera view in world pixels: the camera position (which follows the player plus `camera_offset_x` / `camera_offset_y`) and the view size divided by the effective zoom (`camera_zoom` times any Camera Zoom), grown by a margin (48 px in scenes, 3/4 of a tile on maps) and tested against each walker's whole sprite.
+  - A walker never appears or vanishes inside that rect. New walkers start just outside it (scenes: past the left or right edge; maps: a walkable cell 1-4 cells beyond any edge of the view) or fade in (0.5 s) on a doorway. They leave by walking until they're fully outside it, or by fading out on a doorway.
+  - When an area loads, the first crowd (a target rolled in Density Min..Max) is placed across the area while the screen is still black from the fade, already heading somewhere. After that, while fewer walkers are out than the target, one more enters after a random Spawn Every Min..Max wait, and the target is re-rolled in the range, so the crowd ebbs and flows.
+  - When the pool, visibility or Switch condition changes, or the density drops, the walkers that are out leave out of view (they're never removed on screen), and the new crowd builds up from off-screen.
+  - A walker whose exit point ended up inside the view (the camera moved) keeps walking further out. One that has spent 25 s out of view on its last leg is removed.
+  - On a map that fits entirely inside the view there's no off-screen cell, so walkers only come and go through doors, fading.
+- Behaviors, per walker (Mixed rolls 50% Pass Through, 30% Stroll & Pause, 20% Door to Door; Door to Door needs a door, else it's Pass Through):
+  - `pass_through`: from just outside one side, across the view and out the other side.
+  - `stroll_pause`: walks to a spot 15-85% across the view, stands 1-3 s in its idle animation, turning to look around, then walks on out of view the way it was heading.
+  - `door_to_door`: from off-screen to a door, where it fades out; or (half of them) fades in at a door and walks off-screen.
+  - Doors are the area's exits other than `screen_edge` ones (map doors need a walkable center cell).
+- `ambience` (Set Ambience Crowd..., Characters & Movement): `pool` (empty keeps the area's pool; a picker lists every pool), `density` (-1, the default, keeps the area's range; 0-20 sets both ends), `visible` (default true; false sends the crowd off-screen), `behavior` (`area`, the default, keeps the area's; or `mixed`, `pass_through`, `stroll_pause`, `door_to_door`). An event can start a crowd in an area that has none by naming a pool; the density is the area's, or 6. The overrides last until the area changes.
 
 Prop NPCs and State Pages (resolved 2026-11-28, Stage 4C.5 Part 3)
 - Placed props in scenes and maps have optional fields:
@@ -497,6 +521,7 @@ Lights and god rays (resolved 2026-11-28, Stage 4D Part 1)
   - `style`: `smooth` (the default: a smooth falloff to zero at the radius), `warm_glow` (a wide exponential halo that warms toward its edge) or `spotlight` (an even pool with a soft rim)
   - `flicker_speed` (0-10) and `flicker_amount` (0-1), both default 0
   - `affect_characters` (**Tint Characters**, default on)
+  - `condition_switch` / `condition_state` (**Only When Switch** / **Switch Is**, Stage 4D Part 2; written only while a Switch is set)
 - God rays shine from (x, y), and new ones in scenes start at the top. Fields:
   - `id` (`ray_<n>`), `x`, `y`
   - `angle` (degrees from straight down, -180 to 180, positive leans right, default 15)
@@ -504,6 +529,7 @@ Lights and god rays (resolved 2026-11-28, Stage 4D Part 1)
   - `color` (default `fff2c0`), `intensity` (0-2, default 0.7) and `shimmer` (0-1, default 0.3: a slow pulse, as through moving leaves)
   - `softness` (0.1-2.0, default 1.0): softer sides and a longer fade
   - `dust` (0-1, default 0.4): light streaks down the shaft and floating motes
+  - `condition_switch` / `condition_state`, as for lights
 - Rendering: lights and rays are drawn per pixel by shaders, add-blended, the same in the Story and Maps previews and in Play. There are two layers over the view, rays and then lights, under the atmosphere overlay.
   - Each light or ray is one quad, with its settings packed into the quad's UVs.
   - Lights: the style's falloff plus a soft hotspot in the middle, with no banding.
@@ -513,6 +539,8 @@ Lights and god rays (resolved 2026-11-28, Stage 4D Part 1)
   - Lights and rays shake with the camera.
   - Lights flicker by `flicker_speed` / `flicker_amount`.
   - A light with Tint Characters tints the cast members, prop NPCs, ambience walkers and player standing inside its radius toward its color, by up to 60%, strongest at the center and weighted by intensity and flicker.
+  - Stage 4D Part 2: a light or ray is drawn (and tints) only while its Only When Switch matches the playtest's Switches and a Set Light / Ray hasn't turned it off (`enabled`). Set Light / Ray edits the area's in-memory copy, so leaving and re-entering the area restores the file's values.
+- Editors (Stage 4D Part 2): a light or ray whose Switch condition is off with the Database's default Switches draws at 25% strength, so it's still visible to place.
 
 Play mouse controls (resolved 2026-11-28, Stage 4D Part 1)
 - The first click on the game view only takes keyboard focus ("Click here to control the player"). After that, left-clicks act:
@@ -527,6 +555,51 @@ Atmosphere effects (resolved 2026-11-28, Stage 4D Part 1)
 - Scenes and maps have `atmo_blur`, `atmo_heat` and `atmo_grain` (0-1, default 0, written only above 0). They're edited as **Blur**, **Heat Shimmer** and **Film Grain** in an **Atmosphere** section, after Scene & Audio on Story and Map Settings on Maps.
 - A screen-texture shader overlay redraws the view: Blur softens it (mipmap blur), Heat Shimmer wobbles it like rising air, and Film Grain adds moving noise. It runs over the Story and Maps canvases as a preview and over the Play view. It's hidden while all three are 0.
 - In Play, it sits above the world and the lights but under the HUD (fades, nameplates and the focus hint).
+- Stage 4D Part 2: Play starts each area at its own three values; **Set Atmosphere** fades each one to its new value over `seconds` (0 changes it at once).
+
+Lock Movement (resolved 2026-11-28, Stage 4D Part 2 follow-up)
+- Lock Movement is a checkbox in the Events tab's Dialogues & Text picker (under the Title list), saved as the command's `lock_movement` (default true). The Dialogue tab no longer has it.
+- Older files:
+  - A `dialogue` command without `lock_movement` uses its dialogue file's `lock_movement`, else true. The picker opens showing that value, and OK writes it into the command.
+  - A trigger with only `dialogue_id` (no event) uses the dialogue file's value, as before.
+- Play, with Lock Movement off:
+  - The player walks in Story and Maps while the dialogue box is open, although the event that showed it is waiting on it. A dialogue `@choice` (and an event's Show Choices) still holds the player until it's picked.
+  - E / Enter / Space and left-clicks only advance the text; they never open doors, fire interact triggers or start Quick Talk. For 0.25 s after any dialogue closes, interacting is ignored, so the press that ended the text can't also interact.
+  - Tripwire, autorun and interact triggers wait until the dialogue closes. A tripwire the player is still standing in then fires.
+  - Walking into a screen-edge exit (or any other area change) closes the dialogue first and skips the rest of its event, so nothing from it runs in the next area. The log says so.
+  - Hover nameplates and point-and-click stay off while the box is open.
+
+Autorun triggers (resolved 2026-11-28, Stage 4D Part 2)
+- Trigger Type `auto` (**Autorun on Area Enter**) in Story and Maps, next to `tripwire` (walk-in, "touch"), `interact` and `on_enter`. Its zone size doesn't matter.
+- In Play, every `auto` trigger is armed when the area loads (loading a save slot arms none, like `on_enter`). Once the fade-in has finished and no dialogue, choice, cutscene, video transition or event is running, the first armed `auto` trigger (in list order) whose Only When Switch passes starts its event. The others wait their turn: they're checked again each frame after that event ends.
+- `once` (the default) keeps it to one run per playtest. With Once off, it runs once per area entry, and re-arms whenever its Switch condition stops passing, so flipping the Switch off and on starts it again. It never re-runs on its own while its condition keeps passing, so it can't loop.
+- Difference from `on_enter`: `on_enter` fires during the area load, under the black fade, and only then; `auto` waits for the screen to settle and can run later when its Switch turns on.
+
+Prop Library (resolved 2026-11-28, Stage 4D Part 2)
+- The Props tab in Story and Maps has **Place from Library...** under Insert +. It lists Database > Prop Library entries; picking one inserts a prop like Insert + (in the middle of the view) and copies the entry's `texture`, `display_name`, `npc_preset`, `scale` and `passable` (empty values are skipped). The prop also gets `library_id`, the entry's ID, which Search shows and the Problem Checker checks. It's an ordinary prop afterwards: editing the library entry doesn't change props already placed.
+
+Script export and re-import (resolved 2026-11-28, Stage 4D Part 2)
+- The Dialogue tab's **Export Script...** saves the open script as `.txt` or `.md` (by the file name chosen) for proofreading:
+  - `.txt`: `#!` header lines (title, notes, instructions), then one line per script line as `[L001] <line>`. Commands and choices (lines starting with `@` other than `@ ` headers) are marked `[L004] ~ @choice ...`.
+  - `.md`: `# <Title>`, the notes in italics, a `<!-- shika-script -->` marker, then each line followed by `<!-- L001 -->`: `@ Header` as `## Header`, `# Note: text` as `> Note: text`, `Speaker: text` as `**Speaker:** text`, commands and choices in backticks.
+- **Re-Import Script...** merges a proofread export back into the open script:
+  - each marked line takes the file's text, in the file's order (so lines can be reordered); unmarked non-empty lines are new lines; marked lines missing from the file are removed
+  - commands and choices always keep their original text, wherever the file has them; ones missing from the file go back after the closest earlier original line
+  - the dialogue's Title, notes and file are unchanged; the status line reports lines changed, added and removed, and commands kept or restored
+  - a file with no markers at all (the older plain export) replaces the script, as before
+  - nothing is saved until Save All (Ctrl+S)
+- An export re-imported unchanged gives back the same script.
+
+Assets tab (resolved 2026-11-28, Stage 4D Part 2)
+- Under the installment folder list (which now includes `res://sfx`, `res://props` and `res://shaders`), **Import Assets**:
+  - **Route to**: Auto (by file type and name), `characters/`, `backgrounds/`, `props/`, `music/`, `sfx/` or `cutscenes/`. Auto sends `.ogv` to `cutscenes/`, `.gdshader` to `shaders/`, `.wav` and audio named `sfx...`, `_sfx`, `se_`, `click` or `step` to `sfx/`, other audio to `music/`, images named `char`, `portrait`, `sprite`, `npc` or `_rpg` to `characters/`, `prop`, `item` or `icon` to `props/`, and other images to `backgrounds/`.
+  - **Import Files...** picks files anywhere on disk and copies them in. An existing file is kept and the copy gets `_2`, `_3`, ... unless **Overwrite** is on. The editor's file system rescans so the files import. The list shows each file's result.
+- **Scan Unused Assets** lists the images, audio, videos and shaders in the asset folders (and `res://shaders`) that no JSON file in `res://scenes`, `res://maps`, `res://events`, `res://dialogue` or `res://data` mentions, by full path or file name, with their sizes. It's a report only: nothing is deleted, and code or `.tres` references aren't scanned.
+
+Chapter Manifest & Notes Index (resolved 2026-11-28, Stage 4D Part 2)
+- The Problems window's **Chapter Manifest** tab groups the installment by chapter: a scene's or map's `chapter` (else the `_ch<NN>_` in its ID), and an event's or dialogue's ID or file name. Items with no chapter are listed last.
+- Each chapter lists its scenes and maps (door, trigger, autorun, light and god ray counts), events (command counts) and dialogues (section and spoken-line counts), then a **Notes Index**: dialogue `# Note:` lines, dialogue notes, event notes and event Comment commands.
+- Double-clicking a row opens it on its tab (and the line or command for notes). It refreshes with Rescan.
 
 Story camera guides (resolved 2026-11-28, Stage 4D Part 1)
 - **Camera Guides** under the Story preview, with **Horizon Y** (0-1080 px, default 420), draws editor-only aids:
@@ -592,7 +665,6 @@ Story camera guides (resolved 2026-11-28, Stage 4D Part 1)
 - Final choice for the web export (cutting web was your decision; recheck if the decision changes).
 - RPG map: whether props have their own collision or only tiles do.
 - Where minigame IDs come from for event commands (typed as text until minigames exist). Quest, item, counter, flag and mood-preset IDs come from the Database tab (Stage 4A).
-- Whether a dialogue's `lock_movement` still matters once every dialogue is started by an event (events already lock movement while they run).
 - Cutscene export toolchain: DaVinci Resolve to .ogv (FFmpeg settings to verify before the first cutscene).
 
 ## Status

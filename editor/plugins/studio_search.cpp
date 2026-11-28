@@ -116,9 +116,9 @@ void StudioSearch::_index_areas() {
 			target["path"] = path;
 			_add_row(is_scene ? TTR("Scene") : TTR("Map"), title.is_empty() ? id : vformat("%s  (%s)", title, id), path, id + " " + title + " " + _search_string(data, "folder"), target);
 
-			// Doors, triggers and props open their popup; cast members just open the area.
-			const char *kind_keys[] = { "exits", "triggers", "props" };
-			const String kind_labels[] = { TTR("Door"), TTR("Trigger"), TTR("Prop") };
+			// Doors, triggers, props, lights and god rays open their popup; cast members just open the area.
+			const char *kind_keys[] = { "exits", "triggers", "props", "lights", "god_rays" };
+			const String kind_labels[] = { TTR("Door"), TTR("Trigger"), TTR("Prop"), TTR("Light"), TTR("God Ray") };
 			for (int e = 0; e < int(std_size(kind_keys)); e++) {
 				const Array entities = _search_array(data, kind_keys[e]);
 				for (int i = 0; i < entities.size(); i++) {
@@ -133,9 +133,22 @@ void StudioSearch::_index_areas() {
 						extra = door_target.is_empty() ? String() : " -> " + door_target;
 					} else if (e == 1) {
 						const String event_id = _search_string(entity, "event_id");
-						extra = event_id.is_empty() ? String() : " -> " + event_id;
+						const String type = _search_string(entity, "type");
+						extra = (type == "auto" ? String(" [autorun]") : String()) + (event_id.is_empty() ? String() : " -> " + event_id);
+					} else if (e == 2) {
+						const String library = _search_string(entity, "library_id");
+						extra = " " + _search_string(entity, "texture").get_file() + (library.is_empty() ? String() : " [library " + library + "]");
 					} else {
-						extra = " " + _search_string(entity, "texture").get_file();
+						extra = " " + _search_string(entity, "color");
+					}
+					// Stage 4D Part 2: Display Names and Switch conditions are searchable too.
+					const String display_name = _search_string(entity, "display_name");
+					if (!display_name.is_empty()) {
+						extra += " \"" + display_name + "\"";
+					}
+					const String condition = _search_string(entity, "condition_switch");
+					if (!condition.is_empty()) {
+						extra += vformat(" [%s %s]", condition, _search_string(entity, "condition_state") == "off" ? "OFF" : "ON");
 					}
 					Dictionary entity_target = target.duplicate();
 					entity_target["kind_key"] = kind_keys[e];
@@ -255,6 +268,26 @@ void StudioSearch::_index_database() {
 			target["registry"] = registries[r];
 			target["entry_id"] = id;
 			_add_row(labels[r], note.is_empty() ? id : vformat("%s  (%s)", id, note), FLAGS_PATH, id + " " + note, target);
+		}
+	}
+	// Stage 4D Part 2: the list registries (Items, Quests, Music, SFX, Custom Shaders, Prop Library).
+	const StudioDatabasePage::Registry lists[] = { StudioDatabasePage::REG_ITEMS, StudioDatabasePage::REG_QUESTS, StudioDatabasePage::REG_MUSIC, StudioDatabasePage::REG_SFX, StudioDatabasePage::REG_SHADERS, StudioDatabasePage::REG_PROPS };
+	const String list_labels[] = { TTR("Item"), TTR("Quest"), TTR("Music"), TTR("SFX"), TTR("Shader"), TTR("Library Prop") };
+	for (int r = 0; r < int(std_size(lists)); r++) {
+		const Array rows = StudioDatabasePage::list_entries(lists[r]);
+		for (int i = 0; i < rows.size(); i++) {
+			const Dictionary row = rows[i];
+			const String id = _search_string(row, "id");
+			String name = _search_string(row, "name");
+			if (name.is_empty()) {
+				name = _search_string(row, "title");
+			}
+			const String file = _search_string(row, lists[r] == StudioDatabasePage::REG_PROPS ? "texture" : (lists[r] == StudioDatabasePage::REG_ITEMS ? "icon" : "path"));
+			Dictionary target;
+			target["tab"] = "database";
+			target["registry"] = int(lists[r]);
+			target["entry_id"] = id;
+			_add_row(list_labels[r], name.is_empty() ? id : vformat("%s  (%s)", name, id), file.is_empty() ? String("res://data") : file, id + " " + name + " " + file + " " + _search_string(row, "description"), target);
 		}
 	}
 }

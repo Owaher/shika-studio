@@ -45,6 +45,7 @@ class LineEdit;
 class OptionButton;
 class PopupMenu;
 class TextEdit;
+class CheckBox;
 class StudioFolderTree;
 class Tree;
 class TreeItem;
@@ -89,6 +90,10 @@ public:
 		PARAM_OPTIONS, // Choice labels, one per line.
 		PARAM_COLOR,
 		PARAM_POOL, // An NPC preset pool tag, with a picker from npc_presets.json (Stage 4C.5).
+		// Stage 4D Part 2.
+		PARAM_LIGHT, // A light or god ray ID, with a picker of every ID placed in res://scenes and res://maps.
+		PARAM_MUSIC, // A music path, with Browse and a picker from the Database's Music registry.
+		PARAM_SFX, // An SFX path, with Browse and a picker from the Database's SFX registry.
 	};
 
 	struct ParamSpec {
@@ -159,6 +164,7 @@ private:
 	PackedStringArray mood_ids;
 	PackedStringArray who_names; // "player", then each character's display name (or ID).
 	PackedStringArray event_ids;
+	PackedStringArray light_ids; // Stage 4D Part 2: every light and god ray ID in scenes and maps.
 	Array dialogues; // StudioDialogueEditor::list_dialogues().
 
 	PendingAction pending_action = PENDING_NONE;
@@ -207,6 +213,7 @@ private:
 	ItemList *picker_list = nullptr;
 	TextEdit *picker_notes_view = nullptr; // Read-only, scrollable.
 	TextEdit *picker_script_view = nullptr;
+	CheckBox *picker_lock_check = nullptr; // The command's lock_movement.
 	int picker_edit_index = -1; // -1: inserting at insert_at.
 
 	ConfirmationDialog *discard_dialog = nullptr;

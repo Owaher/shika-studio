@@ -42,6 +42,7 @@
 #include "editor/editor_main_screen.h"
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
+#include "editor/plugins/studio_assets_page.h"
 #include "editor/plugins/studio_characters_page.h"
 #include "editor/plugins/studio_npc_generator.h"
 #include "editor/plugins/studio_cutscenes_page.h"
@@ -799,6 +800,9 @@ static constexpr const char *INSTALLMENT_FOLDERS[] = {
 	"res://dialogue",
 	"res://events",
 	"res://music",
+	"res://sfx", // Stage 4D Part 2: Assets import presets and the Database's SFX, Shaders and Prop Library.
+	"res://props",
+	"res://shaders",
 	"res://cutscenes",
 	"res://scenes",
 	"res://maps",
@@ -1022,6 +1026,11 @@ Control *StudioEditorPlugin::_create_assets_page() {
 	open_folder_button->set_h_size_flags(Control::SIZE_SHRINK_BEGIN);
 	open_folder_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEditorPlugin::_open_project_folder));
 	assets_page->add_child(open_folder_button);
+
+	// Stage 4D Part 2: import presets and Scan Unused Assets.
+	StudioAssetsPage *assets_tools = memnew(StudioAssetsPage);
+	assets_tools->set_v_size_flags(Control::SIZE_EXPAND_FILL);
+	assets_page->add_child(assets_tools);
 
 	return assets_page;
 }

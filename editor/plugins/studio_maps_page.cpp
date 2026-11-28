@@ -42,6 +42,7 @@
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
 #include "editor/plugins/studio_database_page.h"
+#include "scene/gui/popup_menu.h"
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc: pools, presets and idle frames.
 #include "editor/plugins/studio_prop_pages.h"
 #include "editor/plugins/studio_canvas_fx.h"
@@ -161,7 +162,7 @@ static const MapFieldSpec EXIT_FIELDS[] = {
 static const MapFieldSpec TRIGGER_FIELDS[] = {
 	{ "id", TTRC("ID"), FIELD_TEXT, 0, 0, 0, "" },
 	{ "display_name", TTRC("Display Name"), FIELD_TEXT, 0, 0, 0, "" }, // Stage 4D: hover nameplates; empty uses the ID.
-	{ "type", TTRC("Type"), FIELD_ENUM, 0, 0, 0, "tripwire,interact,on_enter" },
+	{ "type", TTRC("Type"), FIELD_ENUM, 0, 0, 0, "tripwire,interact,on_enter,auto" }, // Stage 4D Part 2: auto = Autorun on Area Enter.
 	{ "x", TTRC("Tile X"), FIELD_INT, 0, MAX_MAP_SIZE - 1, 0, "" },
 	{ "y", TTRC("Tile Y"), FIELD_INT, 0, MAX_MAP_SIZE - 1, 0, "" },
 	{ "width", TTRC("Width (tiles)"), FIELD_INT, 1, MAX_MAP_SIZE, 1, "" },
@@ -185,6 +186,8 @@ static const MapFieldSpec LIGHT_FIELDS[] = {
 	{ "flicker_speed", TTRC("Flicker Speed"), FIELD_FLOAT, 0, 10, 0, "" },
 	{ "flicker_amount", TTRC("Flicker Amount"), FIELD_FLOAT, 0, 1, 0, "" },
 	{ "affect_characters", TTRC("Tint Characters"), FIELD_BOOL, 0, 0, 1, "" }, // Play tints cast, prop NPCs, walkers and the player inside the radius.
+	{ "condition_switch", TTRC("Only When Switch"), FIELD_SWITCH, 0, 0, 0, "" }, // Stage 4D Part 2: empty means always.
+	{ "condition_state", TTRC("Switch Is"), FIELD_ENUM, 0, 0, 0, "on,off" },
 };
 
 static const MapFieldSpec RAY_FIELDS[] = {
@@ -199,6 +202,8 @@ static const MapFieldSpec RAY_FIELDS[] = {
 	{ "shimmer", TTRC("Shimmer"), FIELD_FLOAT, 0, 1, 0.3, "" },
 	{ "softness", TTRC("Softness"), FIELD_FLOAT, 0.1, 2, 1, "" }, // Softer sides and a longer fade above 1.
 	{ "dust", TTRC("Dust"), FIELD_FLOAT, 0, 1, 0.4, "" }, // Streaks and floating motes in the shaft.
+	{ "condition_switch", TTRC("Only When Switch"), FIELD_SWITCH, 0, 0, 0, "" }, // Stage 4D Part 2: empty means always.
+	{ "condition_state", TTRC("Switch Is"), FIELD_ENUM, 0, 0, 0, "on,off" },
 };
 
 struct MapFieldList {
@@ -541,6 +546,9 @@ static String _map_to_text(const Dictionary &p_map) {
 
 static constexpr int DEFAULT_AMBIENCE_DENSITY = 6; // Stage 4C.5: walkers when a pool is first chosen.
 static constexpr int MAX_AMBIENCE_DENSITY = 20;
+static constexpr double DEFAULT_AMBIENCE_SPAWN_MIN = 2.0; // Stage 4D Part 2: seconds between off-screen spawns.
+static constexpr double DEFAULT_AMBIENCE_SPAWN_MAX = 6.0;
+static constexpr const char *AMBIENCE_BEHAVIORS[] = { "mixed", "pass_through", "stroll_pause", "door_to_door" };
 
 // Optional condition (Stage 4C, see STUDIO_SPEC.md, "Conditional visibility"): placed cast, props and
 // triggers can show (or run) only while a Switch is ON or OFF. Shown after the entry's label.
@@ -554,7 +562,7 @@ static String _condition_suffix(const Dictionary &p_entity) {
 
 // Files only keep a condition that's set: an empty condition_switch drops both keys on write.
 static void _strip_unused_conditions(Dictionary &r_area) {
-	const char *keys[] = { "characters", "props", "triggers" };
+	const char *keys[] = { "characters", "props", "triggers", "lights", "god_rays" };
 	for (const char *key : keys) {
 		const Variant list = r_area.get(key, Array());
 		if (list.get_type() != Variant::ARRAY) {
@@ -628,13 +636,38 @@ static void _strip_unused_conditions(Dictionary &r_area) {
 		}
 	}
 	// Ambience Crowd: written only while a pool is chosen, so older files save unchanged.
+	const char *range_keys[] = { "ambience_density", "ambience_density_min", "ambience_density_max", "ambience_spawn_min", "ambience_spawn_max", "ambience_behavior" };
 	if (_get_string(r_area, "ambience_pool").is_empty()) {
 		r_area.erase("ambience_pool");
-		r_area.erase("ambience_density");
+		for (const char *key : range_keys) {
+			r_area.erase(key);
+		}
 		r_area.erase("ambience_switch");
 		r_area.erase("ambience_state");
 	} else {
-		r_area["ambience_density"] = CLAMP(_get_int(r_area, "ambience_density", DEFAULT_AMBIENCE_DENSITY), 0, MAX_AMBIENCE_DENSITY);
+		// Stage 4D Part 2: a min / max range replaces the single density (an older file's density is both).
+		const int legacy = CLAMP(_get_int(r_area, "ambience_density", DEFAULT_AMBIENCE_DENSITY), 0, MAX_AMBIENCE_DENSITY);
+		int density_min = CLAMP(_get_int(r_area, "ambience_density_min", legacy), 0, MAX_AMBIENCE_DENSITY);
+		int density_max = CLAMP(_get_int(r_area, "ambience_density_max", legacy), 0, MAX_AMBIENCE_DENSITY);
+		if (density_max < density_min) {
+			SWAP(density_min, density_max);
+		}
+		double spawn_min = CLAMP(_get_float(r_area, "ambience_spawn_min", DEFAULT_AMBIENCE_SPAWN_MIN), 0.5, 30.0);
+		double spawn_max = CLAMP(_get_float(r_area, "ambience_spawn_max", DEFAULT_AMBIENCE_SPAWN_MAX), 0.5, 30.0);
+		if (spawn_max < spawn_min) {
+			SWAP(spawn_min, spawn_max);
+		}
+		r_area.erase("ambience_density");
+		r_area["ambience_density_min"] = density_min;
+		r_area["ambience_density_max"] = density_max;
+		r_area["ambience_spawn_min"] = spawn_min;
+		r_area["ambience_spawn_max"] = spawn_max;
+		const String behavior = _get_string(r_area, "ambience_behavior");
+		if (behavior == "pass_through" || behavior == "stroll_pause" || behavior == "door_to_door") {
+			r_area["ambience_behavior"] = behavior;
+		} else {
+			r_area.erase("ambience_behavior"); // mixed
+		}
 		r_area["ambience_switch"] = _get_string(r_area, "ambience_switch");
 		r_area["ambience_state"] = _get_string(r_area, "ambience_state") == "off" ? "off" : "on";
 		if (_get_string(r_area, "ambience_switch").is_empty()) {
@@ -1328,10 +1361,26 @@ void StudioMapsPage::_fill_ambience_fields() {
 		}
 		options[o]->select(selected);
 	}
-	ambience_density_spin->set_value_no_signal(CLAMP(_get_int(map, "ambience_density", DEFAULT_AMBIENCE_DENSITY), 0, MAX_AMBIENCE_DENSITY));
+	const int legacy_density = CLAMP(_get_int(map, "ambience_density", DEFAULT_AMBIENCE_DENSITY), 0, MAX_AMBIENCE_DENSITY);
+	ambience_density_min_spin->set_value_no_signal(CLAMP(_get_int(map, "ambience_density_min", legacy_density), 0, MAX_AMBIENCE_DENSITY));
+	ambience_density_max_spin->set_value_no_signal(CLAMP(_get_int(map, "ambience_density_max", legacy_density), 0, MAX_AMBIENCE_DENSITY));
+	ambience_spawn_min_spin->set_value_no_signal(CLAMP(_get_float(map, "ambience_spawn_min", DEFAULT_AMBIENCE_SPAWN_MIN), 0.5, 30.0));
+	ambience_spawn_max_spin->set_value_no_signal(CLAMP(_get_float(map, "ambience_spawn_max", DEFAULT_AMBIENCE_SPAWN_MAX), 0.5, 30.0));
+	const String behavior = _get_string(map, "ambience_behavior");
+	int behavior_index = 0;
+	for (int b = 0; b < int(std_size(AMBIENCE_BEHAVIORS)); b++) {
+		if (behavior == AMBIENCE_BEHAVIORS[b]) {
+			behavior_index = b;
+		}
+	}
+	ambience_behavior_option->select(behavior_index);
 	ambience_state_option->select(_get_string(map, "ambience_state") == "off" ? 1 : 0);
 	updating_fields = false;
-	ambience_density_spin->set_editable(!pool.is_empty());
+	SpinBox *range_spins[] = { ambience_density_min_spin, ambience_density_max_spin, ambience_spawn_min_spin, ambience_spawn_max_spin };
+	for (SpinBox *spin : range_spins) {
+		spin->set_editable(!pool.is_empty());
+	}
+	ambience_behavior_option->set_disabled(pool.is_empty());
 	ambience_switch_option->set_disabled(pool.is_empty());
 	ambience_state_option->set_disabled(pool.is_empty() || condition.is_empty());
 }
@@ -1344,13 +1393,47 @@ void StudioMapsPage::_ambience_changed() {
 	const String pool = pool_index >= 0 ? String(ambience_pool_option->get_item_metadata(pool_index)) : String();
 	if (pool.is_empty()) {
 		map.erase("ambience_pool");
-		map.erase("ambience_density");
+		const char *range_keys[] = { "ambience_density", "ambience_density_min", "ambience_density_max", "ambience_spawn_min", "ambience_spawn_max", "ambience_behavior" };
+		for (const char *key : range_keys) {
+			map.erase(key);
+		}
 		map.erase("ambience_switch");
 		map.erase("ambience_state");
 	} else {
 		const int switch_index = ambience_switch_option->get_selected();
 		map["ambience_pool"] = pool;
-		map["ambience_density"] = int(ambience_density_spin->get_value());
+		map.erase("ambience_density"); // Older single density: replaced by the range.
+		int density_min = int(ambience_density_min_spin->get_value());
+		int density_max = int(ambience_density_max_spin->get_value());
+		double spawn_min = ambience_spawn_min_spin->get_value();
+		double spawn_max = ambience_spawn_max_spin->get_value();
+		// Keep min <= max: moving one end past the other drags the other end along.
+		const int old_density_min = _get_int(map, "ambience_density_min", -1);
+		const double old_spawn_min = _get_float(map, "ambience_spawn_min", -1.0);
+		if (density_max < density_min) {
+			if (density_min != old_density_min) {
+				density_max = density_min;
+			} else {
+				density_min = density_max;
+			}
+		}
+		if (spawn_max < spawn_min) {
+			if (!Math::is_equal_approx(spawn_min, old_spawn_min)) {
+				spawn_max = spawn_min;
+			} else {
+				spawn_min = spawn_max;
+			}
+		}
+		map["ambience_density_min"] = density_min;
+		map["ambience_density_max"] = density_max;
+		map["ambience_spawn_min"] = spawn_min;
+		map["ambience_spawn_max"] = spawn_max;
+		const int behavior_index = ambience_behavior_option->get_selected();
+		if (behavior_index > 0 && behavior_index < int(std_size(AMBIENCE_BEHAVIORS))) {
+			map["ambience_behavior"] = AMBIENCE_BEHAVIORS[behavior_index];
+		} else {
+			map.erase("ambience_behavior");
+		}
 		map["ambience_switch"] = switch_index >= 0 ? String(ambience_switch_option->get_item_metadata(switch_index)) : String();
 		map["ambience_state"] = ambience_state_option->get_selected() == 1 ? "off" : "on";
 	}
@@ -1961,10 +2044,12 @@ void StudioMapsPage::_draw_fx_layer(bool p_rays) {
 	for (int i = 0; i < entities.size(); i++) {
 		const Dictionary entity = entities[i];
 		const Vector2 at = to_canvas(Vector2(_get_int(entity, "x", 0), _get_int(entity, "y", 0)));
+		// Stage 4D Part 2: a light or ray whose Switch condition is off with the Database defaults draws faint.
+		const real_t shown = StudioPropPages::switch_matches(switch_defaults, _get_string(entity, "condition_switch"), _get_string(entity, "condition_state") != "off") ? real_t(1) : real_t(0.25);
 		if (p_rays) {
-			StudioFx::draw_god_ray(layer, at, _get_float(entity, "angle", 15), _get_float(entity, "width", 220) * world_scale, _get_float(entity, "length", 700) * world_scale, StudioFx::get_color(entity, "color", Color(1.0, 0.95, 0.75)), _get_float(entity, "intensity", 0.7), _get_float(entity, "softness", 1.0), _get_float(entity, "dust", 0.4), _get_float(entity, "shimmer", 0.3));
+			StudioFx::draw_god_ray(layer, at, _get_float(entity, "angle", 15), _get_float(entity, "width", 220) * world_scale, _get_float(entity, "length", 700) * world_scale, StudioFx::get_color(entity, "color", Color(1.0, 0.95, 0.75)), _get_float(entity, "intensity", 0.7) * shown, _get_float(entity, "softness", 1.0), _get_float(entity, "dust", 0.4), _get_float(entity, "shimmer", 0.3));
 		} else {
-			StudioFx::draw_light(layer, at, _get_float(entity, "radius", 280) * world_scale, StudioFx::get_color(entity, "color", Color(1.0, 0.85, 0.6)), _get_float(entity, "intensity", 1.0), _get_float(entity, "softness", 1.0), StudioFx::get_light_style(entity));
+			StudioFx::draw_light(layer, at, _get_float(entity, "radius", 280) * world_scale, StudioFx::get_color(entity, "color", Color(1.0, 0.85, 0.6)), _get_float(entity, "intensity", 1.0) * shown, _get_float(entity, "softness", 1.0), StudioFx::get_light_style(entity));
 		}
 	}
 }
@@ -2157,6 +2242,87 @@ void StudioMapsPage::_add_entity(int p_kind) {
 	_rebuild_entity_list(p_kind);
 	_select_entity(p_kind, entities.size() - 1);
 	_set_dirty(true);
+}
+
+// Area music from Database > Music (Stage 4D Part 2). Item metadata: the track's path.
+void StudioMapsPage::_fill_music_picker() {
+	music_pick_option->clear();
+	music_pick_option->add_item(TTR("Database..."));
+	music_pick_option->set_item_metadata(0, String());
+	const Array tracks = StudioDatabasePage::list_entries(StudioDatabasePage::REG_MUSIC);
+	for (int i = 0; i < tracks.size(); i++) {
+		const Dictionary track = tracks[i];
+		const String name = _get_string(track, "name");
+		music_pick_option->add_item(name.is_empty() ? _get_string(track, "id") : vformat("%s  (%s)", name, _get_string(track, "id")));
+		music_pick_option->set_item_metadata(-1, _get_string(track, "path"));
+	}
+	if (tracks.is_empty()) {
+		music_pick_option->add_item(TTR("(no Music in the Database yet)"));
+		music_pick_option->set_item_disabled(1, true);
+	}
+	music_pick_option->select(0);
+}
+
+void StudioMapsPage::_music_picked(int p_index) {
+	const String path = p_index > 0 ? String(music_pick_option->get_item_metadata(p_index)) : String();
+	music_pick_option->select(0);
+	if (path.is_empty()) {
+		return;
+	}
+	music_edit->set_text(path);
+	_music_changed(path);
+}
+
+// Prop Library (Stage 4D Part 2): lists Database > Prop Library under the button.
+void StudioMapsPage::_open_prop_library() {
+	if (!map_open || !library_menu) {
+		return;
+	}
+	library_props = StudioDatabasePage::list_entries(StudioDatabasePage::REG_PROPS);
+	library_menu->clear();
+	for (int i = 0; i < library_props.size(); i++) {
+		const Dictionary entry = library_props[i];
+		const String name = _get_string(entry, "name");
+		library_menu->add_item(name.is_empty() ? _get_string(entry, "id") : vformat("%s  (%s)", name, _get_string(entry, "id")), i);
+	}
+	if (library_props.is_empty()) {
+		library_menu->add_item(TTR("(The Prop Library is empty. Add presets in Database > Prop Library.)"), -1);
+		library_menu->set_item_disabled(0, true);
+	}
+	library_menu->set_position(library_button->get_screen_position() + Vector2(0, library_button->get_size().y));
+	library_menu->reset_size();
+	library_menu->popup();
+}
+
+// Inserts a prop like Insert + does, then copies the preset's prop fields onto it.
+void StudioMapsPage::_library_prop_picked(int p_id) {
+	if (!map_open || p_id < 0 || p_id >= library_props.size()) {
+		return;
+	}
+	const Dictionary preset = library_props[p_id];
+	_add_entity(KIND_PROP);
+	const int index = current_entity[KIND_PROP];
+	Dictionary entity = _get_entity(KIND_PROP, index);
+	if (entity.is_empty()) {
+		return;
+	}
+	const char *copied[] = { "texture", "display_name", "npc_preset", "scale", "passable" };
+	for (const char *key : copied) {
+		const Variant value = preset.get(key, Variant());
+		if (value.get_type() == Variant::NIL || (value.get_type() == Variant::STRING && String(value).is_empty())) {
+			continue;
+		}
+		entity[key] = value;
+	}
+	entity["library_id"] = _get_string(preset, "id"); // Where it came from (Problem Checker, Search).
+	if (index >= 0 && index < prop_textures.size()) {
+		prop_textures.write[index] = _make_prop_texture(entity);
+	}
+	_rebuild_entity_list(KIND_PROP);
+	_select_entity(KIND_PROP, index);
+	canvas->queue_redraw();
+	_set_dirty(true);
+	_set_status(vformat(TTR("Placed %s from the Prop Library."), _get_string(preset, "id")));
 }
 
 // Delete key, or Delete in the entry's popup: asks first. The Player can't be deleted.
@@ -3156,6 +3322,12 @@ StudioMapsPage::StudioMapsPage() {
 	music_browse->set_text(TTRC("Browse..."));
 	music_browse->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_browse).bind(int(BROWSE_MUSIC)));
 	music_row->add_child(music_browse);
+	music_pick_option = memnew(OptionButton);
+	music_pick_option->set_tooltip_text(TTRC("Pick a track from Database > Music (type to jump in the list)."));
+	music_pick_option->get_popup()->connect("about_to_popup", callable_mp(this, &StudioMapsPage::_fill_music_picker));
+	music_pick_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioMapsPage::_music_picked));
+	music_row->add_child(music_pick_option);
+	_fill_music_picker();
 	_add_field_row(settings_grid, TTRC("Music"), music_row);
 
 	// Layers popup: the tile layer list with + Layer, Remove, Up and Down, then the selected layer's
@@ -3231,10 +3403,31 @@ StudioMapsPage::StudioMapsPage() {
 	ambience_pool_option->set_tooltip_text(TTRC("Play spawns walkers picked at random from this pool of NPC presets (Characters > NPC Generator). They can't be talked to and never block anyone."));
 	ambience_pool_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioMapsPage::_ambience_changed).unbind(1));
 	_add_field_row(ambience_grid, TTRC("Pool"), ambience_pool_option);
-	ambience_density_spin = _make_spin(0, MAX_AMBIENCE_DENSITY, 1);
-	ambience_density_spin->set_tooltip_text(TTRC("How many walkers at once (0-20)."));
-	ambience_density_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioMapsPage::_ambience_changed).unbind(1));
-	_add_field_row(ambience_grid, TTRC("Density"), _with_slider(ambience_density_spin));
+	// Stage 4D Part 2: density and spawn-timer ranges, and the walkers' behavior.
+	ambience_density_min_spin = _make_spin(0, MAX_AMBIENCE_DENSITY, 1);
+	ambience_density_min_spin->set_tooltip_text(TTRC("The fewest walkers Play aims for at once (0-20)."));
+	ambience_density_min_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioMapsPage::_ambience_changed).unbind(1));
+	_add_field_row(ambience_grid, TTRC("Density Min"), _with_slider(ambience_density_min_spin));
+	ambience_density_max_spin = _make_spin(0, MAX_AMBIENCE_DENSITY, 1);
+	ambience_density_max_spin->set_tooltip_text(TTRC("The most walkers at once (0-20). Play re-rolls its target inside the range after each spawn."));
+	ambience_density_max_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioMapsPage::_ambience_changed).unbind(1));
+	_add_field_row(ambience_grid, TTRC("Density Max"), _with_slider(ambience_density_max_spin));
+	ambience_spawn_min_spin = _make_spin(0.5, 30.0, 0.5);
+	ambience_spawn_min_spin->set_tooltip_text(TTRC("Shortest wait (seconds) before another walker enters from off-screen while the crowd is below its target."));
+	ambience_spawn_min_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioMapsPage::_ambience_changed).unbind(1));
+	_add_field_row(ambience_grid, TTRC("Spawn Every Min (s)"), _with_slider(ambience_spawn_min_spin));
+	ambience_spawn_max_spin = _make_spin(0.5, 30.0, 0.5);
+	ambience_spawn_max_spin->set_tooltip_text(TTRC("Longest wait (seconds) between off-screen spawns."));
+	ambience_spawn_max_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioMapsPage::_ambience_changed).unbind(1));
+	_add_field_row(ambience_grid, TTRC("Spawn Every Max (s)"), _with_slider(ambience_spawn_max_spin));
+	ambience_behavior_option = memnew(OptionButton);
+	ambience_behavior_option->add_item(TTRC("Mixed"));
+	ambience_behavior_option->add_item(TTRC("Pass Through"));
+	ambience_behavior_option->add_item(TTRC("Stroll & Pause"));
+	ambience_behavior_option->add_item(TTRC("Door to Door"));
+	ambience_behavior_option->set_tooltip_text(TTRC("Pass Through: crosses the view edge to edge. Stroll & Pause: walks in, stands 1-3 s looking around, walks out. Door to Door: between an off-screen edge and a door, fading at the doorway. Mixed rolls one per walker."));
+	ambience_behavior_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioMapsPage::_ambience_changed).unbind(1));
+	_add_field_row(ambience_grid, TTRC("Behavior"), ambience_behavior_option);
 	ambience_switch_option = memnew(OptionButton);
 	ambience_switch_option->set_tooltip_text(TTRC("The crowd walks only while this Switch matches Switch Is. (always): whenever the pool is set."));
 	ambience_switch_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioMapsPage::_ambience_changed).unbind(1));
@@ -3295,6 +3488,20 @@ StudioMapsPage::StudioMapsPage() {
 			insert_button->set_tooltip_text(vformat(TTR("Insert a new %s entry and select it."), TTRGET(KIND_TITLES[kind])));
 			insert_button->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_add_entity).bind(kind));
 			tab->add_child(insert_button);
+			if (kind == KIND_PROP) {
+				// Stage 4D Part 2: reusable presets from Database > Prop Library.
+				library_button = memnew(Button);
+				library_button->set_text(TTRC("Place from Library..."));
+				library_button->set_flat(true);
+				library_button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
+				library_button->set_h_size_flags(SIZE_EXPAND_FILL);
+				library_button->set_tooltip_text(TTRC("Insert a prop from Database > Prop Library, with its texture, display name, NPC preset, scale and passable setting."));
+				library_button->connect(SceneStringName(pressed), callable_mp(this, &StudioMapsPage::_open_prop_library));
+				tab->add_child(library_button);
+				library_menu = memnew(PopupMenu);
+				library_menu->connect(SceneStringName(id_pressed), callable_mp(this, &StudioMapsPage::_library_prop_picked));
+				tab->add_child(library_menu);
+			}
 		}
 
 		VBoxContainer *field_box = memnew(VBoxContainer);

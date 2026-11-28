@@ -870,11 +870,7 @@ Built on the uncommitted Stage 4C work. Each part is left ready for the user to 
 Built on Stage 4C.5 Part 3 (`643e8cf`). Each part is left ready for the user to compile; I don't run scons.
 
 - [x] **Part 1: hover nameplates, lights and god rays, atmosphere effects, and Story camera guides.** Applied, not built (see below).
-- [ ] **Part 2 (proposed; to confirm):**
-  - events that drive the new effects mid-scene: Set Light (on / off, color, intensity), Set Atmosphere (blur / heat / grain, with fades)
-  - Only When Switch on lights and god rays
-  - Problem Checker and Studio Search coverage for lights, god rays and display names
-  - a live flicker / shimmer preview in the editors
+- [x] **Part 2: autorun triggers and Random Branch, the off-screen ambience lifecycle with density / spawn ranges and behaviors, Set Light / Ray and Set Atmosphere, conditional lights, Database Music / SFX / Shaders / Prop Library, the Assets import presets and unused scan, dialogue script export / re-import, and the Chapter Manifest.** Applied, not built (see below). The live flicker / shimmer preview in the editors was left for later.
 
 ## Stage 4D Part 1 (applied 2026-11-28, not built)
 
@@ -948,3 +944,119 @@ Built on Stage 4C.5 Part 3 (`643e8cf`). Each part is left ready for the user to 
   - God rays: feathered sides, a fade into the air with no hard end, and dust motes and streaks that move; Softness, Dust and Shimmer change them.
   - Play: click to advance a dialogue (mid-typing finishes the line) and to skip a skippable cutscene.
   - Play: click a prop with Quick Talk, a door, an interact trigger and a cast member standing in one, in reach. Out of reach, the "out of reach" note shows by the cursor and fades. The keyboard works as before, and the first click only focuses.
+
+## Stage 4D Part 2 (applied 2026-11-28, not built)
+
+The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D Part 1 polish (`44888ff`). I didn't run scons.
+
+- [x] **Autorun and Random Branch:**
+  - Story and Maps: Trigger Type gains `auto` (`tripwire,interact,on_enter,auto`). `tripwire` is the walk-in ("touch") type.
+  - Play: `auto_armed` is filled in `_enter_area()` (none after loading a save slot). `_check_autorun()` runs from `_update()` once the fade is over and no dialogue, cutscene, video transition or event is running, before `_check_zones()`. Once on: one run per playtest. Once off: one run per entry, re-armed when its Switch condition stops passing.
+  - Events: `random_branch` (Flow Control): `branches` 2-4 and `weight_1`..`weight_4`, a block head with `when` rows like Show Choices (`_is_block_head`, normalize, insert / replace, insert-point and drop rules). Rows read `Random Branch: 2 ways (weights 50 / 50)` and `When [Random 1: 50%]`. All-zero weights are refused.
+  - Play: `random_branch` rolls by weight and jumps to that `when` (`_is_event_block_head` includes it).
+- [x] **Ambience lifecycle (`studio_play_page.*`):**
+  - `_spawn_walkers()` / `_plan_walker()` / `ambience_targets` replaced with `_load_ambience_pool()`, `_collect_ambience_doors()`, `_get_view_rect()`, `_ambience_margin()`, `_walker_visible()`, `_pick_offscreen_point()`, `_make_walker()`, `_plan_walker_exit()`, `_plan_walker_stroll()` and `_step_walker()`.
+  - `Walker` gains `behavior`, `stage`, `fade_at_end`, `leaving`, `alpha`, `fade_rate`, `look_time`, `offscreen_time`, `size` and `exit_dir`.
+  - `_get_ambience_settings()` reads `ambience_density_min/max`, `ambience_spawn_min/max` and `ambience_behavior`, falling back to an older `ambience_density`.
+  - The signature is now the pool only. A change sends the walkers off-screen instead of clearing them. The first crowd after an area load is placed in place (`ambience_fill_now`).
+  - The `ambience` command gains `behavior` (`area|mixed|pass_through|stroll_pause|door_to_door`).
+- [x] **Story and Maps:**
+  - Ambience Crowd: Density Min / Max, Spawn Every Min / Max (s) and Behavior replace Density. `_strip_unused_conditions()` writes the range (min <= max), drops the older `ambience_density`, and writes `ambience_behavior` only when it isn't mixed.
+  - Lights and God Rays gain Only When Switch / Switch Is, stripped when empty. The previews draw ones that are off by the Database defaults at 25%.
+  - Props: **Place from Library...** (`_open_prop_library()`, `_library_prop_picked()`) copies texture, display name, NPC preset, scale and passable, and adds `library_id`.
+  - Music: a **Database...** dropdown beside Browse (`_fill_music_picker()`, `_music_picked()`).
+- [x] **Lights and atmosphere in Play:**
+  - `_is_light_on()` (`enabled` and the Switch condition) gates `_draw_light_layer()`, `_draw_ray_layer()` and `_light_tint()` (through `_get_active_lights()`).
+  - `set_light` edits the area's copy (immediately, or through `LightBlend`s over `frames`).
+  - `set_atmosphere` sets `atmo_targets` / `atmo_rates`. `atmo_values` start from the area and drive `StudioFx::set_atmosphere()`.
+- [x] **Events (`studio_events_page.*`):**
+  - `set_light` and `set_atmosphere` (Camera, Mood & Shaders), with row summaries.
+  - New parameter kinds: `PARAM_LIGHT` (a picker of every light and ray ID in scenes and maps), plus `PARAM_MUSIC` / `PARAM_SFX` (Browse plus a Database dropdown that fills in the path; `_param_pick` uses item metadata). Play SFX's Browse now starts in `res://sfx`.
+- [x] **Database (`studio_database_page.*`):**
+  - Registries: `REG_MUSIC` (`music.json` `tracks`), `REG_SFX` (`sfx.json` `sounds`), `REG_SHADERS` (`shaders.json` `shaders`) and `REG_PROPS` (`prop_library.json` `props`).
+  - The fields come from a `DB_FIELDS` table, with generic handlers.
+  - An inline preview: Play / Play from Loop Start / Stop, with loop points honoured while previewing.
+  - Shared readers: `list_entries()`, `find_entry()`, `list_referenced_paths()`.
+  - Play applies a Music entry's volume and loop points (`music_volume`, `music_loop*`).
+- [x] **Assets (`studio_assets_page.h/.cpp`, new):**
+  - `StudioAssetsPage` sits under the folder list, with Route to presets (Auto, characters / backgrounds / props / music / sfx / cutscenes), Overwrite, Import Files... (copies, then rescans the file system) and Scan Unused Assets.
+  - `INSTALLMENT_FOLDERS` gains `res://sfx`, `res://props` and `res://shaders`.
+- [x] **Dialogue (`studio_dialogue_editor.cpp`):**
+  - **Export Script...** writes `.txt` (`[L001]` markers, `~` for commands) or `.md` (`## ` headers, `> ` notes, `**Speaker:**`, backticked commands, `<!-- L001 -->` markers).
+  - **Re-Import Script...** merges by marker (`_dlg_reimport()`): commands and choices are always kept, missing ones are restored, and a file with no markers falls back to plain replacement.
+- [x] **Problem Checker and Search:**
+  - New checks: lights and rays (missing or duplicate IDs, unknown Switches), autorun without Once or a Switch, long Display Names, stale `library_id`s, ambience pools with no presets, Random Branch with all weights 0, Set Light / Ray targets no area has, and missing Database Music / SFX / Shader / Prop Library files, loop points and shader extensions.
+  - A **Chapter Manifest** tab (`build_manifest()`): chapters, then scenes, maps, events, dialogues and a Notes Index. Double-clicking reveals.
+  - Search indexes lights and god rays, display names, Switch conditions, `[autorun]`, `[library ...]`, and the Items, Quests, Music, SFX, Shader and Library Prop entries.
+- [x] **Spec:**
+  - New sections: "Autorun triggers", "Prop Library", "Script export and re-import", "Assets tab" and "Chapter Manifest & Notes Index".
+  - Updated: the event commands, Database decisions, the Problem Checker, "Ambience crowds", "Lights and god rays", "Atmosphere effects" and conditional visibility.
+- [ ] **Build (user):** `scons platform=windows target=editor accesskit=no d3d12=no -j12`. `git add` the two new `studio_assets_page.*` files.
+- [ ] **Test (user):**
+  - **Autorun:**
+    - A scene with an `auto` trigger (Once on) runs its event after the fade-in, once per playtest, and not on re-entry.
+    - With Once off and a Switch: it runs on each entry. Turning its Switch off and on (from another event) runs it again, and it never loops by itself.
+    - Two auto triggers run one after the other. Loading a save slot runs none.
+  - **Random Branch:**
+    - Insert one with 3 branches (weights 70 / 20 / 10). Its When rows show 70% / 20% / 10%.
+    - Put a different Quick Bubble in each branch. Playing it repeatedly picks them at about those rates (the log says which).
+    - Lowering Branches while branch 3 holds commands refuses. Drag, copy and paste move the whole block. All-zero weights are refused.
+  - **Ambience:**
+    - Older files load with Density as both Min and Max, and save as min / max.
+    - Play a long scene with a crowd and walk around. No walker pops in or out inside the view: they come in past the edges, leave fully off-screen, and fade only at doors.
+    - Stroll & Pause walkers stop 1-3 s and turn around. Door to Door walkers fade at doors. Mixed shows all three.
+    - The count wanders inside Min..Max, and new walkers arrive at the Spawn Every intervals.
+    - Turning the crowd's Switch off (or Set Ambience Crowd, Visible off) makes the walkers walk off rather than vanish.
+    - The same on a map bigger than the view, and on a map that fits in the view (door fades only).
+    - Camera zoom and offsets change the edges correctly.
+  - **Lights:**
+    - Lights and rays with Only When Switch show only when it matches in Play (and draw faint in the editors when off by default).
+    - Set Light / Ray: off / on, a color and intensity change over 60 frames, and an unknown ID logs an error. Re-entering the area restores them.
+    - Set Atmosphere fades blur / heat / grain in and back out.
+  - **Database:**
+    - Music, SFX, Custom Shaders and Prop Library: Insert, edit, Browse, Play / Stop. Play from Loop Start, then loop back at Loop End.
+    - Save All writes `music.json`, `sfx.json`, `shaders.json` and `prop_library.json`.
+    - Play/Fade Music, Play SFX and the Story / Maps Music field list the entries, and picking one fills in the path.
+    - In Play, a track with loop points loops there.
+  - **Prop Library:** Place from Library... in Story and Maps inserts a prop with the library's texture, NPC preset and so on, and an empty library shows a disabled hint.
+  - **Assets:**
+    - Import a PNG, an OGG, a WAV and an OGV with Auto. Each lands in the right folder, and a second import gets `_2`.
+    - Scan Unused Assets lists only files nothing references.
+  - **Dialogue:**
+    - Export .txt and .md, then re-import unchanged: no difference.
+    - Edit spoken text, a header and a note, reorder lines, delete a `@choice` line and add a new line. On re-import the text edits apply, the choice comes back in place, and new lines appear.
+    - An old plain `.txt` still replaces the script.
+  - **Problems:**
+    - The new warnings and errors appear and reveal their entity or row.
+    - The Chapter Manifest groups by chapter, lists notes, and double-click opens them.
+  - **Search** finds lights, rays, display names, autorun triggers and Music / SFX / Library entries.
+
+## Stage 4D Part 2 follow-up: Lock Movement on the Dialogues & Text command (applied 2026-11-28, not built)
+
+- [x] **Dialogue tab (`studio_dialogue_editor.*`):**
+  - The Lock Movement checkbox, `lock_movement_check` and `_lock_movement_toggled()` are removed.
+  - New files no longer write `lock_movement`. An older file's value survives a save as an unknown key.
+  - `list_dialogues()` entries carry `lock_movement`, for older commands.
+- [x] **Events (`studio_events_page.*`):**
+  - `dialogue` gains `lock_movement` (PARAM_BOOL, default true).
+  - The Dialogues & Text picker has a **Lock Movement** checkbox (`picker_lock_check`). It opens with the command's value, or, for an older command without one, its dialogue file's (else on), and OK writes it.
+  - The row shows `[player can walk]` when it's off.
+- [x] **Play (`studio_play_page.*`):**
+  - The `dialogue` command's `lock_movement` overrides the file's.
+  - `_is_free_walk_dialogue()`: movement is allowed while an unlocked dialogue is open and its event only waits on it (`WAIT_DIALOGUE`), with no choice showing.
+  - `_check_free_walk_exits()`: screen-edge exits only. `_close_free_walk_dialogue()` ends the dialogue and drops the rest of its event. `_request_area_change()` calls it too.
+  - `_interact()` refuses while a dialogue is open. `interact_block_time` (0.25 s, set in `_end_dialogue()`) gates `_interact()` and `_click_interact()`. `_end_dialogue()` resets `lock_movement` to true.
+- [x] **Spec:** a new "Lock Movement" section, the `dialogue` command and dialogue fields updated, and the Open item about `lock_movement` removed.
+- [ ] **Build (user):** `scons platform=windows target=editor accesskit=no d3d12=no -j12`.
+- [ ] **Test (user):**
+  - The Dialogue tab no longer shows Lock Movement. Saving an older dialogue keeps its `lock_movement` key.
+  - A new Dialogues & Text command has Lock Movement on. Turning it off saves `"lock_movement": false` and the row shows `[player can walk]`.
+  - An older event whose dialogue file had `lock_movement: false`: the picker opens with it off, and Play lets the player walk.
+  - Lock on: the player can't move during the dialogue, as before.
+  - Lock off, in a Story scene and in a Map:
+    - The player walks while the box is open.
+    - Press E / click next to a door, an NPC and an interact trigger: only the text advances. The last press closes the box without opening the door.
+    - A dialogue `@choice` holds the player until it's picked.
+    - Walking across a tripwire does nothing until the dialogue closes.
+  - Lock off in a Story scene: walk into a screen-edge exit. The dialogue closes, the next area loads, the rest of the event doesn't run, and the log says so.
+  - An older trigger with only `dialogue_id` whose file has `lock_movement: false` still lets the player walk.

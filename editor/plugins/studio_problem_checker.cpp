@@ -38,12 +38,16 @@
 #include "editor/plugins/studio_database_page.h"
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioDoors.
+#include "editor/plugins/studio_npc_generator.h" // StudioNpc::list_pools().
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/box_container.h"
 #include "scene/gui/label.h"
+#include "scene/gui/tab_container.h"
 #include "scene/gui/tree.h"
 
 // Dialogue tags that aren't [Expression] changes (see STUDIO_SPEC.md, "Dialogue format decisions").
+static int _pc_chapter_of(const String &p_id);
+
 static constexpr const char *CONTROL_TAGS[] = { "UNSKIPPABLE", "AUTO", "THOUGHT", "FADE_OUT", "FADE_IN" };
 static constexpr const char *CONTROL_PREFIXES[] = { "WAIT", "TEXT_SPEED", "SFX:", "MUSIC:", "CAMERA:" };
 
@@ -121,7 +125,7 @@ static Dictionary _pc_at(const String &p_key, int p_value) {
 
 // ---------------------------------------------------------------------------
 
-static void _scan_areas(Array &r_problems) {
+static void _scan_areas(Array &r_problems, const PackedStringArray &p_switches, const PackedStringArray &p_library, const PackedStringArray &p_pools) {
 	const Array areas = StudioDoors::list_areas();
 	// Door ID -> how many areas have it.
 	Dictionary door_count;
@@ -174,6 +178,58 @@ static void _scan_areas(Array &r_problems) {
 					_pc_add(r_problems, true, vformat(TTR("%s: trigger %s plays dialogue %s, which doesn't exist."), area, id, dialogue_id), tab, path, _pc_entity("triggers", id));
 				}
 			}
+			// Stage 4D Part 2: lights and god rays (IDs and Switch conditions), autorun triggers, display
+			// names, Prop Library links and the ambience crowd.
+			const char *fx_keys[] = { "lights", "god_rays" };
+			for (const char *fx_key : fx_keys) {
+				const Array fx = _pc_array(data, fx_key);
+				PackedStringArray seen;
+				for (int i = 0; i < fx.size(); i++) {
+					const Dictionary entity = fx[i].get_type() == Variant::DICTIONARY ? Dictionary(fx[i]) : Dictionary();
+					const String id = _pc_string(entity, "id");
+					const String what = String(fx_key) == "lights" ? TTR("light") : TTR("god ray");
+					if (id.is_empty()) {
+						_pc_add(r_problems, false, vformat(TTR("%s: %s %d has no ID, so Set Light / Ray can't reach it."), area, what, i + 1), tab, path);
+					} else if (seen.has(id)) {
+						_pc_add(r_problems, false, vformat(TTR("%s: %s ID %s is used more than once; Set Light / Ray changes all of them."), area, what, id), tab, path, _pc_entity(fx_key, id));
+					}
+					seen.push_back(id);
+					const String condition = _pc_string(entity, "condition_switch");
+					if (!condition.is_empty() && !p_switches.has(condition)) {
+						_pc_add(r_problems, false, vformat(TTR("%s: %s %s shows only when switch %s, which isn't in the Database."), area, what, id, condition), tab, path, _pc_entity(fx_key, id));
+					}
+				}
+			}
+			for (int i = 0; i < triggers.size(); i++) {
+				const Dictionary trigger = triggers[i].get_type() == Variant::DICTIONARY ? Dictionary(triggers[i]) : Dictionary();
+				if (_pc_string(trigger, "type") != "auto") {
+					continue;
+				}
+				const String id = _pc_string(trigger, "id");
+				const bool once = trigger.get("once", true).get_type() == Variant::BOOL ? bool(trigger.get("once", true)) : true;
+				if (!once && _pc_string(trigger, "condition_switch").is_empty()) {
+					_pc_add(r_problems, false, vformat(TTR("%s: autorun trigger %s has Once off and no Switch condition, so it runs every time the area is entered."), area, id), tab, path, _pc_entity("triggers", id));
+				}
+			}
+			const char *named_keys[] = { "props", "exits", "triggers" };
+			for (const char *named_key : named_keys) {
+				const Array named = _pc_array(data, named_key);
+				for (int i = 0; i < named.size(); i++) {
+					const Dictionary entity = named[i].get_type() == Variant::DICTIONARY ? Dictionary(named[i]) : Dictionary();
+					const String display_name = _pc_string(entity, "display_name");
+					if (display_name.length() > 40 || display_name.contains("\n")) {
+						_pc_add(r_problems, false, vformat(TTR("%s: %s's Display Name is long or has a line break; nameplates show one short line."), area, _pc_string(entity, "id")), tab, path, _pc_entity(named_key, _pc_string(entity, "id")));
+					}
+					const String library = _pc_string(entity, "library_id");
+					if (!library.is_empty() && !p_library.has(library)) {
+						_pc_add(r_problems, false, vformat(TTR("%s: prop %s came from library prop %s, which the Prop Library no longer has."), area, _pc_string(entity, "id"), library), tab, path, _pc_entity(named_key, _pc_string(entity, "id")));
+					}
+				}
+			}
+			const String pool = _pc_string(data, "ambience_pool");
+			if (!pool.is_empty() && !p_pools.has(pool)) {
+				_pc_add(r_problems, false, vformat(TTR("%s: the ambience pool %s has no NPC presets."), area, pool), tab, path);
+			}
 			// Files: layer, prop, tileset and music paths.
 			const Array layers = _pc_array(data, "layers");
 			for (int i = 0; i < layers.size() && k == 0; i++) {
@@ -198,7 +254,7 @@ static void _scan_areas(Array &r_problems) {
 	}
 }
 
-static void _scan_events(Array &r_problems, const PackedStringArray &p_switches) {
+static void _scan_events(Array &r_problems, const PackedStringArray &p_switches, const PackedStringArray &p_light_ids) {
 	const Array areas = StudioDoors::list_areas();
 	for (const String &path : _pc_files("res://events", "json")) {
 		Dictionary data;
@@ -215,10 +271,10 @@ static void _scan_events(Array &r_problems, const PackedStringArray &p_switches)
 			const String cmd = _pc_string(command, "cmd");
 			const Dictionary at = _pc_at("command", i);
 			// Block structure: else only in an if, when only in a choice, end closes the innermost block.
-			if (cmd == "if" || cmd == "choice") {
+			if (cmd == "if" || cmd == "choice" || cmd == "random_branch") {
 				open.push_back(cmd);
 			} else if (cmd == "else" || cmd == "when" || cmd == "end") {
-				const bool fits = !open.is_empty() && (cmd == "end" || (cmd == "else" && open[open.size() - 1] == "if") || (cmd == "when" && open[open.size() - 1] == "choice"));
+				const bool fits = !open.is_empty() && (cmd == "end" || (cmd == "else" && open[open.size() - 1] == "if") || (cmd == "when" && (open[open.size() - 1] == "choice" || open[open.size() - 1] == "random_branch")));
 				if (!fits) {
 					_pc_add(r_problems, true, vformat(TTR("Event %s, row %d: %s is out of place."), id, i + 1, cmd), "events", path, at);
 				} else if (cmd == "end") {
@@ -236,6 +292,18 @@ static void _scan_events(Array &r_problems, const PackedStringArray &p_switches)
 				_pc_add(r_problems, true, vformat(TTR("Event %s, row %d: common event %s doesn't exist."), id, i + 1, _pc_string(command, "event_id")), "events", path, at);
 			} else if (cmd == "change_area" && StudioDoors::find_area_of_door(areas, _pc_string(command, "door_id")) < 0) {
 				_pc_add(r_problems, true, vformat(TTR("Event %s, row %d: no scene or map has door %s."), id, i + 1, _pc_string(command, "door_id")), "events", path, at);
+			} else if (cmd == "random_branch") {
+				int total = 0;
+				const int branches = CLAMP(int(command.get("branches", 2)), 2, 4);
+				for (int b = 0; b < branches; b++) {
+					const Variant weight = command.get(vformat("weight_%d", b + 1), 50);
+					total += (weight.get_type() == Variant::INT || weight.get_type() == Variant::FLOAT) ? MAX(0, int(weight)) : 0;
+				}
+				if (total <= 0) {
+					_pc_add(r_problems, true, vformat(TTR("Event %s, row %d: every Random Branch weight is 0, so no branch runs."), id, i + 1), "events", path, at);
+				}
+			} else if (cmd == "set_light" && (_pc_string(command, "target").is_empty() || !p_light_ids.has(_pc_string(command, "target")))) {
+				_pc_add(r_problems, false, vformat(TTR("Event %s, row %d: no scene or map has a light or god ray \"%s\"."), id, i + 1, _pc_string(command, "target")), "events", path, at);
 			} else if ((cmd == "sfx" || cmd == "cutscene" || (cmd == "music" && _pc_string(command, "action") != "fade_out")) && (_pc_string(command, "path").is_empty() || _pc_missing(_pc_string(command, "path")))) {
 				_pc_add(r_problems, true, vformat(TTR("Event %s, row %d: %s file %s is missing."), id, i + 1, cmd, _pc_string(command, "path")), "events", path, at);
 			}
@@ -389,6 +457,34 @@ static void _scan_data(Array &r_problems, const Array &p_characters) {
 			}
 		}
 	}
+	// Stage 4D Part 2: Music, SFX, Custom Shaders and the Prop Library point at files.
+	const StudioDatabasePage::Registry registries[] = { StudioDatabasePage::REG_MUSIC, StudioDatabasePage::REG_SFX, StudioDatabasePage::REG_SHADERS, StudioDatabasePage::REG_PROPS };
+	const char *registry_files[] = { "res://data/music.json", "res://data/sfx.json", "res://data/shaders.json", "res://data/prop_library.json" };
+	for (int r = 0; r < 4; r++) {
+		const Array rows = StudioDatabasePage::list_entries(registries[r]);
+		const String key = registries[r] == StudioDatabasePage::REG_PROPS ? "texture" : "path";
+		for (int i = 0; i < rows.size(); i++) {
+			const Dictionary row = rows[i];
+			const String id = _pc_string(row, "id");
+			const String file = _pc_string(row, key);
+			Dictionary where;
+			where["registry"] = int(registries[r]);
+			where["entry_id"] = id;
+			if ((file.is_empty() && registries[r] != StudioDatabasePage::REG_PROPS) || _pc_missing(file)) {
+				_pc_add(r_problems, true, vformat(TTR("Database %s: file %s is missing."), id, file.is_empty() ? TTR("(none)") : file), "database", registry_files[r], where);
+			}
+			if (registries[r] == StudioDatabasePage::REG_MUSIC) {
+				const double loop_start = row.get("loop_start", 0.0);
+				const double loop_end = row.get("loop_end", 0.0);
+				if (loop_end > 0 && loop_end <= loop_start) {
+					_pc_add(r_problems, false, vformat(TTR("Music %s: Loop End (%ss) isn't after Loop Start (%ss)."), id, String::num(loop_end, 2), String::num(loop_start, 2)), "database", registry_files[r], where);
+				}
+			}
+			if (registries[r] == StudioDatabasePage::REG_SHADERS && !file.is_empty() && file.get_extension().to_lower() != "gdshader") {
+				_pc_add(r_problems, false, vformat(TTR("Shader %s: %s isn't a .gdshader file."), id, file), "database", registry_files[r], where);
+			}
+		}
+	}
 	Dictionary cutscenes;
 	if (FileAccess::exists("res://data/cutscenes.json") && _pc_read("res://data/cutscenes.json", cutscenes, error)) {
 		const Array rows = _pc_array(cutscenes, "cutscenes");
@@ -417,18 +513,232 @@ Array StudioProblemChecker::scan() {
 		characters = _pc_array(data, "characters");
 	}
 	const PackedStringArray switches = StudioDatabasePage::list_ids(StudioDatabasePage::REG_FLAGS);
-	_scan_areas(result);
-	_scan_events(result, switches);
+	const PackedStringArray library = StudioDatabasePage::list_ids(StudioDatabasePage::REG_PROPS);
+	const PackedStringArray pools = StudioNpc::list_pools();
+	// Every light and god ray ID in any scene or map, for Set Light / Ray.
+	PackedStringArray light_ids;
+	const char *area_dirs[] = { "res://scenes", "res://maps" };
+	const char *fx_keys[] = { "lights", "god_rays" };
+	for (const char *dir : area_dirs) {
+		for (const String &path : _pc_files(dir, "json")) {
+			Dictionary area;
+			String area_error;
+			if (!_pc_read(path, area, area_error)) {
+				continue;
+			}
+			for (const char *key : fx_keys) {
+				const Array fx = _pc_array(area, key);
+				for (int i = 0; i < fx.size(); i++) {
+					const String id = fx[i].get_type() == Variant::DICTIONARY ? _pc_string(fx[i], "id") : String();
+					if (!id.is_empty() && !light_ids.has(id)) {
+						light_ids.push_back(id);
+					}
+				}
+			}
+		}
+	}
+	_scan_areas(result, switches, library, pools);
+	_scan_events(result, switches, light_ids);
 	_scan_dialogue(result, characters, switches);
 	_scan_data(result, characters);
 	return result;
 }
 
 // ---------------------------------------------------------------------------
+// Chapter Manifest & Notes Index (Stage 4D Part 2).
+
+// The NN of <installment>_ch<NN>_..., or -1.
+static int _pc_chapter_of(const String &p_id) {
+	const int at = p_id.find("_ch");
+	if (at < 0 || at + 5 > p_id.length()) {
+		return -1;
+	}
+	const String digits = p_id.substr(at + 3, 2);
+	return digits.is_valid_int() ? digits.to_int() : -1;
+}
+
+static void _pc_manifest_add(Array &r_rows, int p_chapter, const String &p_kind, const String &p_text, const String &p_detail, const Dictionary &p_target) {
+	Dictionary row;
+	row["chapter"] = p_chapter;
+	row["kind"] = p_kind;
+	row["text"] = p_text;
+	row["detail"] = p_detail;
+	row["target"] = p_target;
+	r_rows.push_back(row);
+}
+
+static Dictionary _pc_target(const String &p_tab, const String &p_path) {
+	Dictionary target;
+	target["tab"] = p_tab;
+	target["path"] = p_path;
+	return target;
+}
+
+Array StudioProblemChecker::build_manifest() {
+	Array rows;
+	// Scenes and maps: their "chapter", else the chapter in their ID.
+	const char *dirs[] = { "res://scenes", "res://maps" };
+	for (int k = 0; k < 2; k++) {
+		for (const String &path : _pc_files(dirs[k], "json")) {
+			Dictionary data;
+			String error;
+			if (!_pc_read(path, data, error)) {
+				continue;
+			}
+			const String id = data.has("id") ? _pc_string(data, "id") : path.get_file().get_basename();
+			const Variant chapter_value = data.get("chapter", Variant());
+			const int chapter = (chapter_value.get_type() == Variant::INT || chapter_value.get_type() == Variant::FLOAT) ? int(chapter_value) : _pc_chapter_of(id);
+			const String title = _pc_string(data, "title");
+			int autoruns = 0;
+			const Array triggers = _pc_array(data, "triggers");
+			for (int i = 0; i < triggers.size(); i++) {
+				autoruns += (triggers[i].get_type() == Variant::DICTIONARY && _pc_string(triggers[i], "type") == "auto") ? 1 : 0;
+			}
+			const String detail = vformat(TTR("%d doors, %d triggers (%d autorun), %d lights, %d god rays"), _pc_array(data, "exits").size(), triggers.size(), autoruns, _pc_array(data, "lights").size(), _pc_array(data, "god_rays").size());
+			_pc_manifest_add(rows, chapter, k == 0 ? TTR("Scene") : TTR("Map"), title.is_empty() ? id : vformat("%s  (%s)", title, id), detail, _pc_target(k == 0 ? "story" : "maps", path));
+		}
+	}
+	// Events, with their notes and comments in the notes index.
+	for (const String &path : _pc_files("res://events", "json")) {
+		Dictionary data;
+		String error;
+		if (!_pc_read(path, data, error)) {
+			continue;
+		}
+		const String id = path.get_file().get_basename();
+		const int chapter = _pc_chapter_of(id);
+		const String title = _pc_string(data, "title");
+		const Array commands = _pc_array(data, "commands");
+		_pc_manifest_add(rows, chapter, TTR("Event"), title.is_empty() ? id : vformat("%s  (%s)", title, id), vformat(TTR("%d commands"), commands.size()), _pc_target("events", path));
+		const String notes = _pc_string(data, "notes");
+		if (!notes.is_empty()) {
+			_pc_manifest_add(rows, chapter, TTR("Note"), notes, vformat(TTR("Event %s"), id), _pc_target("events", path));
+		}
+		for (int i = 0; i < commands.size(); i++) {
+			if (commands[i].get_type() == Variant::DICTIONARY && _pc_string(commands[i], "cmd") == "comment") {
+				Dictionary target = _pc_target("events", path);
+				target["command"] = i;
+				_pc_manifest_add(rows, chapter, TTR("Note"), _pc_string(commands[i], "text").get_slicec('\n', 0), vformat(TTR("Event %s, row %d"), id, i + 1), target);
+			}
+		}
+	}
+	// Dialogues: the chapter from their ID or file name; "# Note:" lines and @Header sections indexed.
+	const Array dialogues = StudioDialogueEditor::list_dialogues();
+	for (int d = 0; d < dialogues.size(); d++) {
+		const Dictionary entry = dialogues[d];
+		const String path = _pc_string(entry, "path");
+		const String title = _pc_string(entry, "title");
+		const String id = _pc_string(entry, "id").is_empty() ? path.get_file().get_basename() : _pc_string(entry, "id");
+		const int chapter = _pc_chapter_of(id) >= 0 ? _pc_chapter_of(id) : _pc_chapter_of(path.get_file().get_basename());
+		const Array script = _pc_array(entry, "script");
+		Dictionary target = _pc_target("dialogue", path);
+		target["line"] = -1;
+		int sections = 0;
+		int spoken = 0;
+		for (int i = 0; i < script.size(); i++) {
+			const String line = script[i].get_type() == Variant::STRING ? String(script[i]).strip_edges() : String();
+			if (line.begins_with("@ ")) {
+				sections++;
+			} else if (!line.is_empty() && !line.begins_with("#") && !line.begins_with("@") && line.find(":") > 0) {
+				spoken++;
+			}
+			if (line.begins_with("#")) {
+				const String body = line.substr(1).strip_edges();
+				if (body.to_lower().begins_with("note:") || body.to_lower().begins_with("note ")) {
+					Dictionary note_target = target.duplicate();
+					note_target["line"] = i;
+					_pc_manifest_add(rows, chapter, TTR("Note"), body.substr(5).strip_edges(), vformat(TTR("%s, line %d"), title, i + 1), note_target);
+				}
+			}
+		}
+		_pc_manifest_add(rows, chapter, TTR("Dialogue"), title, vformat(TTR("%d sections, %d spoken lines"), sections, spoken), target);
+		const String notes = _pc_string(entry, "notes");
+		if (!notes.is_empty()) {
+			_pc_manifest_add(rows, chapter, TTR("Note"), notes.get_slicec('\n', 0), vformat(TTR("Dialogue %s"), title), target);
+		}
+	}
+	return rows;
+}
+
+void StudioProblemChecker::_rebuild_manifest() {
+	const Array rows = build_manifest();
+	manifest_tree->clear();
+	manifest_targets.clear();
+	TreeItem *root = manifest_tree->create_item();
+	// Chapters in order (no chapter last), each with its areas, events, dialogues, then notes.
+	PackedInt32Array chapters;
+	for (int i = 0; i < rows.size(); i++) {
+		const int chapter = Dictionary(rows[i])["chapter"];
+		if (!chapters.has(chapter)) {
+			chapters.push_back(chapter);
+		}
+	}
+	chapters.sort();
+	if (chapters.size() > 0 && chapters[0] < 0) {
+		chapters.remove_at(0);
+		chapters.push_back(-1);
+	}
+	int notes = 0;
+	for (int chapter : chapters) {
+		TreeItem *chapter_item = manifest_tree->create_item(root);
+		chapter_item->set_text(0, chapter < 0 ? TTR("No chapter") : vformat(TTR("Chapter %02d"), chapter));
+		chapter_item->set_selectable(0, false);
+		chapter_item->set_selectable(1, false);
+		chapter_item->set_selectable(2, false);
+		TreeItem *notes_item = nullptr;
+		for (int pass = 0; pass < 2; pass++) {
+			for (int i = 0; i < rows.size(); i++) {
+				const Dictionary row = rows[i];
+				const bool is_note = String(row["kind"]) == TTR("Note");
+				if (int(row["chapter"]) != chapter || is_note != (pass == 1)) {
+					continue;
+				}
+				TreeItem *parent = chapter_item;
+				if (is_note) {
+					if (!notes_item) {
+						notes_item = manifest_tree->create_item(chapter_item);
+						notes_item->set_text(0, TTR("Notes Index"));
+						notes_item->set_selectable(0, false);
+						notes_item->set_selectable(1, false);
+						notes_item->set_selectable(2, false);
+					}
+					parent = notes_item;
+					notes++;
+				}
+				TreeItem *item = manifest_tree->create_item(parent);
+				item->set_text(0, row["kind"]);
+				item->set_text(1, row["text"]);
+				item->set_text(2, row["detail"]);
+				item->set_tooltip_text(1, TTR("Double-click to show it."));
+				item->set_metadata(0, manifest_targets.size());
+				manifest_targets.push_back(row["target"]);
+			}
+		}
+	}
+	manifest_label->set_text(rows.is_empty() ? TTR("Nothing to list yet.") : vformat(TTR("%d chapters, %d entries, %d notes. Double-click one to show it."), chapters.size(), rows.size() - notes, notes));
+}
+
+void StudioProblemChecker::_manifest_activated() {
+	TreeItem *item = manifest_tree->get_selected();
+	if (!item || item->get_metadata(0).get_type() != Variant::INT) {
+		return;
+	}
+	const int index = item->get_metadata(0);
+	if (index >= 0 && index < manifest_targets.size()) {
+		callable_mp(this, &StudioProblemChecker::_reveal_target).call_deferred(Dictionary(manifest_targets[index]));
+	}
+}
+
+void StudioProblemChecker::_reveal_target(const Dictionary &p_target) {
+	if (reveal_callback.is_valid()) {
+		reveal_callback.call(p_target);
+	}
+}
 
 int StudioProblemChecker::rescan() {
 	problems = scan();
 	_rebuild_tree();
+	_rebuild_manifest();
 	return problems.size();
 }
 
@@ -498,8 +808,11 @@ StudioProblemChecker::StudioProblemChecker() {
 	add_button(TTRC("Rescan"), true, "rescan");
 	connect("custom_action", callable_mp(this, &StudioProblemChecker::_custom_action));
 
+	tabs = memnew(TabContainer);
+	add_child(tabs);
 	VBoxContainer *body = memnew(VBoxContainer);
-	add_child(body);
+	tabs->add_child(body);
+	tabs->set_tab_title(0, TTRC("Problems"));
 	summary_label = memnew(Label);
 	body->add_child(summary_label);
 	problem_tree = memnew(Tree);
@@ -515,4 +828,23 @@ StudioProblemChecker::StudioProblemChecker() {
 	problem_tree->set_v_size_flags(Control::SIZE_EXPAND_FILL);
 	problem_tree->connect("item_activated", callable_mp(this, &StudioProblemChecker::_item_activated));
 	body->add_child(problem_tree);
+
+	// Stage 4D Part 2: Chapter Manifest & Notes Index.
+	VBoxContainer *manifest_body = memnew(VBoxContainer);
+	tabs->add_child(manifest_body);
+	tabs->set_tab_title(1, TTRC("Chapter Manifest"));
+	manifest_label = memnew(Label);
+	manifest_body->add_child(manifest_label);
+	manifest_tree = memnew(Tree);
+	manifest_tree->set_columns(3);
+	manifest_tree->set_hide_root(true);
+	manifest_tree->set_select_mode(Tree::SELECT_ROW);
+	manifest_tree->set_column_expand(0, false);
+	manifest_tree->set_column_custom_minimum_width(0, 120 * EDSCALE);
+	manifest_tree->set_column_expand(1, true);
+	manifest_tree->set_column_expand(2, true);
+	manifest_tree->set_custom_minimum_size(Size2(820, 420) * EDSCALE);
+	manifest_tree->set_v_size_flags(Control::SIZE_EXPAND_FILL);
+	manifest_tree->connect("item_activated", callable_mp(this, &StudioProblemChecker::_manifest_activated));
+	manifest_body->add_child(manifest_tree);
 }

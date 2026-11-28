@@ -42,6 +42,7 @@
 #include "editor/plugins/studio_folder_tree.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/themes/editor_scale.h"
+#include "scene/audio/audio_stream_player.h"
 #include "scene/gui/button.h"
 #include "scene/gui/check_box.h"
 #include "scene/gui/dialogs.h"
@@ -58,16 +59,79 @@
 #include "scene/gui/text_edit.h"
 #include "scene/gui/texture_rect.h"
 #include "scene/scene_string_names.h"
+#include "servers/audio/audio_stream.h"
 
 static constexpr const char *DATA_DIR = "res://data";
-static constexpr const char *DB_FILE_PATHS[] = { "res://data/flags.json", "res://data/items.json", "res://data/quests.json", "res://data/mood_presets.json" };
-static constexpr const char *DB_LIST_KEYS[] = { "", "items", "quests", "presets" }; // flags.json uses "flags" and "counters".
+static constexpr const char *DB_FILE_PATHS[] = { "res://data/flags.json", "res://data/items.json", "res://data/quests.json", "res://data/mood_presets.json", "res://data/music.json", "res://data/sfx.json", "res://data/shaders.json", "res://data/prop_library.json" };
+static constexpr const char *DB_LIST_KEYS[] = { "", "items", "quests", "presets", "tracks", "sounds", "shaders", "props" }; // flags.json uses "flags" and "counters".
 static constexpr int DB_SCHEMA_VERSION = 1;
 static constexpr int COUNTER_LIMIT = 999999;
 
 // RPG Maker MZ names: flags are Switches and counters are Variables (flags.json keeps its keys).
-static constexpr const char *REGISTRY_TITLES[] = { TTRC("Switches"), TTRC("Variables"), TTRC("Items"), TTRC("Quests"), TTRC("Mood Presets") };
-static constexpr const char *REGISTRY_ID_KINDS[] = { "switch", "variable", "item", "quest", "mood" };
+static constexpr const char *REGISTRY_TITLES[] = { TTRC("Switches"), TTRC("Variables"), TTRC("Items"), TTRC("Quests"), TTRC("Mood Presets"), TTRC("Music"), TTRC("SFX"), TTRC("Custom Shaders"), TTRC("Prop Library") };
+static constexpr const char *REGISTRY_ID_KINDS[] = { "switch", "variable", "item", "quest", "mood", "music", "sfx", "shader", "prop" };
+
+// Stage 4D Part 2: the fields of the generic list registries, in inspector order. Every row is written
+// into the entry under `key`; a new entry starts with `def`.
+enum DbFieldType {
+	DBF_TEXT,
+	DBF_MULTILINE,
+	DBF_PATH, // A res:// file with Browse...; `hint` is the filter, `folder` the Browse folder.
+	DBF_FLOAT,
+	DBF_BOOL,
+};
+
+struct DbFieldSpec {
+	int registry;
+	const char *key;
+	const char *label;
+	DbFieldType type;
+	const char *def;
+	double min;
+	double max;
+	const char *hint;
+	const char *folder;
+};
+
+static const DbFieldSpec DB_FIELDS[] = {
+	{ StudioDatabasePage::REG_MUSIC, "name", TTRC("Name"), DBF_TEXT, "", 0, 0, "", "" },
+	{ StudioDatabasePage::REG_MUSIC, "path", TTRC("File"), DBF_PATH, "", 0, 0, "*.ogg, *.mp3, *.wav", "res://music" },
+	{ StudioDatabasePage::REG_MUSIC, "volume", TTRC("Volume"), DBF_FLOAT, "1", 0, 1, "", "" },
+	{ StudioDatabasePage::REG_MUSIC, "loop", TTRC("Loop"), DBF_BOOL, "true", 0, 0, "", "" },
+	{ StudioDatabasePage::REG_MUSIC, "loop_start", TTRC("Loop Start (s)"), DBF_FLOAT, "0", 0, 3600, "", "" },
+	{ StudioDatabasePage::REG_MUSIC, "loop_end", TTRC("Loop End (s, 0: track end)"), DBF_FLOAT, "0", 0, 3600, "", "" },
+	{ StudioDatabasePage::REG_MUSIC, "description", TTRC("Notes"), DBF_MULTILINE, "", 0, 0, "", "" },
+	{ StudioDatabasePage::REG_SFX, "name", TTRC("Name"), DBF_TEXT, "", 0, 0, "", "" },
+	{ StudioDatabasePage::REG_SFX, "path", TTRC("File"), DBF_PATH, "", 0, 0, "*.ogg, *.mp3, *.wav", "res://sfx" },
+	{ StudioDatabasePage::REG_SFX, "volume", TTRC("Volume"), DBF_FLOAT, "1", 0, 1, "", "" },
+	{ StudioDatabasePage::REG_SFX, "description", TTRC("Notes"), DBF_MULTILINE, "", 0, 0, "", "" },
+	{ StudioDatabasePage::REG_SHADERS, "name", TTRC("Name"), DBF_TEXT, "", 0, 0, "", "" },
+	{ StudioDatabasePage::REG_SHADERS, "path", TTRC("Shader"), DBF_PATH, "", 0, 0, "*.gdshader", "res://shaders" },
+	{ StudioDatabasePage::REG_SHADERS, "params", TTRC("Parameters (name = value, one per line)"), DBF_MULTILINE, "", 0, 0, "", "" },
+	{ StudioDatabasePage::REG_SHADERS, "description", TTRC("Notes"), DBF_MULTILINE, "", 0, 0, "", "" },
+	{ StudioDatabasePage::REG_PROPS, "name", TTRC("Name"), DBF_TEXT, "", 0, 0, "", "" },
+	{ StudioDatabasePage::REG_PROPS, "texture", TTRC("Texture"), DBF_PATH, "", 0, 0, "*.png", "res://props" },
+	{ StudioDatabasePage::REG_PROPS, "display_name", TTRC("Display Name"), DBF_TEXT, "", 0, 0, "", "" },
+	{ StudioDatabasePage::REG_PROPS, "npc_preset", TTRC("NPC Preset (optional)"), DBF_TEXT, "", 0, 0, "", "" },
+	{ StudioDatabasePage::REG_PROPS, "scale", TTRC("Scale (scenes)"), DBF_FLOAT, "1", 0.1, 8, "", "" },
+	{ StudioDatabasePage::REG_PROPS, "passable", TTRC("Passable"), DBF_BOOL, "false", 0, 0, "", "" },
+	{ StudioDatabasePage::REG_PROPS, "description", TTRC("Notes"), DBF_MULTILINE, "", 0, 0, "", "" },
+};
+
+static bool _db_is_generic(int p_registry) {
+	return p_registry >= StudioDatabasePage::REG_MUSIC && p_registry < StudioDatabasePage::REG_MAX;
+}
+
+static Variant _db_field_default(const DbFieldSpec &p_spec) {
+	switch (p_spec.type) {
+		case DBF_FLOAT:
+			return String(p_spec.def).to_float();
+		case DBF_BOOL:
+			return String(p_spec.def) == "true";
+		default:
+			return String(p_spec.def);
+	}
+}
 
 static constexpr const char *DB_MOOD_EFFECTS[] = { "vignette", "fog", "dust", "rain", "color_grade", "glow" };
 static constexpr const char *DB_MOOD_EFFECT_LABELS[] = { TTRC("Vignette"), TTRC("Fog"), TTRC("Dust"), TTRC("Rain"), TTRC("Color Grade"), TTRC("Glow") };
@@ -133,8 +197,35 @@ StudioDatabasePage::DataFile StudioDatabasePage::_file_of(int p_registry) {
 			return FILE_ITEMS;
 		case REG_QUESTS:
 			return FILE_QUESTS;
+		case REG_MUSIC:
+			return FILE_MUSIC;
+		case REG_SFX:
+			return FILE_SFX;
+		case REG_SHADERS:
+			return FILE_SHADERS;
+		case REG_PROPS:
+			return FILE_PROPS;
 		default:
 			return FILE_MOODS;
+	}
+}
+
+int StudioDatabasePage::_registry_of_file(int p_file) {
+	switch (p_file) {
+		case FILE_ITEMS:
+			return REG_ITEMS;
+		case FILE_QUESTS:
+			return REG_QUESTS;
+		case FILE_MUSIC:
+			return REG_MUSIC;
+		case FILE_SFX:
+			return REG_SFX;
+		case FILE_SHADERS:
+			return REG_SHADERS;
+		case FILE_PROPS:
+			return REG_PROPS;
+		default:
+			return -1;
 	}
 }
 
@@ -236,6 +327,53 @@ Array StudioDatabasePage::list_mood_presets() {
 	return result;
 }
 
+Array StudioDatabasePage::list_entries(Registry p_registry) {
+	Array result;
+	if (p_registry == REG_FLAGS || p_registry == REG_COUNTERS || p_registry == REG_MOODS) {
+		return result;
+	}
+	const Variant list = _read_file(_file_of(p_registry)).get(DB_LIST_KEYS[_file_of(p_registry)], Variant());
+	if (list.get_type() != Variant::ARRAY) {
+		return result;
+	}
+	const Array rows = list;
+	for (int i = 0; i < rows.size(); i++) {
+		if (rows[i].get_type() == Variant::DICTIONARY && !_db_string(rows[i], "id").is_empty()) {
+			result.push_back(rows[i]);
+		}
+	}
+	return result;
+}
+
+Dictionary StudioDatabasePage::find_entry(Registry p_registry, const String &p_key, const String &p_value) {
+	const Array rows = list_entries(p_registry);
+	for (int i = 0; i < rows.size(); i++) {
+		if (_db_string(rows[i], p_key) == p_value) {
+			return rows[i];
+		}
+	}
+	return Dictionary();
+}
+
+PackedStringArray StudioDatabasePage::list_referenced_paths() {
+	PackedStringArray paths;
+	const auto add = [&](Registry p_registry, const char *p_key) {
+		const Array rows = list_entries(p_registry);
+		for (int i = 0; i < rows.size(); i++) {
+			const String path = _db_string(rows[i], p_key).strip_edges();
+			if (!path.is_empty() && !paths.has(path)) {
+				paths.push_back(path);
+			}
+		}
+	};
+	add(REG_ITEMS, "icon");
+	add(REG_MUSIC, "path");
+	add(REG_SFX, "path");
+	add(REG_SHADERS, "path");
+	add(REG_PROPS, "texture");
+	return paths;
+}
+
 Dictionary StudioDatabasePage::find_mood_preset(const String &p_id) {
 	const Array presets = list_mood_presets();
 	for (int i = 0; i < presets.size(); i++) {
@@ -308,6 +446,21 @@ String StudioDatabasePage::_entry_label(int p_registry, const Dictionary &p_entr
 		}
 		case REG_QUESTS:
 			return vformat(TTR("%s: %s (%d steps)"), id, _db_string(p_entry, "title"), Array(p_entry.get("steps", Array())).size());
+		case REG_MUSIC:
+		case REG_SFX:
+		case REG_SHADERS:
+		case REG_PROPS: {
+			const String name = _db_string(p_entry, "name");
+			const String file = _db_string(p_entry, p_registry == REG_PROPS ? "texture" : "path").get_file();
+			String label = name.is_empty() ? id : vformat("%s (%s)", id, name);
+			if (!file.is_empty()) {
+				label += "  - " + file;
+			}
+			if (p_registry == REG_MUSIC && bool(p_entry.get("loop", true)) && double(p_entry.get("loop_end", 0.0)) > 0) {
+				label += " " + TTR("[loop points]");
+			}
+			return label;
+		}
 		default:
 			return bool(p_entry.get("builtin", false)) ? vformat(TTR("%s (built-in)"), id) : id;
 	}
@@ -316,7 +469,7 @@ String StudioDatabasePage::_entry_label(int p_registry, const Dictionary &p_entr
 // <installment>_ch01_<kind>_<NN> (mood presets: <installment>_mood_<NN>), unused in that registry.
 String StudioDatabasePage::_next_free_id(int p_registry) const {
 	const String installment = installment_id.is_empty() ? String("story") : installment_id;
-	const String prefix = p_registry == REG_MOODS ? installment + "_mood_" : vformat("%s_ch01_%s_", installment, REGISTRY_ID_KINDS[p_registry]);
+	const String prefix = (p_registry == REG_MOODS || _db_is_generic(p_registry)) ? vformat("%s_%s_", installment, REGISTRY_ID_KINDS[p_registry]) : vformat("%s_ch01_%s_", installment, REGISTRY_ID_KINDS[p_registry]);
 	for (int n = 1;; n++) {
 		const String id = prefix + String::num_int64(n).pad_zeros(2);
 		bool used = false;
@@ -410,6 +563,26 @@ void StudioDatabasePage::_load_all() {
 		}
 	}
 	entries[REG_MOODS] = list_mood_presets();
+
+	// Stage 4D Part 2: Music, SFX, Shaders and the Prop Library, with missing fields at their defaults.
+	for (int r = REG_MUSIC; r < REG_MAX; r++) {
+		entries[r] = Array();
+		const Variant list = files[_file_of(r)].get(DB_LIST_KEYS[_file_of(r)], Array());
+		const Array rows = list.get_type() == Variant::ARRAY ? Array(list) : Array();
+		for (int i = 0; i < rows.size(); i++) {
+			if (rows[i].get_type() != Variant::DICTIONARY) {
+				continue;
+			}
+			Dictionary row = Dictionary(rows[i]).duplicate(true);
+			row["id"] = _db_string(row, "id");
+			for (const DbFieldSpec &spec : DB_FIELDS) {
+				if (spec.registry == r && !row.has(spec.key)) {
+					row[spec.key] = _db_field_default(spec);
+				}
+			}
+			entries[r].push_back(row);
+		}
+	}
 
 	loaded = true;
 	_set_dirty(false);
@@ -521,7 +694,7 @@ bool StudioDatabasePage::_save_database() {
 			}
 			data["presets"] = presets;
 		} else {
-			data[DB_LIST_KEYS[f]] = entries[f == FILE_ITEMS ? REG_ITEMS : REG_QUESTS].duplicate(true);
+			data[DB_LIST_KEYS[f]] = entries[_registry_of_file(f)].duplicate(true);
 		}
 		if (!_write_file(f, data)) {
 			return false;
@@ -674,6 +847,9 @@ void StudioDatabasePage::_fill_fields() {
 	for (int r = 0; r < REG_MAX; r++) {
 		field_boxes[r]->set_visible(r == current_registry && !entry.is_empty());
 	}
+	if (preview_player && (current_registry != REG_MUSIC && current_registry != REG_SFX)) {
+		_preview_stop();
+	}
 	const bool builtin = current_registry == REG_MOODS && bool(entry.get("builtin", false));
 	delete_button->set_disabled(entry.is_empty() || builtin);
 	insert_button->set_disabled(!loaded);
@@ -713,6 +889,25 @@ void StudioDatabasePage::_fill_fields() {
 				mood_spins[i]->set_value_no_signal(effect.get("amount", 0.0));
 			}
 			break;
+		default:
+			for (int f = 0; f < generic_fields.size(); f++) {
+				const DbFieldSpec &spec = DB_FIELDS[f];
+				Control *widget = generic_fields[f];
+				if (spec.registry != current_registry || !widget) {
+					continue;
+				}
+				const Variant value = entry.get(spec.key, _db_field_default(spec));
+				if (LineEdit *edit = Object::cast_to<LineEdit>(widget)) {
+					edit->set_text(value.get_type() == Variant::STRING ? String(value) : String());
+				} else if (TextEdit *text = Object::cast_to<TextEdit>(widget)) {
+					text->set_text(value.get_type() == Variant::STRING ? String(value) : String());
+				} else if (SpinBox *spin = Object::cast_to<SpinBox>(widget)) {
+					spin->set_value_no_signal((value.get_type() == Variant::INT || value.get_type() == Variant::FLOAT) ? double(value) : String(spec.def).to_float());
+				} else if (CheckBox *check = Object::cast_to<CheckBox>(widget)) {
+					check->set_pressed_no_signal(value.get_type() == Variant::BOOL ? bool(value) : String(spec.def) == "true");
+				}
+			}
+			break;
 	}
 	updating = false;
 }
@@ -744,6 +939,13 @@ void StudioDatabasePage::_insert_pressed() {
 		case REG_MOODS:
 			row.erase("description");
 			row = _db_make_preset(row["id"], Dictionary(), nullptr);
+			break;
+		default:
+			for (const DbFieldSpec &spec : DB_FIELDS) {
+				if (spec.registry == current_registry) {
+					row[spec.key] = _db_field_default(spec);
+				}
+			}
 			break;
 	}
 	if (current_registry >= REG_ITEMS) {
@@ -987,10 +1189,121 @@ void StudioDatabasePage::_mood_amount_changed(double p_value, int p_effect) {
 }
 
 // ---------------------------------------------------------------------------
+// Generic fields (Stage 4D Part 2): Music, SFX, Custom Shaders and the Prop Library.
+
+void StudioDatabasePage::_generic_text_changed(const String &p_text, int p_field) {
+	Dictionary entry = _get_entry();
+	if (updating || entry.is_empty() || p_field < 0 || p_field >= int(std_size(DB_FIELDS))) {
+		return;
+	}
+	const DbFieldSpec &spec = DB_FIELDS[p_field];
+	entry[spec.key] = spec.type == DBF_PATH ? p_text.strip_edges() : p_text;
+	entry_tree->set_entry_label(current_entry, _entry_label(current_registry, entry));
+	_mark_edited(current_registry);
+}
+
+void StudioDatabasePage::_generic_text_edit_changed(int p_field) {
+	TextEdit *text = p_field >= 0 && p_field < generic_fields.size() ? Object::cast_to<TextEdit>(generic_fields[p_field]) : nullptr;
+	if (text) {
+		_generic_text_changed(text->get_text(), p_field);
+	}
+}
+
+void StudioDatabasePage::_generic_toggled(bool p_pressed, int p_field) {
+	Dictionary entry = _get_entry();
+	if (updating || entry.is_empty() || p_field < 0 || p_field >= int(std_size(DB_FIELDS))) {
+		return;
+	}
+	entry[DB_FIELDS[p_field].key] = p_pressed;
+	entry_tree->set_entry_label(current_entry, _entry_label(current_registry, entry));
+	_mark_edited(current_registry);
+}
+
+void StudioDatabasePage::_generic_value_changed(double p_value, int p_field) {
+	Dictionary entry = _get_entry();
+	if (updating || entry.is_empty() || p_field < 0 || p_field >= int(std_size(DB_FIELDS))) {
+		return;
+	}
+	entry[DB_FIELDS[p_field].key] = p_value;
+	entry_tree->set_entry_label(current_entry, _entry_label(current_registry, entry));
+	_mark_edited(current_registry);
+}
+
+void StudioDatabasePage::_generic_browse(int p_field) {
+	if (p_field < 0 || p_field >= generic_fields.size() || !path_dialog) {
+		return;
+	}
+	path_dialog_field = p_field;
+	const DbFieldSpec &spec = DB_FIELDS[p_field];
+	path_dialog->clear_filters();
+	path_dialog->add_filter(spec.hint);
+	LineEdit *edit = Object::cast_to<LineEdit>(generic_fields[p_field]);
+	const String current = edit ? edit->get_text().strip_edges() : String();
+	const String folder = DirAccess::dir_exists_absolute(spec.folder) ? String(spec.folder) : String("res://");
+	path_dialog->set_current_dir(current.is_empty() ? folder : current.get_base_dir());
+	path_dialog->popup_file_dialog();
+}
+
+void StudioDatabasePage::_generic_path_selected(const String &p_path) {
+	if (path_dialog_field < 0 || path_dialog_field >= generic_fields.size()) {
+		return;
+	}
+	LineEdit *edit = Object::cast_to<LineEdit>(generic_fields[path_dialog_field]);
+	if (edit) {
+		edit->set_text(p_path);
+	}
+	_generic_text_changed(p_path, path_dialog_field);
+}
+
+// Plays the selected Music or SFX entry at its volume (from the loop start when asked).
+void StudioDatabasePage::_preview_play(bool p_from_loop_start) {
+	const Dictionary entry = _get_entry();
+	const String path = _db_string(entry, "path").strip_edges();
+	if (entry.is_empty() || path.is_empty()) {
+		preview_label->set_text(TTR("Pick a file first."));
+		return;
+	}
+	Ref<AudioStream> stream;
+	if (ResourceLoader::exists(path, "AudioStream")) {
+		stream = ResourceLoader::load(path, "AudioStream");
+	}
+	if (stream.is_null()) {
+		preview_label->set_text(vformat(TTR("Can't load %s."), path));
+		return;
+	}
+	const double volume = CLAMP(double(entry.get("volume", 1.0)), 0.0, 1.0);
+	preview_player->set_stream(stream);
+	preview_player->set_volume_db(Math::linear_to_db(MAX(0.0001, volume)));
+	const double from = p_from_loop_start ? MAX(0.0, double(entry.get("loop_start", 0.0))) : 0.0;
+	preview_player->play(from);
+	preview_label->set_text(vformat(TTR("Playing %s from %ss (%s long)."), path.get_file(), String::num(from, 2), String::num(stream->get_length(), 2)));
+}
+
+void StudioDatabasePage::_preview_stop() {
+	if (preview_player && preview_player->is_playing()) {
+		preview_player->stop();
+	}
+	if (preview_label) {
+		preview_label->set_text(String());
+	}
+}
+
+// ---------------------------------------------------------------------------
 
 void StudioDatabasePage::_notification(int p_what) {
 	if (p_what == NOTIFICATION_VISIBILITY_CHANGED && is_visible_in_tree() && !dirty) {
 		_load_all(); // Pick up edits made outside Studio. Unsaved edits are kept.
+	}
+	if (p_what == NOTIFICATION_VISIBILITY_CHANGED && !is_visible_in_tree()) {
+		_preview_stop();
+	}
+	if (p_what == NOTIFICATION_PROCESS && preview_player && preview_player->is_playing() && current_registry == REG_MUSIC) {
+		// Music preview honours the entry's loop points.
+		const Dictionary entry = _get_entry();
+		const double loop_end = double(entry.get("loop_end", 0.0));
+		if (bool(entry.get("loop", true)) && loop_end > 0 && preview_player->get_playback_position() >= loop_end) {
+			preview_player->seek(MAX(0.0, double(entry.get("loop_start", 0.0))));
+		}
 	}
 }
 
@@ -1104,7 +1417,7 @@ StudioDatabasePage::StudioDatabasePage() {
 		grid->set_columns(2);
 		box->add_child(StudioUI::frame(grid));
 		id_edits[r] = memnew(LineEdit);
-		id_edits[r]->set_placeholder(r == REG_MOODS ? String("rm_mood_dusk") : vformat("rm_ch01_%s_example", REGISTRY_ID_KINDS[r]));
+		id_edits[r]->set_placeholder(r == REG_MOODS ? String("rm_mood_dusk") : (_db_is_generic(r) ? vformat("rm_%s_example", REGISTRY_ID_KINDS[r]) : vformat("rm_ch01_%s_example", REGISTRY_ID_KINDS[r])));
 		id_edits[r]->connect(SceneStringName(text_changed), callable_mp(this, &StudioDatabasePage::_id_changed));
 		_db_add_row(grid, TTRC("ID"), id_edits[r]);
 
@@ -1234,8 +1547,108 @@ StudioDatabasePage::StudioDatabasePage() {
 					effect_grid->add_child(pair);
 				}
 			} break;
+			default: {
+				// Stage 4D Part 2: the generic list registries, built from DB_FIELDS.
+				if (generic_fields.is_empty()) {
+					generic_fields.resize(int(std_size(DB_FIELDS)));
+					generic_fields.fill(nullptr);
+				}
+				for (int f = 0; f < int(std_size(DB_FIELDS)); f++) {
+					const DbFieldSpec &spec = DB_FIELDS[f];
+					if (spec.registry != r) {
+						continue;
+					}
+					Control *widget = nullptr;
+					Control *cell = nullptr;
+					switch (spec.type) {
+						case DBF_TEXT: {
+							LineEdit *edit = memnew(LineEdit);
+							edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioDatabasePage::_generic_text_changed).bind(f));
+							widget = edit;
+						} break;
+						case DBF_MULTILINE: {
+							TextEdit *text = memnew(TextEdit);
+							text->set_custom_minimum_size(Size2(0, 72) * EDSCALE);
+							text->set_line_wrapping_mode(TextEdit::LINE_WRAPPING_BOUNDARY);
+							text->connect(SceneStringName(text_changed), callable_mp(this, &StudioDatabasePage::_generic_text_edit_changed).bind(f));
+							widget = text;
+						} break;
+						case DBF_PATH: {
+							HBoxContainer *row = memnew(HBoxContainer);
+							LineEdit *edit = memnew(LineEdit);
+							edit->set_h_size_flags(SIZE_EXPAND_FILL);
+							edit->set_placeholder(String(spec.folder) + "/...");
+							edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioDatabasePage::_generic_text_changed).bind(f));
+							row->add_child(edit);
+							Button *browse = memnew(Button);
+							browse->set_text(TTRC("Browse..."));
+							browse->connect(SceneStringName(pressed), callable_mp(this, &StudioDatabasePage::_generic_browse).bind(f));
+							row->add_child(browse);
+							widget = edit;
+							cell = row;
+						} break;
+						case DBF_FLOAT: {
+							SpinBox *spin = memnew(SpinBox);
+							spin->set_min(spec.min);
+							spin->set_max(spec.max);
+							spin->set_step(0.01);
+							spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioDatabasePage::_generic_value_changed).bind(f));
+							widget = spin;
+							cell = _db_with_slider(spin);
+						} break;
+						case DBF_BOOL: {
+							CheckBox *check = memnew(CheckBox);
+							check->connect(SceneStringName(toggled), callable_mp(this, &StudioDatabasePage::_generic_toggled).bind(f));
+							widget = check;
+						} break;
+					}
+					generic_fields.write[f] = widget;
+					_db_add_row(grid, TTRGET(spec.label), cell ? cell : widget);
+				}
+				if (r == REG_MUSIC || r == REG_SFX) {
+					HBoxContainer *preview_row = memnew(HBoxContainer);
+					Button *play = memnew(Button);
+					play->set_text(TTRC("Play"));
+					play->connect(SceneStringName(pressed), callable_mp(this, &StudioDatabasePage::_preview_play).bind(false));
+					preview_row->add_child(play);
+					if (r == REG_MUSIC) {
+						Button *play_loop = memnew(Button);
+						play_loop->set_text(TTRC("Play from Loop Start"));
+						play_loop->connect(SceneStringName(pressed), callable_mp(this, &StudioDatabasePage::_preview_play).bind(true));
+						preview_row->add_child(play_loop);
+					}
+					Button *stop = memnew(Button);
+					stop->set_text(TTRC("Stop"));
+					stop->connect(SceneStringName(pressed), callable_mp(this, &StudioDatabasePage::_preview_stop));
+					preview_row->add_child(stop);
+					_db_add_row(grid, TTRC("Preview"), preview_row);
+				} else if (r == REG_PROPS) {
+					Label *hint = memnew(Label);
+					hint->set_text(TTRC("Story and Maps place these with Props > Place from Library..."));
+					hint->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+					box->add_child(hint);
+				} else if (r == REG_SHADERS) {
+					Label *hint = memnew(Label);
+					hint->set_text(TTRC("A .gdshader preset for the Stage 5 runtime. Parameters are applied as shader uniforms."));
+					hint->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+					box->add_child(hint);
+				}
+			} break;
 		}
 	}
+
+	preview_player = memnew(AudioStreamPlayer);
+	add_child(preview_player);
+	preview_label = memnew(Label);
+	preview_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	right->add_child(preview_label);
+	path_dialog = memnew(EditorFileDialog);
+	path_dialog->set_title(TTRC("Choose a File"));
+	path_dialog->set_file_mode(FileDialog::FILE_MODE_OPEN_FILE);
+	path_dialog->set_access(FileDialog::ACCESS_RESOURCES);
+	path_dialog->connect("file_selected", callable_mp(this, &StudioDatabasePage::_generic_path_selected));
+	add_child(path_dialog);
+	set_process(true);
 
 	delete_dialog = memnew(ConfirmationDialog);
 	delete_dialog->set_title(TTRC("Delete"));

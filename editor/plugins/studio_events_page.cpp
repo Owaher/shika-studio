@@ -69,6 +69,7 @@ static constexpr const char *CHARACTERS_PATH = "res://data/characters.json";
 static constexpr const char *FLAGS_PATH = "res://data/flags.json";
 static constexpr int EVENT_SCHEMA_VERSION = 1;
 static constexpr int MAX_CHOICE_OPTIONS = 6;
+static constexpr int MAX_RANDOM_BRANCHES = 4; // Random Branch (Stage 4D Part 2): 2 to 4 weighted branches.
 static constexpr const char *EVENT_DRAG_TYPE = "studio_event_commands";
 
 using CommandSpec = StudioEventsPage::CommandSpec;
@@ -85,6 +86,7 @@ static const CommandSpec COMMANDS[] = {
 	{ "quest", TTRC("Update Quest..."), TTRC("Update Quest"), StudioEventsPage::CATEGORY_PROGRESSION },
 	{ "item", TTRC("Give / Take Item..."), TTRC("Item"), StudioEventsPage::CATEGORY_PROGRESSION },
 	{ "if", TTRC("If Condition..."), TTRC("If"), StudioEventsPage::CATEGORY_FLOW },
+	{ "random_branch", TTRC("Random Branch..."), TTRC("Random Branch"), StudioEventsPage::CATEGORY_FLOW }, // Stage 4D Part 2.
 	{ "common_event", TTRC("Run Common Event..."), TTRC("Common Event"), StudioEventsPage::CATEGORY_FLOW },
 	{ "wait", TTRC("Wait..."), TTRC("Wait"), StudioEventsPage::CATEGORY_FLOW },
 	{ "stop", TTRC("Stop Event"), TTRC("Stop Event"), StudioEventsPage::CATEGORY_FLOW },
@@ -96,6 +98,8 @@ static const CommandSpec COMMANDS[] = {
 	{ "mood_preset", TTRC("Set Mood Preset..."), TTRC("Mood Preset"), StudioEventsPage::CATEGORY_CAMERA },
 	{ "shader", TTRC("Set Shader Effect..."), TTRC("Shader Effect"), StudioEventsPage::CATEGORY_CAMERA },
 	{ "fade", TTRC("Fade Screen Out/In"), TTRC("Fade Screen"), StudioEventsPage::CATEGORY_CAMERA },
+	{ "set_light", TTRC("Set Light / Ray..."), TTRC("Set Light / Ray"), StudioEventsPage::CATEGORY_CAMERA }, // Stage 4D Part 2.
+	{ "set_atmosphere", TTRC("Set Atmosphere..."), TTRC("Set Atmosphere"), StudioEventsPage::CATEGORY_CAMERA }, // Stage 4D Part 2.
 	{ "tint", TTRC("Tint/Flash Screen..."), TTRC("Tint/Flash Screen"), StudioEventsPage::CATEGORY_CAMERA },
 	{ "move", TTRC("Move Character / Player..."), TTRC("Move"), StudioEventsPage::CATEGORY_CHARACTERS },
 	{ "set_position", TTRC("Set Character Position..."), TTRC("Set Position"), StudioEventsPage::CATEGORY_CHARACTERS },
@@ -138,6 +142,7 @@ static const Color STRIPE_COLORS[] = { Color(0.12, 0.12, 0.15), Color(0.155, 0.1
 // Parameters per command, in parameter-popup order. Units follow STUDIO_SPEC.md.
 static const ParamSpec PARAMS[] = {
 	{ "dialogue", "title", TTRC("Title"), StudioEventsPage::PARAM_STRING, "", 0, 0, "" },
+	{ "dialogue", "lock_movement", TTRC("Lock Movement"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
 	{ "choice", "options", TTRC("Options (one per line)"), StudioEventsPage::PARAM_OPTIONS, "Yes\nNo", 0, 0, "" },
 	{ "choice", "cancel", TTRC("Esc Picks (-1: none)"), StudioEventsPage::PARAM_INT, "-1", -1, MAX_CHOICE_OPTIONS - 1, "" },
 	{ "bubble", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
@@ -159,6 +164,11 @@ static const ParamSpec PARAMS[] = {
 	{ "if", "op", TTRC("Compare"), StudioEventsPage::PARAM_ENUM, "==", 0, 0, "==|!=|>=|<=|>|<" },
 	{ "if", "value", TTRC("Value"), StudioEventsPage::PARAM_STRING, "true", 0, 0, "" },
 	{ "if", "has_else", TTRC("Else Branch"), StudioEventsPage::PARAM_BOOL, "false", 0, 0, "" },
+	{ "random_branch", "branches", TTRC("Branches (2-4)"), StudioEventsPage::PARAM_INT, "2", 2, MAX_RANDOM_BRANCHES, "" },
+	{ "random_branch", "weight_1", TTRC("Weight 1"), StudioEventsPage::PARAM_INT, "50", 0, 1000, "" },
+	{ "random_branch", "weight_2", TTRC("Weight 2"), StudioEventsPage::PARAM_INT, "50", 0, 1000, "" },
+	{ "random_branch", "weight_3", TTRC("Weight 3 (3+ branches)"), StudioEventsPage::PARAM_INT, "50", 0, 1000, "" },
+	{ "random_branch", "weight_4", TTRC("Weight 4 (4 branches)"), StudioEventsPage::PARAM_INT, "50", 0, 1000, "" },
 	{ "common_event", "event_id", TTRC("Event"), StudioEventsPage::PARAM_EVENT, "", 0, 0, "" },
 	{ "wait", "frames", TTRC("Frames (60 = 1 second)"), StudioEventsPage::PARAM_INT, "60", 1, 6000, "" },
 	{ "comment", "text", TTRC("Comment"), StudioEventsPage::PARAM_TEXT, "", 0, 0, "" },
@@ -178,6 +188,16 @@ static const ParamSpec PARAMS[] = {
 	{ "fade", "direction", TTRC("Direction"), StudioEventsPage::PARAM_ENUM, "out", 0, 0, "out|in" },
 	{ "fade", "frames", TTRC("Frames"), StudioEventsPage::PARAM_INT, "30", 0, 600, "" },
 	{ "fade", "color", TTRC("Color"), StudioEventsPage::PARAM_COLOR, "#000000", 0, 0, "" },
+	{ "set_light", "target", TTRC("Light / Ray ID"), StudioEventsPage::PARAM_LIGHT, "", 0, 0, "" },
+	{ "set_light", "enabled", TTRC("Enabled"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "set_light", "change_color", TTRC("Change Color"), StudioEventsPage::PARAM_BOOL, "false", 0, 0, "" },
+	{ "set_light", "color", TTRC("Color"), StudioEventsPage::PARAM_COLOR, "#ffd9a0", 0, 0, "" },
+	{ "set_light", "intensity", TTRC("Intensity (-1: keep)"), StudioEventsPage::PARAM_FLOAT, "-1", -1, 2, "" },
+	{ "set_light", "frames", TTRC("Blend Frames"), StudioEventsPage::PARAM_INT, "0", 0, 600, "" },
+	{ "set_atmosphere", "blur", TTRC("Blur"), StudioEventsPage::PARAM_FLOAT, "0", 0, 1, "" },
+	{ "set_atmosphere", "heat", TTRC("Heat Shimmer"), StudioEventsPage::PARAM_FLOAT, "0", 0, 1, "" },
+	{ "set_atmosphere", "grain", TTRC("Film Grain"), StudioEventsPage::PARAM_FLOAT, "0", 0, 1, "" },
+	{ "set_atmosphere", "seconds", TTRC("Fade Seconds"), StudioEventsPage::PARAM_FLOAT, "1", 0, 30, "" },
 	{ "tint", "mode", TTRC("Mode"), StudioEventsPage::PARAM_ENUM, "tint", 0, 0, "tint|flash" },
 	{ "tint", "color", TTRC("Color"), StudioEventsPage::PARAM_COLOR, "#ffffff", 0, 0, "" },
 	{ "tint", "frames", TTRC("Frames"), StudioEventsPage::PARAM_INT, "30", 0, 600, "" },
@@ -204,11 +224,12 @@ static const ParamSpec PARAMS[] = {
 	{ "ambience", "pool", TTRC("Pool (empty: the area's)"), StudioEventsPage::PARAM_POOL, "", 0, 0, "" },
 	{ "ambience", "density", TTRC("Density (-1: the area's)"), StudioEventsPage::PARAM_INT, "-1", -1, 20, "" },
 	{ "ambience", "visible", TTRC("Visible"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "ambience", "behavior", TTRC("Behavior"), StudioEventsPage::PARAM_ENUM, "area", 0, 0, "area|mixed|pass_through|stroll_pause|door_to_door" },
 	{ "change_area", "door_id", TTRC("Door ID"), StudioEventsPage::PARAM_STRING, "", 0, 0, "" },
 	{ "music", "action", TTRC("Action"), StudioEventsPage::PARAM_ENUM, "play", 0, 0, "play|fade_out" },
-	{ "music", "path", TTRC("Track"), StudioEventsPage::PARAM_PATH, "res://music", 0, 0, "*.ogg, *.mp3, *.wav" },
+	{ "music", "path", TTRC("Track"), StudioEventsPage::PARAM_MUSIC, "res://music", 0, 0, "*.ogg, *.mp3, *.wav" },
 	{ "music", "frames", TTRC("Fade Frames"), StudioEventsPage::PARAM_INT, "60", 0, 600, "" },
-	{ "sfx", "path", TTRC("Sound"), StudioEventsPage::PARAM_PATH, "res://music", 0, 0, "*.ogg, *.mp3, *.wav" },
+	{ "sfx", "path", TTRC("Sound"), StudioEventsPage::PARAM_SFX, "res://sfx", 0, 0, "*.ogg, *.mp3, *.wav" },
 	{ "sfx", "volume", TTRC("Volume"), StudioEventsPage::PARAM_FLOAT, "1.0", 0.0, 1.0, "" },
 	{ "cutscene", "path", TTRC("Video"), StudioEventsPage::PARAM_PATH, "res://cutscenes", 0, 0, "*.ogv" },
 	{ "cutscene", "skippable", TTRC("Skippable"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
@@ -225,7 +246,7 @@ static String _cmd_of(const Variant &p_command) {
 }
 
 static bool _is_block_head(const String &p_cmd) {
-	return p_cmd == "if" || p_cmd == "choice";
+	return p_cmd == "if" || p_cmd == "choice" || p_cmd == "random_branch";
 }
 
 static bool _is_branch(const String &p_cmd) {
@@ -389,7 +410,7 @@ Array StudioEventsPage::_normalize_commands(const Array &p_commands, PackedStrin
 		}
 		Dictionary command = Dictionary(entry).duplicate();
 		if (cmd == "else" || cmd == "when" || cmd == "end") {
-			const bool fits = !stack.is_empty() && (cmd == "end" || (cmd == "else" && stack[stack.size() - 1].cmd == "if" && !stack[stack.size() - 1].has_else) || (cmd == "when" && stack[stack.size() - 1].cmd == "choice"));
+			const bool fits = !stack.is_empty() && (cmd == "end" || (cmd == "else" && stack[stack.size() - 1].cmd == "if" && !stack[stack.size() - 1].has_else) || (cmd == "when" && (stack[stack.size() - 1].cmd == "choice" || stack[stack.size() - 1].cmd == "random_branch")));
 			if (!fits) {
 				result.push_back(_stray_comment(entry, vformat(TTR("stray %s"), cmd)));
 				r_problems.push_back(vformat(TTR("Command %d (%s) is outside its block; it's kept as a comment."), i + 1, cmd));
@@ -507,6 +528,37 @@ void StudioEventsPage::_load_project_lists() {
 		}
 	}
 	dialogues = StudioDialogueEditor::list_dialogues();
+
+	// Light and god ray IDs placed in any scene or map, for Set Light / Ray.
+	light_ids.clear();
+	static const char *AREA_DIRS[] = { "res://scenes", "res://maps" };
+	static const char *LIGHT_KEYS[] = { "lights", "god_rays" };
+	for (const char *dir : AREA_DIRS) {
+		if (!DirAccess::dir_exists_absolute(dir)) {
+			continue;
+		}
+		PackedStringArray area_files = DirAccess::get_files_at(dir);
+		area_files.sort();
+		for (const String &file : area_files) {
+			if (file.get_extension().to_lower() != "json") {
+				continue;
+			}
+			const Dictionary area = _read_json_object(String(dir).path_join(file));
+			for (const char *key : LIGHT_KEYS) {
+				const Variant list = area.get(key, Variant());
+				if (list.get_type() != Variant::ARRAY) {
+					continue;
+				}
+				const Array entries = list;
+				for (int i = 0; i < entries.size(); i++) {
+					const String id = entries[i].get_type() == Variant::DICTIONARY ? _get_string(entries[i], "id") : String();
+					if (!id.is_empty() && !light_ids.has(id)) {
+						light_ids.push_back(id);
+					}
+				}
+			}
+		}
+	}
 }
 
 // The text after the "◆ " of a command row.
@@ -526,6 +578,16 @@ String StudioEventsPage::_row_text(int p_index) const {
 	if (cmd == "when") {
 		const int head = _find_head(p_index);
 		const int option = int(command.get("index", 0));
+		if (head >= 0 && _cmd_of(commands[head]) == "random_branch") {
+			const Dictionary random = commands[head];
+			const int count = CLAMP(int(random.get("branches", 2)), 2, MAX_RANDOM_BRANCHES);
+			int total = 0;
+			for (int b = 0; b < count; b++) {
+				total += MAX(0, int(random.get(vformat("weight_%d", b + 1), 50)));
+			}
+			const int weight = option >= 0 && option < count ? MAX(0, int(random.get(vformat("weight_%d", option + 1), 50))) : 0;
+			return ": " + vformat(TTR("When [Random %d: %d%%]"), option + 1, total > 0 ? int(Math::round(100.0 * weight / total)) : 0);
+		}
 		const Variant options = head >= 0 ? Dictionary(commands[head]).get("options", Array()) : Variant(Array());
 		const Array labels = options.get_type() == Variant::ARRAY ? Array(options) : Array();
 		return ": " + vformat(TTR("When [%s]"), option >= 0 && option < labels.size() ? String(labels[option]) : vformat(TTR("option %d"), option + 1));
@@ -541,7 +603,8 @@ String StudioEventsPage::_row_text(int p_index) const {
 		for (int i = 0; i < dialogues.size() && !found; i++) {
 			found = String(Dictionary(dialogues[i])["title"]).strip_edges().to_lower() == title.strip_edges().to_lower();
 		}
-		return vformat("%s: %s", label, title.is_empty() ? TTR("(no title)") : title) + (found || title.is_empty() ? String() : "   " + TTR("(no dialogue with this title yet)"));
+		const bool free_walk = command.has("lock_movement") && !bool(command["lock_movement"]);
+		return vformat("%s: %s", label, title.is_empty() ? TTR("(no title)") : title) + (free_walk ? "   " + TTR("[player can walk]") : String()) + (found || title.is_empty() ? String() : "   " + TTR("(no dialogue with this title yet)"));
 	}
 	if (cmd == "choice") {
 		const Variant options = command.get("options", Array());
@@ -553,6 +616,31 @@ String StudioEventsPage::_row_text(int p_index) const {
 			}
 		}
 		return vformat("%s: %s", label, String(", ").join(labels));
+	}
+	if (cmd == "random_branch") {
+		const int count = CLAMP(int(command.get("branches", 2)), 2, MAX_RANDOM_BRANCHES);
+		PackedStringArray weights;
+		for (int b = 0; b < count; b++) {
+			weights.push_back(itos(MAX(0, int(command.get(vformat("weight_%d", b + 1), 50)))));
+		}
+		return vformat(TTR("%s: %d ways (weights %s)"), label, count, String(" / ").join(weights));
+	}
+	if (cmd == "set_light") {
+		PackedStringArray parts;
+		parts.push_back(bool(command.get("enabled", true)) ? TTR("on") : TTR("off"));
+		if (bool(command.get("change_color", false))) {
+			parts.push_back(str("color"));
+		}
+		if (double(command.get("intensity", -1)) >= 0) {
+			parts.push_back(vformat(TTR("intensity %s"), String::num(double(command.get("intensity", 1)), 2)));
+		}
+		if (int(command.get("frames", 0)) > 0) {
+			parts.push_back(vformat(TTR("over %d frames"), int(command.get("frames", 0))));
+		}
+		return vformat("%s: %s %s", label, str("target").is_empty() ? TTR("(no ID)") : str("target"), String(", ").join(parts));
+	}
+	if (cmd == "set_atmosphere") {
+		return vformat(TTR("%s: blur %s, heat %s, grain %s over %ss"), label, String::num(double(command.get("blur", 0)), 2), String::num(double(command.get("heat", 0)), 2), String::num(double(command.get("grain", 0)), 2), String::num(double(command.get("seconds", 1)), 1));
 	}
 	if (cmd == "set_flag") {
 		return vformat("%s: %s = %s", label, str("flag"), on_off("value"));
@@ -581,7 +669,8 @@ String StudioEventsPage::_row_text(int p_index) const {
 			return vformat(TTR("%s: hidden"), label);
 		}
 		const int density = command.get("density", -1);
-		return vformat(TTR("%s: %s, %s"), label, str("pool").is_empty() ? TTR("area's pool") : str("pool"), density < 0 ? TTR("area's density") : vformat(TTR("%d walkers"), density));
+		const String behavior = str("behavior");
+		return vformat(TTR("%s: %s, %s"), label, str("pool").is_empty() ? TTR("area's pool") : str("pool"), density < 0 ? TTR("area's density") : vformat(TTR("%d walkers"), density)) + (behavior.is_empty() || behavior == "area" ? String() : ", " + behavior);
 	}
 	if (cmd == "collision") {
 		return vformat("%s: %s %s", label, str("who"), bool(command.get("passable", true)) ? TTR("passable (walk through)") : TTR("solid"));
@@ -1404,7 +1493,8 @@ bool StudioEventsPage::_is_valid_insert_point(int p_at) const {
 	if (p_at < 0 || p_at > commands.size()) {
 		return false;
 	}
-	return p_at == 0 || _cmd_of(commands[p_at - 1]) != "choice";
+	const String before = p_at == 0 ? String() : _cmd_of(commands[p_at - 1]);
+	return before != "choice" && before != "random_branch";
 }
 
 // Where a drop lands for a drop section of p_row (-1: above the row, 1: below it).
@@ -1423,7 +1513,7 @@ int StudioEventsPage::_drop_point(const Row &p_row, int p_section) const {
 		if (folded.has(p_row.index)) {
 			return _block_end(commands, p_row.index) + 1; // Below a folded block: after the whole block.
 		}
-		return cmd == "choice" ? p_row.index + 2 : p_row.index + 1; // First in the body (a choice's first When).
+		return (cmd == "choice" || cmd == "random_branch") ? p_row.index + 2 : p_row.index + 1; // First in the body (a choice's first When).
 	}
 	return p_row.index + 1; // Below a command, an Else / When (first in its branch) or an End (after the block).
 }
@@ -1762,6 +1852,9 @@ void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index)
 			case PARAM_ITEM:
 			case PARAM_MOOD:
 			case PARAM_POOL:
+			case PARAM_LIGHT:
+			case PARAM_MUSIC:
+			case PARAM_SFX:
 			case PARAM_CONDITION:
 			case PARAM_WHO:
 			case PARAM_EVENT:
@@ -1772,12 +1865,31 @@ void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index)
 				edit->set_custom_minimum_size(Size2(240, 0) * EDSCALE);
 				edit->set_text(value);
 				row->add_child(edit);
-				if (param.type == PARAM_PATH) {
+				if (param.type == PARAM_PATH || param.type == PARAM_MUSIC || param.type == PARAM_SFX) {
 					Button *browse = memnew(Button);
 					browse->set_text(TTR("Browse..."));
 					browse->connect(SceneStringName(pressed), callable_mp(this, &StudioEventsPage::_param_browse).bind(edit, String(param.choices), String(param.def_text)));
 					row->add_child(browse);
-				} else {
+				}
+				if (param.type == PARAM_MUSIC || param.type == PARAM_SFX) {
+					// Database Music / SFX entries; picking one fills in its path. The list jumps as you type.
+					const Array rows = StudioDatabasePage::list_entries(param.type == PARAM_MUSIC ? StudioDatabasePage::REG_MUSIC : StudioDatabasePage::REG_SFX);
+					OptionButton *picker = memnew(OptionButton);
+					picker->add_item(TTR("Pick..."));
+					for (int e = 0; e < rows.size(); e++) {
+						const Dictionary entry = rows[e];
+						const String name = _get_string(entry, "name");
+						picker->add_item(vformat("%s%s", _get_string(entry, "id"), name.is_empty() ? String() : " (" + name + ")"));
+						picker->set_item_metadata(picker->get_item_count() - 1, _get_string(entry, "path"));
+					}
+					if (rows.is_empty()) {
+						picker->add_item(TTR("(none in the Database yet)"));
+						picker->set_item_disabled(1, true);
+					}
+					picker->select(0);
+					picker->connect(SceneStringName(item_selected), callable_mp(this, &StudioEventsPage::_param_pick).bind(edit, picker));
+					row->add_child(picker);
+				} else if (param.type != PARAM_PATH) {
 					// A picker that fills the box; typing a value that isn't in the Database yet is fine too.
 					PackedStringArray known;
 					switch (param.type) {
@@ -1803,6 +1915,9 @@ void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index)
 							break;
 						case PARAM_POOL:
 							known = StudioNpc::list_pools();
+							break;
+						case PARAM_LIGHT:
+							known = light_ids;
 							break;
 						case PARAM_CONDITION:
 							known = _condition_ids(_get_string(current, "kind"));
@@ -1846,7 +1961,9 @@ void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index)
 
 void StudioEventsPage::_param_pick(int p_index, LineEdit *p_target, OptionButton *p_picker) {
 	if (p_index > 0) {
-		p_target->set_text(p_picker->get_item_text(p_index));
+		// Music / SFX pickers keep the entry's path as metadata; the others fill in the item text.
+		const Variant meta = p_picker->get_item_metadata(p_index);
+		p_target->set_text(meta.get_type() == Variant::STRING && !String(meta).is_empty() ? String(meta) : p_picker->get_item_text(p_index));
 	}
 	p_picker->select(0);
 }
@@ -1946,6 +2063,19 @@ void StudioEventsPage::_param_confirmed() {
 		}
 	}
 
+	if (param_cmd == "random_branch") {
+		int total = 0;
+		for (int b = 0; b < CLAMP(int(command.get("branches", 2)), 2, MAX_RANDOM_BRANCHES); b++) {
+			total += int(command.get(vformat("weight_%d", b + 1), 0));
+		}
+		if (total <= 0) {
+			EditorNode::get_singleton()->show_warning(TTR("Random Branch needs at least one branch with a weight above 0. Nothing was changed."));
+			return;
+		}
+	}
+	if (param_cmd == "set_light" && _get_string(command, "target").is_empty()) {
+		_set_status(TTR("Set Light / Ray has no ID yet; Play will skip it until one is picked."));
+	}
 	if (param_cmd == "choice" && Array(command["options"]).size() < 2) {
 		EditorNode::get_singleton()->show_warning(TTR("Show Choices needs at least two options (one per line). Nothing was changed."));
 		return;
@@ -1973,9 +2103,9 @@ void StudioEventsPage::_insert_command(const Dictionary &p_command, int p_at) {
 			block.push_back(_structural("else"));
 		}
 		block.push_back(_structural("end"));
-	} else if (cmd == "choice") {
-		const Array options = p_command.get("options", Array());
-		for (int i = 0; i < options.size(); i++) {
+	} else if (cmd == "choice" || cmd == "random_branch") {
+		const int count = cmd == "choice" ? Array(p_command.get("options", Array())).size() : CLAMP(int(p_command.get("branches", 2)), 2, MAX_RANDOM_BRANCHES);
+		for (int i = 0; i < count; i++) {
 			Dictionary when = _structural("when");
 			when["index"] = i;
 			block.push_back(when);
@@ -1995,7 +2125,7 @@ void StudioEventsPage::_insert_command(const Dictionary &p_command, int p_at) {
 // refuses (returning false) to drop a branch that still has commands in it.
 bool StudioEventsPage::_replace_command(int p_index, const Dictionary &p_command) {
 	const String cmd = _get_string(p_command, "cmd");
-	if (cmd == "if" || cmd == "choice") {
+	if (cmd == "if" || cmd == "choice" || cmd == "random_branch") {
 		// Top-level branch rows of this block, and the block's end.
 		const int end = _block_end(commands, p_index);
 		Vector<int> branches;
@@ -2010,12 +2140,12 @@ bool StudioEventsPage::_replace_command(int p_index, const Dictionary &p_command
 				branches.push_back(i);
 			}
 		}
-		const int wanted = cmd == "if" ? (bool(p_command.get("has_else", false)) ? 1 : 0) : Array(p_command.get("options", Array())).size();
+		const int wanted = cmd == "if" ? (bool(p_command.get("has_else", false)) ? 1 : 0) : (cmd == "random_branch" ? CLAMP(int(p_command.get("branches", 2)), 2, MAX_RANDOM_BRANCHES) : Array(p_command.get("options", Array())).size());
 		// Removing branches from the end: each must be empty (its row is followed straight by the next branch or the end).
 		for (int b = branches.size() - 1; b >= wanted; b--) {
 			const int body_end = b + 1 < branches.size() ? branches[b + 1] : end;
 			if (body_end - branches[b] > 1) {
-				EditorNode::get_singleton()->show_warning(cmd == "if" ? TTR("The Else branch still has commands. Delete them first, then turn Else off.") : TTR("A choice branch you removed still has commands. Delete them first, then remove the option."), TTR("Not Changed"));
+				EditorNode::get_singleton()->show_warning(cmd == "if" ? TTR("The Else branch still has commands. Delete them first, then turn Else off.") : (cmd == "random_branch" ? TTR("A random branch you removed still has commands. Delete them first, then lower Branches.") : TTR("A choice branch you removed still has commands. Delete them first, then remove the option.")), TTR("Not Changed"));
 				return false;
 			}
 		}
@@ -2029,7 +2159,7 @@ bool StudioEventsPage::_replace_command(int p_index, const Dictionary &p_command
 		int added = 0;
 		for (int b = branches.size(); b < wanted; b++) {
 			Dictionary row = _structural(cmd == "if" ? "else" : "when");
-			if (cmd == "choice") {
+			if (cmd != "if") {
 				row["index"] = b;
 			}
 			commands.insert(new_end + added, row);
@@ -2052,6 +2182,20 @@ void StudioEventsPage::_open_dialogue_picker(int p_edit_index) {
 	_load_project_lists();
 	const String title = p_edit_index >= 0 ? _get_string(commands[p_edit_index], "title") : String();
 	picker_title_edit->set_text(title);
+	// A command saved before lock_movement moved here takes its dialogue file's old setting (default on).
+	bool lock = true;
+	if (p_edit_index >= 0 && Dictionary(commands[p_edit_index]).has("lock_movement")) {
+		lock = Dictionary(commands[p_edit_index])["lock_movement"];
+	} else if (p_edit_index >= 0) {
+		for (int i = 0; i < dialogues.size(); i++) {
+			const Dictionary entry = dialogues[i];
+			if (String(entry["title"]).strip_edges().to_lower() == title.strip_edges().to_lower()) {
+				lock = entry.get("lock_movement", true);
+				break;
+			}
+		}
+	}
+	picker_lock_check->set_pressed(lock);
 	_fill_picker_list();
 	_show_picker_preview(title);
 	dialogue_picker->popup_centered_clamped(Size2(900, 560) * EDSCALE, 0.9);
@@ -2121,11 +2265,13 @@ bool StudioEventsPage::_apply_picker_title() {
 	if (picker_edit_index >= 0) {
 		Dictionary command = Dictionary(commands[picker_edit_index]).duplicate();
 		command["title"] = title;
+		command["lock_movement"] = picker_lock_check->is_pressed();
 		_replace_command(picker_edit_index, command);
 		_rebuild_contents(picker_edit_index);
 	} else {
 		Dictionary command = _make_command("dialogue");
 		command["title"] = title;
+		command["lock_movement"] = picker_lock_check->is_pressed();
 		_insert_command(command, insert_at);
 		picker_edit_index = CLAMP(insert_at, 0, commands.size() - 1); // A second apply edits instead of inserting again.
 	}
@@ -2388,6 +2534,11 @@ StudioEventsPage::StudioEventsPage() {
 	picker_list->connect(SceneStringName(item_selected), callable_mp(this, &StudioEventsPage::_picker_item_selected));
 	picker_list->connect("item_activated", callable_mp(this, &StudioEventsPage::_picker_item_selected)); // Double-click shows it too; OK applies.
 	picker_left->add_child(picker_list);
+	picker_lock_check = memnew(CheckBox);
+	picker_lock_check->set_text(TTRC("Lock Movement"));
+	picker_lock_check->set_pressed(true);
+	picker_lock_check->set_tooltip_text(TTRC("On: the player can't move while this dialogue is open.\nOff: the player can walk around with the dialogue box open. E / Enter / Space and clicks still advance the text (they never open doors or talk to anyone), and walking out of the area closes the dialogue and ends the rest of this event."));
+	picker_left->add_child(picker_lock_check);
 
 	VBoxContainer *picker_right = memnew(VBoxContainer);
 	picker_right->set_h_size_flags(SIZE_EXPAND_FILL);

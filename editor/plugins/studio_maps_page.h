@@ -45,6 +45,7 @@ class ItemList;
 class Label;
 class LineEdit;
 class OptionButton;
+class PopupMenu;
 class ScrollContainer;
 class SpinBox;
 class StudioAreaActions;
@@ -190,6 +191,9 @@ private:
 	SpinBox *camera_offset_y_spin = nullptr;
 	LineEdit *tileset_edit = nullptr;
 	LineEdit *music_edit = nullptr;
+	OptionButton *music_pick_option = nullptr; // Stage 4D Part 2: Database Music entries (fills music_edit).
+	void _fill_music_picker();
+	void _music_picked(int p_index);
 
 	// Layers popup.
 	AcceptDialog *layers_dialog = nullptr;
@@ -315,10 +319,21 @@ private:
 	void _update_prop_rows();
 	void _edit_prop_pages();
 	void _prop_pages_done(const Array &p_pages);
-	// Ambience Crowd (Stage 4C.5, see STUDIO_SPEC.md, "Ambience crowds"): ambience_pool, ambience_density,
-	// ambience_switch and ambience_state, kept only while a pool is chosen.
+	// Ambience Crowd (Stage 4C.5, see STUDIO_SPEC.md, "Ambience crowds"): ambience_pool, the density and
+	// spawn timer ranges and behavior (Stage 4D Part 2), ambience_switch and ambience_state, kept only
+	// while a pool is chosen. An older single ambience_density loads as both ends of the range.
 	OptionButton *ambience_pool_option = nullptr;
-	SpinBox *ambience_density_spin = nullptr;
+	SpinBox *ambience_density_min_spin = nullptr;
+	SpinBox *ambience_density_max_spin = nullptr;
+	SpinBox *ambience_spawn_min_spin = nullptr;
+	SpinBox *ambience_spawn_max_spin = nullptr;
+	OptionButton *ambience_behavior_option = nullptr;
+	// Prop Library (Stage 4D Part 2): Props > Place from Library...
+	Button *library_button = nullptr;
+	PopupMenu *library_menu = nullptr;
+	Array library_props; // StudioDatabasePage::list_entries(REG_PROPS), as listed in library_menu.
+	void _open_prop_library();
+	void _library_prop_picked(int p_id);
 	OptionButton *ambience_switch_option = nullptr;
 	OptionButton *ambience_state_option = nullptr;
 	void _fill_ambience_fields();

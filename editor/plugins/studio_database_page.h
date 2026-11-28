@@ -32,6 +32,7 @@
 
 #include "scene/gui/box_container.h"
 
+class AudioStreamPlayer;
 class Button;
 class CheckBox;
 class ConfirmationDialog;
@@ -45,8 +46,9 @@ class TextEdit;
 class TextureRect;
 
 // Studio > Database: the Flags, Counters, Items, Quests and Mood Presets registries in res://data
-// (see STUDIO_SPEC.md, "Database decisions"). The static readers let the Events, Story and Play tabs
-// use the registries straight from the files.
+// (see STUDIO_SPEC.md, "Database decisions"), plus (Stage 4D Part 2) Music, SFX, Custom Shaders and
+// the Prop Library. The static readers let the Events, Story and Play tabs use the registries straight
+// from the files.
 class StudioDatabasePage : public HBoxContainer {
 	GDCLASS(StudioDatabasePage, HBoxContainer);
 
@@ -57,6 +59,11 @@ public:
 		REG_ITEMS,
 		REG_QUESTS,
 		REG_MOODS,
+		// Stage 4D Part 2: list registries edited through the generic field table (DB_FIELDS).
+		REG_MUSIC, // res://data/music.json "tracks": {id, name, path, volume, loop, loop_start, loop_end}.
+		REG_SFX, // res://data/sfx.json "sounds": {id, name, path, volume}.
+		REG_SHADERS, // res://data/shaders.json "shaders": {id, name, path (.gdshader), params}.
+		REG_PROPS, // res://data/prop_library.json "props": reusable prop presets for Place from Library.
 		REG_MAX,
 	};
 
@@ -69,6 +76,13 @@ public:
 	static Array list_mood_presets();
 	// The preset with ID p_id, or an empty Dictionary.
 	static Dictionary find_mood_preset(const String &p_id);
+	// Stage 4D Part 2: the rows of a list registry (Items, Quests, Music, SFX, Shaders, Prop Library), in
+	// file order. Rows without a string "id" are skipped.
+	static Array list_entries(Registry p_registry);
+	// The first row of p_registry whose p_key equals p_value, or an empty Dictionary.
+	static Dictionary find_entry(Registry p_registry, const String &p_key, const String &p_value);
+	// Every res:// path the Database points at (item icons, music, SFX, shaders, prop textures).
+	static PackedStringArray list_referenced_paths();
 
 private:
 	enum DataFile {
@@ -76,6 +90,10 @@ private:
 		FILE_ITEMS,
 		FILE_QUESTS,
 		FILE_MOODS,
+		FILE_MUSIC,
+		FILE_SFX,
+		FILE_SHADERS,
+		FILE_PROPS,
 		FILE_MAX,
 	};
 
@@ -133,12 +151,19 @@ private:
 	Label *mood_builtin_label = nullptr;
 	CheckBox *mood_checks[MOOD_EFFECT_COUNT] = {};
 	SpinBox *mood_spins[MOOD_EFFECT_COUNT] = {};
+	// Stage 4D Part 2: one widget per DB_FIELDS row (nullptr for rows of other registries).
+	Vector<Control *> generic_fields;
+	AudioStreamPlayer *preview_player = nullptr; // Music / SFX inline preview.
+	Label *preview_label = nullptr;
+	EditorFileDialog *path_dialog = nullptr; // Browse... for generic path fields.
+	int path_dialog_field = -1; // Index into DB_FIELDS.
 
 	ConfirmationDialog *delete_dialog = nullptr;
 	EditorFileDialog *icon_dialog = nullptr;
 
 	// Helpers.
 	static DataFile _file_of(int p_registry);
+	static int _registry_of_file(int p_file); // The list registry stored in p_file (-1 for flags.json / moods).
 	static Dictionary _read_file(int p_file);
 	void _mark_edited(int p_registry);
 	void _set_dirty(bool p_dirty);
@@ -189,6 +214,16 @@ private:
 	// Mood presets.
 	void _mood_toggled(bool p_pressed, int p_effect);
 	void _mood_amount_changed(double p_value, int p_effect);
+
+	// Generic fields (Music, SFX, Shaders, Prop Library) and the audio preview.
+	void _generic_text_changed(const String &p_text, int p_field);
+	void _generic_text_edit_changed(int p_field);
+	void _generic_toggled(bool p_pressed, int p_field);
+	void _generic_value_changed(double p_value, int p_field);
+	void _generic_browse(int p_field);
+	void _generic_path_selected(const String &p_path);
+	void _preview_play(bool p_from_loop_start);
+	void _preview_stop();
 
 protected:
 	void _notification(int p_what);

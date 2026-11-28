@@ -270,7 +270,7 @@ static String _event_cmd(const Array &p_commands, int p_index) {
 }
 
 static bool _is_event_block_head(const String &p_cmd) {
-	return p_cmd == "if" || p_cmd == "choice";
+	return p_cmd == "if" || p_cmd == "choice" || p_cmd == "random_branch";
 }
 
 // The "end" closing the block that starts at p_head, or the list's end if it's missing.
@@ -630,6 +630,13 @@ void StudioPlayPage::_stop() {
 	player_visible = true;
 	player_passable = false;
 	_reset_ambience();
+	auto_armed.clear();
+	light_blends.clear();
+	for (int a = 0; a < 3; a++) {
+		atmo_values[a] = 0;
+		atmo_targets[a] = 0;
+		atmo_rates[a] = 0;
+	}
 	arrived_door = String();
 	screen_tint = Color(0, 0, 0, 0);
 	screen_tint_target = screen_tint;
@@ -699,6 +706,15 @@ bool StudioPlayPage::_enter_area(const String &p_kind, const String &p_id, const
 	area_id = p_id;
 	mode = is_map ? MODE_MAP : MODE_SCENE;
 	zones_inside.clear();
+	light_blends.clear();
+	// Atmosphere starts at the area's own values; Set Atmosphere fades from there.
+	atmo_values[0] = CLAMP(real_t(_get_float(area, "atmo_blur", 0)), real_t(0), real_t(1));
+	atmo_values[1] = CLAMP(real_t(_get_float(area, "atmo_heat", 0)), real_t(0), real_t(1));
+	atmo_values[2] = CLAMP(real_t(_get_float(area, "atmo_grain", 0)), real_t(0), real_t(1));
+	for (int a = 0; a < 3; a++) {
+		atmo_targets[a] = atmo_values[a];
+		atmo_rates[a] = 0;
+	}
 
 	// Base framing from the area; dialogue zoom and focus start fresh in each area.
 	base_zoom = CLAMP(real_t(_get_float(area, "camera_zoom", 1.0)), real_t(0.5), real_t(2.5));
@@ -813,12 +829,23 @@ bool StudioPlayPage::_enter_area(const String &p_kind, const String &p_id, const
 			_fire_trigger(triggers[i], false);
 		}
 	}
+	// Autorun triggers (Stage 4D Part 2) are armed here and fire from _update() once the fade has
+	// settled. Loading a save slot arms none, like on_enter.
+	auto_armed.clear();
+	for (int i = 0; i < triggers.size(); i++) {
+		if (triggers[i].get_type() == Variant::DICTIONARY && _get_string(triggers[i], "type") == "auto") {
+			auto_armed.insert(area_id + ":" + _get_string(triggers[i], "id"));
+		}
+	}
 	return true;
 }
 
 void StudioPlayPage::_request_area_change(const String &p_kind, const String &p_id, const String &p_door) {
 	if (fade_state != FADE_NONE) {
 		return;
+	}
+	if (dialogue_active && !lock_movement) {
+		_close_free_walk_dialogue(TTR("the area changed"));
 	}
 	pending_kind = p_kind;
 	pending_id = p_id;
@@ -849,7 +876,19 @@ void StudioPlayPage::_play_music(const String &p_path) {
 	}
 	current_music = p_path;
 	music_fade_time = 0;
-	music_player->set_volume_db(0);
+	// A Database Music entry for this file (Stage 4D Part 2) sets the volume and loop points.
+	Dictionary entry;
+	const Array tracks = StudioDatabasePage::list_entries(StudioDatabasePage::REG_MUSIC);
+	for (int i = 0; i < tracks.size() && entry.is_empty(); i++) {
+		if (_res_path(_get_string(tracks[i], "path"), MUSIC_DIR) == p_path) {
+			entry = tracks[i];
+		}
+	}
+	music_volume = entry.is_empty() ? real_t(1) : CLAMP(real_t(_get_float(entry, "volume", 1.0)), real_t(0), real_t(1));
+	music_loop = !entry.is_empty() && _get_bool(entry, "loop", true);
+	music_loop_start = entry.is_empty() ? real_t(0) : MAX(real_t(0), real_t(_get_float(entry, "loop_start", 0.0)));
+	music_loop_end = entry.is_empty() ? real_t(0) : MAX(real_t(0), real_t(_get_float(entry, "loop_end", 0.0)));
+	music_player->set_volume_db(Math::linear_to_db(MAX(real_t(0.0001), music_volume)));
 	music_player->set_stream(stream);
 	music_player->play();
 	_log(vformat(TTR("Music: %s"), p_path.get_file()), LOG_FX);
@@ -934,7 +973,10 @@ void StudioPlayPage::_update(double p_delta) {
 		cutscene_player->set_stream(Ref<VideoStream>());
 		_request_area_change(video_kind, video_id, video_door);
 	}
-	const bool can_move = fade_state == FADE_NONE && !(dialogue_active && lock_movement) && event_stack.is_empty() && !player_scripted && !cutscene_player->is_visible() && canvas->has_focus();
+	// An unlocked dialogue (Lock Movement off on its Dialogues & Text command) lets the player walk
+	// although its event is waiting on it.
+	const bool free_walk = _is_free_walk_dialogue();
+	const bool can_move = fade_state == FADE_NONE && !(dialogue_active && lock_movement) && (event_stack.is_empty() || free_walk) && !player_scripted && !cutscene_player->is_visible() && canvas->has_focus();
 	if (can_move) {
 		const Input *in = Input::get_singleton();
 		input.x = (in->is_key_pressed(Key::D) || in->is_key_pressed(Key::RIGHT) ? 1 : 0) - (in->is_key_pressed(Key::A) || in->is_key_pressed(Key::LEFT) ? 1 : 0);
@@ -950,8 +992,15 @@ void StudioPlayPage::_update(double p_delta) {
 	}
 	anim_time += p_delta;
 	reach_hint_time = MAX(real_t(0), reach_hint_time - real_t(p_delta));
-	if (fade_state == FADE_NONE && !dialogue_active && event_stack.is_empty() && !cutscene_player->is_visible()) {
-		_check_zones();
+	interact_block_time = MAX(real_t(0), interact_block_time - real_t(p_delta));
+	if (fade_state == FADE_NONE && !dialogue_active && event_stack.is_empty() && !cutscene_player->is_visible() && !video_transition) {
+		if (!_check_autorun()) {
+			_check_zones();
+		}
+	} else if (free_walk && fade_state == FADE_NONE && !cutscene_player->is_visible() && !video_transition) {
+		// Walking with a dialogue open: triggers wait until it closes, but a screen-edge exit still
+		// leaves (closing the dialogue first).
+		_check_free_walk_exits();
 	}
 
 	// Camera eases toward its target and stays inside the area (centered if the area is smaller).
@@ -1286,9 +1335,48 @@ void StudioPlayPage::_check_zones() {
 	}
 }
 
+// Autorun (Stage 4D Part 2, see STUDIO_SPEC.md, "Autorun triggers"): once the area has faded in and no
+// dialogue, cutscene or event runs, the first armed `auto` trigger whose Switch condition passes starts
+// its event. Each is armed once per area entry, and `once` (the default) keeps it to one run per
+// playtest. A trigger with once off re-arms whenever its Switch condition stops passing, so a Switch
+// flip can start it again without it looping on its own.
+bool StudioPlayPage::_check_autorun() {
+	if (auto_armed.is_empty()) {
+		return false;
+	}
+	const Array triggers = _get_array(area, "triggers");
+	for (int i = 0; i < triggers.size(); i++) {
+		if (triggers[i].get_type() != Variant::DICTIONARY || _get_string(triggers[i], "type") != "auto") {
+			continue;
+		}
+		const Dictionary trigger = triggers[i];
+		const String key = area_id + ":" + _get_string(trigger, "id");
+		const bool once = _get_bool(trigger, "once", true);
+		if (!_condition_met(trigger)) {
+			if (!once) {
+				auto_armed.insert(key);
+			}
+			continue;
+		}
+		if (!auto_armed.has(key)) {
+			continue;
+		}
+		auto_armed.erase(key);
+		if (once && fired_triggers.has(key)) {
+			continue;
+		}
+		_log(vformat(TTR("Autorun %s"), _get_string(trigger, "id")), LOG_WORLD);
+		_fire_trigger(trigger, false);
+		if (dialogue_active || !event_stack.is_empty()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // E / Enter / Space: doors and locked exits first, then interact triggers.
 void StudioPlayPage::_interact() {
-	if (fade_state != FADE_NONE || !event_stack.is_empty()) {
+	if (fade_state != FADE_NONE || !event_stack.is_empty() || dialogue_active || interact_block_time > 0) {
 		return;
 	}
 	const Array exits = _get_array(area, "exits");
@@ -1426,7 +1514,7 @@ void StudioPlayPage::_canvas_draw() {
 	const Size2 size = canvas->get_size();
 	canvas->draw_rect(Rect2(Point2(), size), Color(0, 0, 0));
 	const bool live = playing && mode != MODE_NONE;
-	StudioFx::set_atmosphere(atmosphere_overlay, live ? _get_float(area, "atmo_blur", 0) : 0, live ? _get_float(area, "atmo_heat", 0) : 0, live ? _get_float(area, "atmo_grain", 0) : 0);
+	StudioFx::set_atmosphere(atmosphere_overlay, live ? atmo_values[0] : 0, live ? atmo_values[1] : 0, live ? atmo_values[2] : 0);
 	if (!live) {
 		return;
 	}
@@ -1462,8 +1550,24 @@ void StudioPlayPage::_redraw_layers() {
 	}
 }
 
+bool StudioPlayPage::_is_light_on(const Dictionary &p_light) const {
+	return _get_bool(p_light, "enabled", true) && _condition_met(p_light);
+}
+
+// The lights that are on now (Set Light / Ray and Only When Switch, Stage 4D Part 2).
+Array StudioPlayPage::_get_active_lights() const {
+	Array result;
+	const Array lights = _get_array(area, "lights");
+	for (int i = 0; i < lights.size(); i++) {
+		if (lights[i].get_type() == Variant::DICTIONARY && _is_light_on(lights[i])) {
+			result.push_back(lights[i]);
+		}
+	}
+	return result;
+}
+
 Color StudioPlayPage::_light_tint(const Vector2 &p_world) const {
-	return StudioFx::light_tint_at(_get_array(area, "lights"), p_world, anim_time);
+	return StudioFx::light_tint_at(_get_active_lights(), p_world, anim_time);
 }
 
 void StudioPlayPage::_set_shake_transform(CanvasItem *p_layer) const {
@@ -1487,6 +1591,9 @@ void StudioPlayPage::_draw_ray_layer() {
 			continue;
 		}
 		const Dictionary ray = rays[i];
+		if (!_is_light_on(ray)) {
+			continue;
+		}
 		const Vector2 origin = (Vector2(_get_int(ray, "x", 0), _get_int(ray, "y", 0)) - camera) * scale;
 		StudioFx::draw_god_ray(ray_layer, origin, _get_float(ray, "angle", 15), _get_float(ray, "width", 220) * scale, _get_float(ray, "length", 700) * scale, StudioFx::get_color(ray, "color", Color(1.0, 0.95, 0.75)), _get_float(ray, "intensity", 0.7), _get_float(ray, "softness", 1.0), _get_float(ray, "dust", 0.4), _get_float(ray, "shimmer", 0.3));
 	}
@@ -1506,6 +1613,9 @@ void StudioPlayPage::_draw_light_layer() {
 			continue;
 		}
 		const Dictionary light = lights[i];
+		if (!_is_light_on(light)) {
+			continue;
+		}
 		const Vector2 center = (Vector2(_get_int(light, "x", 0), _get_int(light, "y", 0)) - camera) * scale;
 		StudioFx::draw_light(light_layer, center, _get_float(light, "radius", 280) * scale, StudioFx::get_color(light, "color", Color(1.0, 0.85, 0.6)), _get_float(light, "intensity", 1.0) * StudioFx::light_flicker(light, anim_time, i), _get_float(light, "softness", 1.0), StudioFx::get_light_style(light));
 	}
@@ -1661,7 +1771,7 @@ void StudioPlayPage::_draw_play_nameplates(real_t p_scale) {
 // the interact trigger it stands in, a prop runs its Quick Talk, a door transfers, a trigger fires. Out
 // of reach, a short note says so. The player turns to face it either way.
 void StudioPlayPage::_click_interact(const Vector2 &p_canvas_point) {
-	if (!_can_point_and_click()) {
+	if (!_can_point_and_click() || interact_block_time > 0) {
 		return;
 	}
 	const real_t scale = canvas->get_size().x / _get_view_size().x;
@@ -2127,6 +2237,51 @@ void StudioPlayPage::_start_dialogue(const String &p_dialogue_id) {
 	_run_until_pause();
 }
 
+// True while an unlocked dialogue is open and nothing else holds the player: its event (if any) only
+// waits on it. See STUDIO_SPEC.md, "Lock Movement".
+bool StudioPlayPage::_is_free_walk_dialogue() const {
+	return dialogue_active && !lock_movement && !awaiting_choice && !event_choice_active && !player_scripted && (event_stack.is_empty() || event_wait == WAIT_DIALOGUE);
+}
+
+// Closes an unlocked dialogue the player walked away from. The rest of the event that showed it is
+// dropped, so it never runs in the next area.
+void StudioPlayPage::_close_free_walk_dialogue(const String &p_reason) {
+	if (!dialogue_active || lock_movement) {
+		return;
+	}
+	_log(vformat(TTR("Dialogue %s closed: %s"), run_dialogue_id, p_reason), LOG_DIALOGUE);
+	_end_dialogue();
+	if (event_wait == WAIT_DIALOGUE && !event_stack.is_empty()) {
+		event_stack.clear();
+		event_wait = WAIT_NONE;
+		event_choice_active = false;
+		player_scripted = false;
+		_log(TTR("The rest of its event was skipped."), LOG_DIALOGUE);
+	}
+}
+
+// A screen-edge exit the player walks into while an unlocked dialogue is open. True if it was taken.
+bool StudioPlayPage::_check_free_walk_exits() {
+	const Array exits = _get_array(area, "exits");
+	if (!arrived_door.is_empty()) {
+		bool inside = false;
+		for (int i = 0; i < exits.size(); i++) {
+			inside = inside || (exits[i].get_type() == Variant::DICTIONARY && _get_string(exits[i], "id") == arrived_door && _player_in_zone(exits[i]));
+		}
+		if (!inside) {
+			arrived_door = String();
+		}
+	}
+	for (int i = 0; i < exits.size(); i++) {
+		if (exits[i].get_type() == Variant::DICTIONARY && _get_string(exits[i], "type") == "screen_edge" && _get_string(exits[i], "id") != arrived_door && _player_in_zone(exits[i])) {
+			_close_free_walk_dialogue(TTR("the player left the area"));
+			_take_exit(exits[i]);
+			return true;
+		}
+	}
+	return false;
+}
+
 // A one-off box with plain text, for locked exits and missing dialogue.
 void StudioPlayPage::_show_message(const String &p_text) {
 	run_lines.clear();
@@ -2145,7 +2300,11 @@ void StudioPlayPage::_show_message(const String &p_text) {
 }
 
 void StudioPlayPage::_end_dialogue() {
+	if (dialogue_active) {
+		interact_block_time = 0.25;
+	}
 	dialogue_active = false;
+	lock_movement = true;
 	typing = false;
 	awaiting_choice = false;
 	auto_wait_ticks = 0;
@@ -2761,6 +2920,28 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 		// Reached by finishing the branch above it: skip the rest of the block.
 		const int head = _event_find_head(commands, p_index);
 		event_stack.write[top].pc = head >= 0 ? _event_block_end(commands, head) + 1 : p_index + 1;
+	} else if (cmd == "random_branch") {
+		// Random Branch (Stage 4D Part 2): picks a When by weight; a zero total skips the block.
+		const int count = CLAMP(_get_int(p_command, "branches", 2), 2, 4);
+		int weights[4] = {};
+		int total = 0;
+		for (int b = 0; b < count; b++) {
+			weights[b] = MAX(0, _get_int(p_command, vformat("weight_%d", b + 1), 50));
+			total += weights[b];
+		}
+		int pick = -1;
+		if (total > 0) {
+			int roll = int(Math::rand() % uint32_t(total));
+			for (int b = 0; b < count && pick < 0; b++) {
+				if (roll < weights[b]) {
+					pick = b;
+				}
+				roll -= weights[b];
+			}
+		}
+		const int when_row = pick >= 0 ? _event_find_branch(commands, p_index, "when", pick) : -1;
+		event_stack.write[top].pc = when_row >= 0 ? when_row + 1 : _event_block_end(commands, p_index) + 1;
+		_log(pick >= 0 ? vformat(TTR("Random Branch: branch %d of %d"), pick + 1, count) : TTR("Random Branch: every weight is 0; skipped."), LOG_WORLD);
 	} else if (cmd == "end" || cmd == "comment") {
 		// Nothing to do.
 	} else if (cmd == "stop") {
@@ -2784,6 +2965,13 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 		_start_dialogue(title);
 		if (dialogue_active) {
 			event_wait = WAIT_DIALOGUE;
+			const Variant lock = Dictionary(p_command).get("lock_movement", Variant());
+			if (lock.get_type() == Variant::BOOL) {
+				lock_movement = lock;
+			}
+			if (!lock_movement) {
+				_log(vformat(TTR("Dialogue %s: the player can walk (Lock Movement off)."), title), LOG_DIALOGUE);
+			}
 		}
 	} else if (cmd == "quick_talk") {
 		// A prop's Quick Talk (Stage 4C.5): its lines, without a dialogue file.
@@ -2877,6 +3065,59 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 				_set_mood_target(i, _get_bool(p_command, "enabled", true) ? CLAMP(real_t(_get_float(p_command, "amount", 0.5)), real_t(0), real_t(1)) : real_t(0), _get_int(p_command, "frames", 0));
 			}
 		}
+	} else if (cmd == "set_light") {
+		// Set Light / Ray (Stage 4D Part 2): edits this area's copy of the light or ray until the area changes.
+		const String target = _get_string(p_command, "target");
+		const bool enabled = _get_bool(p_command, "enabled", true);
+		const bool change_color = _get_bool(p_command, "change_color", false);
+		const String color_text = _get_string(p_command, "color");
+		const real_t intensity = _get_float(p_command, "intensity", -1);
+		int found = 0;
+		static const char *LIST_KEYS[] = { "lights", "god_rays" };
+		for (int l = 0; l < 2; l++) {
+			const Array list = _get_array(area, LIST_KEYS[l]);
+			for (int i = 0; i < list.size(); i++) {
+				if (list[i].get_type() != Variant::DICTIONARY || _get_string(list[i], "id") != target || target.is_empty()) {
+					continue;
+				}
+				Dictionary entry = list[i]; // Shares the area's Dictionary, so drawing sees the change.
+				entry["enabled"] = enabled;
+				LightBlend blend;
+				blend.list = l;
+				blend.index = i;
+				blend.from = StudioFx::get_color(entry, "color", l == 0 ? Color(1.0, 0.85, 0.6) : Color(1.0, 0.95, 0.75));
+				blend.to = change_color && Color::html_is_valid(color_text) ? Color::html(color_text) : blend.from;
+				blend.from_intensity = _get_float(entry, "intensity", l == 0 ? 1.0 : 0.7);
+				blend.to_intensity = intensity >= 0 ? CLAMP(intensity, real_t(0), real_t(2)) : blend.from_intensity;
+				blend.duration = frames_time;
+				for (int b = light_blends.size() - 1; b >= 0; b--) {
+					if (light_blends[b].list == l && light_blends[b].index == i) {
+						light_blends.remove_at(b);
+					}
+				}
+				if (frames_time <= 0) {
+					entry["color"] = "#" + blend.to.to_html(false);
+					entry["intensity"] = blend.to_intensity;
+				} else {
+					light_blends.push_back(blend);
+				}
+				found++;
+			}
+		}
+		if (found == 0) {
+			_log(vformat(TTR("Set Light / Ray: no light or god ray \"%s\" in %s."), target, area_id), LOG_ERROR);
+			return;
+		}
+		_log(vformat(TTR("Light %s: %s"), target, enabled ? "ON" : "OFF"), LOG_FX);
+	} else if (cmd == "set_atmosphere") {
+		// Set Atmosphere (Stage 4D Part 2): blur, heat and grain fade to the new values over `seconds`.
+		const real_t seconds = MAX(real_t(0), real_t(_get_float(p_command, "seconds", 1.0)));
+		static const char *ATMO_KEYS[] = { "blur", "heat", "grain" };
+		for (int a = 0; a < 3; a++) {
+			atmo_targets[a] = CLAMP(real_t(_get_float(p_command, ATMO_KEYS[a], 0.0)), real_t(0), real_t(1));
+			atmo_rates[a] = seconds <= 0 ? real_t(1e6) : Math::abs(atmo_targets[a] - atmo_values[a]) / seconds;
+		}
+		_log(vformat(TTR("Atmosphere: blur %s, heat %s, grain %s"), String::num(atmo_targets[0], 2), String::num(atmo_targets[1], 2), String::num(atmo_targets[2], 2)), LOG_FX);
 	} else if (cmd == "fade") {
 		const bool out = _get_string(p_command, "direction") != "in";
 		if (out) {
@@ -3006,10 +3247,13 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 			actors[who].visible = _get_bool(p_command, "visible", true);
 		}
 	} else if (cmd == "ambience") {
-		// Set Ambience Crowd: until the area changes. An empty pool and density -1 keep the area's own.
+		// Set Ambience Crowd: until the area changes. An empty pool, density -1 and behavior "area" keep the area's own.
 		ambience_pool_override = _get_string(p_command, "pool");
 		ambience_density_override = CLAMP(_get_int(p_command, "density", -1), -1, 20);
 		ambience_visible = _get_bool(p_command, "visible", true);
+		const String behavior = _get_string(p_command, "behavior");
+		ambience_behavior_override = behavior == "area" ? String() : behavior;
+		ambience_target_count = -1; // Re-rolled on the next update.
 	} else if (cmd == "collision") {
 		const String who = _who_key(_get_string(p_command, "who"));
 		const bool passable = _get_bool(p_command, "passable", true);
@@ -3117,25 +3361,60 @@ void StudioPlayPage::_update_event_waits(double p_delta) {
 // ---------------------------------------------------------------------------
 // Ambience crowd (Stage 4C.5).
 
-String StudioPlayPage::_get_ambience_signature(String &r_pool, int &r_density) const {
+// The density range, spawn timer range and behavior: the area's (ambience_density_min / _max, with an
+// older single ambience_density for both), then Set Ambience Crowd's overrides.
+void StudioPlayPage::_get_ambience_settings(int &r_min, int &r_max, real_t &r_spawn_min, real_t &r_spawn_max, String &r_behavior) const {
+	const int legacy = CLAMP(_get_int(area, "ambience_density", 6), 0, 20);
+	r_min = CLAMP(_get_int(area, "ambience_density_min", legacy), 0, 20);
+	r_max = CLAMP(_get_int(area, "ambience_density_max", legacy), 0, 20);
+	if (ambience_density_override >= 0) {
+		r_min = ambience_density_override;
+		r_max = ambience_density_override;
+	}
+	if (r_max < r_min) {
+		SWAP(r_min, r_max);
+	}
+	r_spawn_min = CLAMP(real_t(_get_float(area, "ambience_spawn_min", 2.0)), real_t(0.5), real_t(30));
+	r_spawn_max = CLAMP(real_t(_get_float(area, "ambience_spawn_max", 6.0)), real_t(0.5), real_t(30));
+	if (r_spawn_max < r_spawn_min) {
+		SWAP(r_spawn_min, r_spawn_max);
+	}
+	r_behavior = ambience_behavior_override.is_empty() ? _get_string(area, "ambience_behavior") : ambience_behavior_override;
+	if (r_behavior != "pass_through" && r_behavior != "stroll_pause" && r_behavior != "door_to_door") {
+		r_behavior = "mixed";
+	}
+}
+
+String StudioPlayPage::_get_ambience_signature(String &r_pool) const {
 	r_pool = ambience_pool_override.is_empty() ? _get_string(area, "ambience_pool") : ambience_pool_override;
-	r_density = ambience_density_override >= 0 ? ambience_density_override : CLAMP(_get_int(area, "ambience_density", 6), 0, 20);
-	if ((mode != MODE_SCENE && mode != MODE_MAP) || !ambience_visible || r_pool.is_empty() || r_density <= 0) {
+	int density_min = 0;
+	int density_max = 0;
+	real_t spawn_min = 0;
+	real_t spawn_max = 0;
+	String behavior;
+	_get_ambience_settings(density_min, density_max, spawn_min, spawn_max, behavior);
+	if ((mode != MODE_SCENE && mode != MODE_MAP) || !ambience_visible || r_pool.is_empty() || density_max <= 0) {
 		return String();
 	}
 	if (!_switch_matches(_get_string(area, "ambience_switch"), _get_string(area, "ambience_state") != "off")) {
 		return String();
 	}
-	return vformat("%s:%d", r_pool, r_density);
+	return r_pool;
 }
 
 void StudioPlayPage::_reset_ambience() {
 	walkers.clear();
-	ambience_targets.clear();
+	ambience_doors.clear();
+	ambience_pool_presets.clear();
+	ambience_pool_sheets.clear();
 	ambience_signature = String();
 	ambience_pool_override = String();
 	ambience_density_override = -1;
+	ambience_behavior_override = String();
 	ambience_visible = true;
+	ambience_target_count = 0;
+	ambience_spawn_timer = 0;
+	ambience_fill_now = true;
 }
 
 bool StudioPlayPage::_is_walkable(int p_x, int p_y) const {
@@ -3193,13 +3472,15 @@ Vector<Vector2> StudioPlayPage::_find_map_path(const Vector2i &p_from, const Vec
 	return result;
 }
 
-// Spawns p_density walkers from the presets in p_pool that have a sheet for this mode. Scenes walk
-// between the room edges and doors on the floor line; maps walk between walkable edge and door cells.
-void StudioPlayPage::_spawn_walkers(const String &p_pool, int p_density) {
+// Stage 4D Part 2 (see STUDIO_SPEC.md, "Ambience crowds"): walkers spawn just outside the camera view
+// (or fade in at a door), and only vanish once they're out of view again (or fade out at a door).
+
+// The pool's presets that have a sheet for this mode (story sheet in scenes, RPG sheet on maps).
+bool StudioPlayPage::_load_ambience_pool(const String &p_pool) {
+	ambience_pool_presets.clear();
+	ambience_pool_sheets.clear();
 	const bool is_map = mode == MODE_MAP;
 	const Array presets = StudioNpc::load_presets();
-	Vector<Dictionary> pool;
-	Vector<Ref<Texture2D>> pool_sheets;
 	HashMap<String, Ref<Texture2D>> loaded;
 	for (int i = 0; i < presets.size(); i++) {
 		const Dictionary preset = presets[i];
@@ -3211,187 +3492,447 @@ void StudioPlayPage::_spawn_walkers(const String &p_pool, int p_density) {
 			loaded[path] = StudioNpc::load_sheet(path);
 		}
 		if (loaded[path].is_valid()) {
-			pool.push_back(preset);
-			pool_sheets.push_back(loaded[path]);
+			ambience_pool_presets.push_back(preset);
+			ambience_pool_sheets.push_back(loaded[path]);
 		}
 	}
-	if (pool.is_empty()) {
+	if (ambience_pool_presets.is_empty()) {
 		_log(vformat(TTR("Ambience: pool %s has no NPC presets with a loadable %s sheet."), p_pool, is_map ? TTR("RPG") : TTR("story")), LOG_ERROR);
-		return;
+		return false;
 	}
+	return true;
+}
 
-	ambience_targets.clear();
-	const int tile = MAX(1, _get_int(area, "tile_size", 48));
-	const real_t scene_width = MAX(SCENE_VIEW.x, real_t(_get_int(area, "width", 1920)));
+// Door feet positions: scene doors on the floor line, map doors at their (walkable) center cell.
+void StudioPlayPage::_collect_ambience_doors() {
+	ambience_doors.clear();
 	const Array exits = _get_array(area, "exits");
-	if (!is_map) {
-		ambience_targets.push_back(Vector2(40, 0));
-		ambience_targets.push_back(Vector2(scene_width - 40, 0));
-		for (int i = 0; i < exits.size(); i++) {
-			if (exits[i].get_type() == Variant::DICTIONARY) {
-				ambience_targets.push_back(Vector2(CLAMP(_get_zone_rect(exits[i]).get_center().x, real_t(40), scene_width - 40), 0));
-			}
+	const real_t scene_width = MAX(SCENE_VIEW.x, real_t(_get_int(area, "width", 1920)));
+	const int floor_y = _get_int(area, "floor_y", 860);
+	for (int i = 0; i < exits.size(); i++) {
+		if (exits[i].get_type() != Variant::DICTIONARY || _get_string(exits[i], "type") == "screen_edge") {
+			continue;
 		}
-	} else {
-		const int width = _get_int(area, "width", 50);
-		const int height = _get_int(area, "height", 50);
-		for (int i = 0; i < exits.size(); i++) {
-			if (exits[i].get_type() != Variant::DICTIONARY) {
-				continue;
-			}
-			const Dictionary exit = exits[i];
+		const Dictionary exit = exits[i];
+		if (mode == MODE_MAP) {
 			const Vector2i cell(_get_int(exit, "x", 0) + _get_int(exit, "width", 1) / 2, _get_int(exit, "y", 0) + _get_int(exit, "height", 1) / 2);
 			if (_is_walkable(cell.x, cell.y)) {
-				ambience_targets.push_back(Vector2(cell));
+				ambience_doors.push_back(_area_point(cell.x, cell.y));
 			}
-		}
-		Vector<Vector2> edges;
-		for (int x = 0; x < width; x++) {
-			if (_is_walkable(x, 0)) {
-				edges.push_back(Vector2(x, 0));
-			}
-			if (height > 1 && _is_walkable(x, height - 1)) {
-				edges.push_back(Vector2(x, height - 1));
-			}
-		}
-		for (int y = 1; y < height - 1; y++) {
-			if (_is_walkable(0, y)) {
-				edges.push_back(Vector2(0, y));
-			}
-			if (width > 1 && _is_walkable(width - 1, y)) {
-				edges.push_back(Vector2(width - 1, y));
-			}
-		}
-		// Enough edge cells to spread the crowd, without walking to every single one.
-		for (int i = 0; i < edges.size() && i < 48; i++) {
-			ambience_targets.push_back(edges[edges.size() <= 48 ? i : int(Math::rand() % uint32_t(edges.size()))]);
-		}
-		// A map closed in by walls: wander between random open cells instead.
-		for (int tries = 0; ambience_targets.size() < 2 && tries < 400; tries++) {
-			const Vector2i cell(int(Math::rand() % uint32_t(MAX(1, width))), int(Math::rand() % uint32_t(MAX(1, height))));
-			if (_is_walkable(cell.x, cell.y)) {
-				ambience_targets.push_back(Vector2(cell));
-			}
-		}
-		if (ambience_targets.is_empty()) {
-			_log(TTR("Ambience: this map has no walkable cells for the crowd."), LOG_ERROR);
-			return;
-		}
-	}
-
-	const int floor_y = _get_int(area, "floor_y", 860);
-	for (int i = 0; i < p_density; i++) {
-		const int pick = int(Math::rand() % uint32_t(pool.size()));
-		Walker walker;
-		walker.preset = pool[pick];
-		walker.sheet = pool_sheets[pick];
-		const Vector<Color> tints = StudioNpc::get_tints(walker.preset);
-		walker.tint = tints[int(Math::rand() % uint32_t(tints.size()))];
-		walker.scale = Math::random(_get_float(walker.preset, "scale_min", 1.0), _get_float(walker.preset, "scale_max", 1.0));
-		walker.phase = Math::randf() * 10.0;
-		walker.pause = Math::randf() * 2.0; // So they don't all set off at once.
-		if (!is_map) {
-			walker.feet = Vector2(Math::random(40.0, double(scene_width - 40)), floor_y);
-			walker.facing = Math::randf() < 0.5 ? "left" : "right";
-			walker.speed = Math::random(70.0, 130.0);
 		} else {
-			// Start anywhere open, so the crowd is already there when the map loads.
-			Vector2i cell = Vector2i(ambience_targets[int(Math::rand() % uint32_t(ambience_targets.size()))]);
-			for (int tries = 0; tries < 200; tries++) {
-				const Vector2i candidate(int(Math::rand() % uint32_t(MAX(1, _get_int(area, "width", 50)))), int(Math::rand() % uint32_t(MAX(1, _get_int(area, "height", 50)))));
-				if (_is_walkable(candidate.x, candidate.y)) {
-					cell = candidate;
-					break;
-				}
-			}
-			walker.feet = _area_point(cell.x, cell.y);
-			walker.facing = "down";
-			walker.speed = Math::random(1.5, 2.5) * tile;
+			ambience_doors.push_back(Vector2(CLAMP(_get_zone_rect(exit).get_center().x, real_t(40), scene_width - 40), floor_y));
 		}
-		walkers.push_back(walker);
 	}
 }
 
-// The walker's next walk: scenes pick a room edge or door at least 120 px away; maps pick an edge or door
-// cell they can reach. Nothing reachable: the walker waits and tries again.
-void StudioPlayPage::_plan_walker(Walker &r_walker) {
-	r_walker.path.clear();
-	if (ambience_targets.is_empty()) {
-		return;
-	}
+Rect2 StudioPlayPage::_get_view_rect() const {
+	return Rect2(camera, _get_view_size());
+}
+
+real_t StudioPlayPage::_ambience_margin() const {
+	return mode == MODE_MAP ? real_t(MAX(1, _get_int(area, "tile_size", 48))) * real_t(0.75) : real_t(48);
+}
+
+static Rect2 _walker_box(const Vector2 &p_feet, const Size2 &p_size) {
+	return Rect2(p_feet - Vector2(p_size.x * 0.5, p_size.y), p_size);
+}
+
+bool StudioPlayPage::_walker_visible(const Walker &p_walker) const {
+	return _get_view_rect().grow(_ambience_margin()).intersects(_walker_box(p_walker.feet, p_walker.size));
+}
+
+Vector2i StudioPlayPage::_feet_cell(const Vector2 &p_feet) const {
+	const int tile = MAX(1, _get_int(area, "tile_size", 48));
+	return Vector2i(int(Math::floor(p_feet.x / tile)), int(Math::floor((p_feet.y - 1) / tile)));
+}
+
+// A feet position just outside the view (grown by the margin) for a sprite of p_size. Scenes: p_side -1
+// is left of the view, +1 right, 0 either. Maps: a walkable cell beyond the view's left (0), right (1),
+// top (2) or bottom (3) edge, p_side -1 for any; false when the whole map fits in the view.
+bool StudioPlayPage::_pick_offscreen_point(const Size2 &p_size, int p_side, Vector2 &r_feet) const {
+	const Rect2 view = _get_view_rect().grow(_ambience_margin());
 	if (mode != MODE_MAP) {
-		for (int tries = 0; tries < 6; tries++) {
-			const Vector2 target = ambience_targets[int(Math::rand() % uint32_t(ambience_targets.size()))];
-			if (Math::abs(target.x - r_walker.feet.x) > 120) {
-				r_walker.path.push_back(Vector2(target.x, r_walker.feet.y));
-				return;
-			}
-		}
-		return;
+		const int side = p_side != 0 ? p_side : (Math::randf() < 0.5 ? -1 : 1);
+		const real_t x = side < 0 ? view.position.x - p_size.x * 0.5 - 8 : view.get_end().x + p_size.x * 0.5 + 8;
+		r_feet = Vector2(x, _get_int(area, "floor_y", 860));
+		return true;
 	}
 	const int tile = MAX(1, _get_int(area, "tile_size", 48));
-	const Vector2i from(int(Math::floor(r_walker.feet.x / tile)), int(Math::floor((r_walker.feet.y - 1) / tile)));
-	for (int tries = 0; tries < 5; tries++) {
-		const Vector2i to = Vector2i(ambience_targets[int(Math::rand() % uint32_t(ambience_targets.size()))]);
-		const Vector<Vector2> path = _find_map_path(from, to);
+	const int width = _get_int(area, "width", 50);
+	const int height = _get_int(area, "height", 50);
+	const int x0 = int(Math::floor(view.position.x / tile));
+	const int y0 = int(Math::floor(view.position.y / tile));
+	const int x1 = int(Math::ceil(view.get_end().x / tile));
+	const int y1 = int(Math::ceil(view.get_end().y / tile));
+	const int tall = int(Math::ceil(p_size.y / tile)); // Cells the sprite reaches above its feet.
+	for (int tries = 0; tries < 80; tries++) {
+		const int side = (p_side >= 0 && tries < 40) ? p_side : int(Math::rand() % 4);
+		const int depth = 1 + int(Math::rand() % 4);
+		Vector2i cell;
+		if (side == 0 || side == 1) {
+			cell.x = side == 0 ? x0 - depth : x1 + depth - 1;
+			cell.y = y0 - 2 + int(Math::rand() % uint32_t(MAX(1, y1 - y0 + 4)));
+		} else {
+			cell.x = x0 - 2 + int(Math::rand() % uint32_t(MAX(1, x1 - x0 + 4)));
+			cell.y = side == 2 ? y0 - depth : y1 + depth - 1 + tall;
+		}
+		if (cell.x < 0 || cell.y < 0 || cell.x >= width || cell.y >= height || !_is_walkable(cell.x, cell.y)) {
+			continue;
+		}
+		const Vector2 feet = _area_point(cell.x, cell.y);
+		if (view.intersects(_walker_box(feet, p_size))) {
+			continue;
+		}
+		r_feet = feet;
+		return true;
+	}
+	return false;
+}
+
+// A path out of view, continuing the way the walker heads (exit_dir). False when none can be found.
+bool StudioPlayPage::_plan_walker_exit(Walker &r_walker) {
+	r_walker.path.clear();
+	Vector2 target;
+	if (mode != MODE_MAP) {
+		const int side = r_walker.exit_dir.x < 0 ? -1 : (r_walker.exit_dir.x > 0 ? 1 : (Math::randf() < 0.5 ? -1 : 1));
+		_pick_offscreen_point(r_walker.size, side, target);
+		r_walker.path.push_back(Vector2(target.x, r_walker.feet.y));
+		r_walker.exit_dir = Vector2(side, 0);
+		return true;
+	}
+	int side = -1;
+	if (r_walker.exit_dir != Vector2()) {
+		side = Math::abs(r_walker.exit_dir.x) >= Math::abs(r_walker.exit_dir.y) ? (r_walker.exit_dir.x < 0 ? 0 : 1) : (r_walker.exit_dir.y < 0 ? 2 : 3);
+	}
+	const Vector2i from = _feet_cell(r_walker.feet);
+	for (int tries = 0; tries < 6; tries++) {
+		if (!_pick_offscreen_point(r_walker.size, tries < 3 ? side : -1, target)) {
+			return false;
+		}
+		const Vector<Vector2> path = _find_map_path(from, _feet_cell(target));
 		if (!path.is_empty()) {
 			r_walker.path = path;
-			return;
+			return true;
 		}
 	}
+	return false;
+}
+
+// stroll_pause's first leg: a spot inside the view (15-85% across), where it stops and looks around.
+bool StudioPlayPage::_plan_walker_stroll(Walker &r_walker) {
+	r_walker.path.clear();
+	const Rect2 view = _get_view_rect();
+	if (mode != MODE_MAP) {
+		const real_t scene_width = MAX(SCENE_VIEW.x, real_t(_get_int(area, "width", 1920)));
+		const real_t x = CLAMP(view.position.x + view.size.x * real_t(Math::random(0.15, 0.85)), real_t(40), scene_width - 40);
+		r_walker.path.push_back(Vector2(x, r_walker.feet.y));
+		return true;
+	}
+	const Vector2i from = _feet_cell(r_walker.feet);
+	const Vector2i lo = _feet_cell(view.position + view.size * 0.15 + Vector2(0, 1));
+	const Vector2i hi = _feet_cell(view.position + view.size * 0.85 + Vector2(0, 1));
+	for (int tries = 0; tries < 20; tries++) {
+		const Vector2i cell(lo.x + int(Math::rand() % uint32_t(MAX(1, hi.x - lo.x + 1))), lo.y + int(Math::rand() % uint32_t(MAX(1, hi.y - lo.y + 1))));
+		if (!_is_walkable(cell.x, cell.y)) {
+			continue;
+		}
+		const Vector<Vector2> path = _find_map_path(from, cell);
+		if (!path.is_empty()) {
+			r_walker.path = path;
+			return true;
+		}
+	}
+	return false;
+}
+
+// A new walker from the pool. p_in_place: the area just loaded under its fade, so it starts anywhere
+// and heads out from there; otherwise it starts just outside the view (or fades in at a door).
+bool StudioPlayPage::_make_walker(Walker &r_walker, bool p_in_place, const String &p_behavior) {
+	if (ambience_pool_presets.is_empty()) {
+		return false;
+	}
+	const bool is_map = mode == MODE_MAP;
+	const int tile = MAX(1, _get_int(area, "tile_size", 48));
+	const int pick = int(Math::rand() % uint32_t(ambience_pool_presets.size()));
+	r_walker.preset = ambience_pool_presets[pick];
+	r_walker.sheet = ambience_pool_sheets[pick];
+	const Vector<Color> tints = StudioNpc::get_tints(r_walker.preset);
+	r_walker.tint = tints.is_empty() ? Color(1, 1, 1) : tints[int(Math::rand() % uint32_t(tints.size()))];
+	r_walker.scale = Math::random(_get_float(r_walker.preset, "scale_min", 1.0), _get_float(r_walker.preset, "scale_max", 1.0));
+	r_walker.phase = Math::randf() * 10.0;
+	r_walker.size = StudioNpc::get_idle_rect(r_walker.preset, is_map, is_map ? String("down") : String("right"), r_walker.sheet->get_size()).size * r_walker.scale;
+	r_walker.speed = is_map ? real_t(Math::random(1.5, 2.5) * tile) : real_t(Math::random(70.0, 130.0));
+	r_walker.facing = is_map ? "down" : "right";
+
+	// The style: the area's, or rolled for "mixed" (door_to_door needs a door).
+	int behavior = WALK_PASS_THROUGH;
+	if (p_behavior == "stroll_pause") {
+		behavior = WALK_STROLL_PAUSE;
+	} else if (p_behavior == "door_to_door") {
+		behavior = WALK_DOOR_TO_DOOR;
+	} else if (p_behavior != "pass_through") {
+		const real_t roll = Math::randf();
+		behavior = roll < 0.5 ? WALK_PASS_THROUGH : (roll < 0.8 ? WALK_STROLL_PAUSE : WALK_DOOR_TO_DOOR);
+	}
+	if (behavior == WALK_DOOR_TO_DOOR && ambience_doors.is_empty()) {
+		behavior = WALK_PASS_THROUGH;
+	}
+	r_walker.behavior = behavior;
+	r_walker.stage = 1;
+	const real_t floor_y = _get_int(area, "floor_y", 860);
+	const Vector2 view_center = _get_view_rect().get_center();
+	const auto random_door = [&]() { return ambience_doors[int(Math::rand() % uint32_t(ambience_doors.size()))]; };
+
+	if (p_in_place) {
+		// Anywhere in the area: it's still black, so nobody sees them appear.
+		if (!is_map) {
+			const real_t scene_width = MAX(SCENE_VIEW.x, real_t(_get_int(area, "width", 1920)));
+			r_walker.feet = Vector2(real_t(Math::random(40.0, double(scene_width - 40))), floor_y);
+		} else {
+			bool placed = false;
+			for (int tries = 0; tries < 200 && !placed; tries++) {
+				const Vector2i cell(int(Math::rand() % uint32_t(MAX(1, _get_int(area, "width", 50)))), int(Math::rand() % uint32_t(MAX(1, _get_int(area, "height", 50)))));
+				if (_is_walkable(cell.x, cell.y)) {
+					r_walker.feet = _area_point(cell.x, cell.y);
+					placed = true;
+				}
+			}
+			if (!placed) {
+				return false;
+			}
+		}
+		r_walker.pause = Math::randf() * 1.5; // So they don't all set off at once.
+		r_walker.exit_dir = is_map ? Vector2(Math::randf() - 0.5, Math::randf() - 0.5) : Vector2(Math::randf() < 0.5 ? -1 : 1, 0);
+		if (behavior == WALK_DOOR_TO_DOOR) {
+			const Vector2 door = random_door();
+			r_walker.fade_at_end = true;
+			if (!is_map) {
+				r_walker.path.push_back(door);
+			} else {
+				r_walker.path = _find_map_path(_feet_cell(r_walker.feet), _feet_cell(door));
+			}
+			if (!r_walker.path.is_empty()) {
+				return true;
+			}
+			r_walker.fade_at_end = false;
+		}
+		r_walker.behavior = WALK_PASS_THROUGH;
+		return _plan_walker_exit(r_walker);
+	}
+
+	if (behavior == WALK_DOOR_TO_DOOR && Math::randf() < 0.5) {
+		// Out of a door: fades in on the doorway, then walks off out of view.
+		r_walker.feet = random_door();
+		r_walker.alpha = 0;
+		r_walker.fade_rate = 2;
+		r_walker.exit_dir = !is_map ? Vector2(Math::randf() < 0.5 ? -1 : 1, 0) : (r_walker.feet - view_center);
+		return _plan_walker_exit(r_walker);
+	}
+
+	// From just outside the view.
+	const int side = !is_map ? (Math::randf() < 0.5 ? -1 : 1) : int(Math::rand() % 4);
+	if (!_pick_offscreen_point(r_walker.size, side, r_walker.feet)) {
+		// The whole map fits in the view: fade in at a door, or not at all.
+		if (ambience_doors.is_empty()) {
+			return false;
+		}
+		r_walker.feet = random_door();
+		r_walker.alpha = 0;
+		r_walker.fade_rate = 2;
+		r_walker.behavior = WALK_PASS_THROUGH;
+		r_walker.exit_dir = r_walker.feet - view_center;
+		r_walker.fade_at_end = false;
+		const Vector2 door = random_door();
+		r_walker.path = _find_map_path(_feet_cell(r_walker.feet), _feet_cell(door));
+		r_walker.fade_at_end = true;
+		return !r_walker.path.is_empty();
+	}
+	// Heading across the view, toward the opposite side.
+	r_walker.exit_dir = !is_map ? Vector2(-side, 0) : (view_center - r_walker.feet);
+	switch (behavior) {
+		case WALK_STROLL_PAUSE:
+			r_walker.stage = 0;
+			if (_plan_walker_stroll(r_walker)) {
+				return true;
+			}
+			r_walker.stage = 1;
+			r_walker.behavior = WALK_PASS_THROUGH;
+			return _plan_walker_exit(r_walker);
+		case WALK_DOOR_TO_DOOR: {
+			const Vector2 door = random_door();
+			r_walker.fade_at_end = true;
+			if (!is_map) {
+				r_walker.path.push_back(door);
+				return true;
+			}
+			r_walker.path = _find_map_path(_feet_cell(r_walker.feet), _feet_cell(door));
+			return !r_walker.path.is_empty();
+		}
+		default:
+			return _plan_walker_exit(r_walker);
+	}
+}
+
+// One frame of a walker. Returns true when it's gone (out of view, or faded out at a door).
+bool StudioPlayPage::_step_walker(Walker &r_walker, double p_delta) {
+	const bool is_map = mode == MODE_MAP;
+	const bool visible = _walker_visible(r_walker);
+	r_walker.offscreen_time = (visible || r_walker.stage == 0) ? real_t(0) : real_t(r_walker.offscreen_time + p_delta);
+	if (r_walker.fade_rate != 0) {
+		r_walker.alpha = CLAMP(real_t(r_walker.alpha + r_walker.fade_rate * p_delta), real_t(0), real_t(1));
+		if (r_walker.fade_rate < 0) {
+			return r_walker.alpha <= 0; // Fading out on a doorway: it stands still until gone.
+		}
+		if (r_walker.alpha >= 1) {
+			r_walker.fade_rate = 0;
+		}
+	}
+	if (!visible && (r_walker.leaving || r_walker.offscreen_time > 25)) {
+		return true; // Leaving, or walking where the camera isn't for a long time.
+	}
+	if (r_walker.pause > 0) {
+		r_walker.pause -= p_delta;
+		if (r_walker.look_time > 0) {
+			r_walker.look_time -= p_delta;
+			if (r_walker.look_time <= 0) {
+				// Looking around while it stands.
+				if (!is_map) {
+					r_walker.facing = r_walker.facing == "left" ? "right" : "left";
+				} else {
+					static const char *FACINGS[] = { "down", "left", "right", "up" };
+					r_walker.facing = FACINGS[Math::rand() % 4];
+				}
+				r_walker.look_time = Math::random(0.5, 1.2);
+			}
+		}
+		return false;
+	}
+	if (r_walker.path.is_empty()) {
+		if (r_walker.stage == 0) {
+			// stroll_pause: stand for 1-3 seconds, looking around, then head out of view.
+			r_walker.stage = 1;
+			r_walker.pause = Math::random(1.0, 3.0);
+			r_walker.look_time = Math::random(0.4, 1.0);
+			if (!_plan_walker_exit(r_walker)) {
+				r_walker.fade_rate = -2;
+			}
+			return false;
+		}
+		if (r_walker.fade_at_end) {
+			r_walker.fade_rate = -2; // Into the doorway.
+			return false;
+		}
+		if (!visible) {
+			return true;
+		}
+		// Its exit spot ended up in view (the camera moved): keep walking out.
+		if (!_plan_walker_exit(r_walker)) {
+			r_walker.fade_rate = -2;
+		}
+		return false;
+	}
+	r_walker.look_time = 0;
+	const Vector2 to = r_walker.path[0] - r_walker.feet;
+	if (to != Vector2()) {
+		r_walker.facing = (!is_map || Math::abs(to.x) > Math::abs(to.y)) ? (to.x < 0 ? "left" : "right") : (to.y < 0 ? "up" : "down");
+	}
+	const real_t step = r_walker.speed * real_t(p_delta);
+	if (to.length() <= step) {
+		r_walker.feet = r_walker.path[0];
+		r_walker.path.remove_at(0);
+	} else {
+		r_walker.feet += to.normalized() * step;
+	}
+	return false;
 }
 
 void StudioPlayPage::_update_ambience(double p_delta) {
 	String pool;
-	int density = 0;
-	const String signature = _get_ambience_signature(pool, density);
+	const String signature = _get_ambience_signature(pool);
+	int density_min = 0;
+	int density_max = 0;
+	real_t spawn_min = 2;
+	real_t spawn_max = 6;
+	String behavior;
+	_get_ambience_settings(density_min, density_max, spawn_min, spawn_max, behavior);
 	if (signature != ambience_signature) {
-		// The pool, density, visibility or Switch condition changed: a fresh crowd (or none).
+		// The pool, visibility or Switch condition changed: the walkers out there leave (out of view),
+		// and a new crowd builds up from off-screen. Right after an area loads it starts in place.
 		ambience_signature = signature;
-		walkers.clear();
-		if (!signature.is_empty()) {
-			_spawn_walkers(pool, density);
+		for (Walker &walker : walkers) {
+			walker.leaving = true;
+			if (walker.stage == 0) {
+				walker.stage = 1;
+				walker.pause = 0;
+				if (!_plan_walker_exit(walker)) {
+					walker.fade_rate = -2;
+				}
+			}
+		}
+		ambience_pool_presets.clear();
+		ambience_pool_sheets.clear();
+		if (!signature.is_empty() && _load_ambience_pool(pool)) {
+			_collect_ambience_doors();
+			ambience_target_count = density_min + int(Math::rand() % uint32_t(density_max - density_min + 1));
+			if (ambience_fill_now) {
+				walkers.clear();
+				for (int i = 0; i < ambience_target_count; i++) {
+					Walker walker;
+					if (_make_walker(walker, true, behavior)) {
+						walkers.push_back(walker);
+					}
+				}
+			}
+			ambience_spawn_timer = ambience_fill_now ? real_t(Math::random(spawn_min, spawn_max)) : real_t(Math::random(0.3, double(spawn_min)));
 		}
 	}
-	const bool is_map = mode == MODE_MAP;
-	for (Walker &walker : walkers) {
-		if (walker.pause > 0) {
-			walker.pause -= p_delta;
-			continue;
+	ambience_fill_now = false;
+
+	if (!ambience_signature.is_empty() && !ambience_pool_presets.is_empty()) {
+		if (ambience_target_count < 0) {
+			ambience_target_count = density_min + int(Math::rand() % uint32_t(density_max - density_min + 1));
 		}
-		if (walker.path.is_empty()) {
-			_plan_walker(walker);
-			if (walker.path.is_empty()) {
-				walker.pause = Math::random(1.0, 3.0);
+		int active = 0;
+		for (const Walker &walker : walkers) {
+			active += walker.leaving ? 0 : 1;
+		}
+		if (active < ambience_target_count) {
+			ambience_spawn_timer -= p_delta;
+			if (ambience_spawn_timer <= 0) {
+				Walker walker;
+				if (_make_walker(walker, false, behavior)) {
+					walkers.push_back(walker);
+				}
+				ambience_spawn_timer = Math::random(spawn_min, spawn_max);
+				// The crowd ebbs and flows within its range.
+				ambience_target_count = density_min + int(Math::rand() % uint32_t(density_max - density_min + 1));
 			}
-			continue;
-		}
-		const Vector2 to = walker.path[0] - walker.feet;
-		if (to != Vector2()) {
-			walker.facing = (!is_map || Math::abs(to.x) > Math::abs(to.y)) ? (to.x < 0 ? "left" : "right") : (to.y < 0 ? "up" : "down");
-		}
-		const real_t step = walker.speed * real_t(p_delta);
-		if (to.length() <= step) {
-			walker.feet = walker.path[0];
-			walker.path.remove_at(0);
-			if (walker.path.is_empty()) {
-				walker.pause = Math::random(0.5, 3.0); // Arrived: stand a moment, then walk somewhere else.
+		} else if (active > density_max) {
+			// A lower density: the extra walkers leave once they're out of view.
+			for (int i = 0; i < walkers.size() && active > density_max; i++) {
+				if (!walkers[i].leaving) {
+					walkers.write[i].leaving = true;
+					active--;
+				}
 			}
-		} else {
-			walker.feet += to.normalized() * step;
+		}
+	}
+	for (int i = walkers.size() - 1; i >= 0; i--) {
+		if (_step_walker(walkers.write[i], p_delta)) {
+			walkers.remove_at(i);
 		}
 	}
 }
 
 // Walking plays the preset's "walk" animation (walk_<facing> on maps), standing its "idle"; story
-// sprites mirror when facing left. Each walker keeps its tint and size.
+// sprites mirror when facing left. Each walker keeps its tint and size, and fades at doorways.
 void StudioPlayPage::_draw_walkers(real_t p_scale) {
 	const bool is_map = mode == MODE_MAP;
 	for (const Walker &walker : walkers) {
-		if (walker.sheet.is_null()) {
+		if (walker.sheet.is_null() || walker.alpha <= 0) {
 			continue;
 		}
-		const bool walking = walker.pause <= 0 && !walker.path.is_empty();
+		const bool walking = walker.pause <= 0 && walker.fade_rate >= 0 && !walker.path.is_empty();
 		const String facing = is_map ? walker.facing : String("right");
 		const Size2 sheet_size = walker.sheet->get_size();
 		const int fps = StudioNpc::get_walk_fps(walker.preset, is_map, facing);
@@ -3402,7 +3943,9 @@ void StudioPlayPage::_draw_walkers(real_t p_scale) {
 		if (!is_map && walker.facing == "left") {
 			dest.size.x = -dest.size.x; // Mirrored over the same span, as for the cast.
 		}
-		canvas->draw_texture_rect_region(walker.sheet, dest, source, walker.tint * _light_tint(walker.feet));
+		Color modulate = walker.tint * _light_tint(walker.feet);
+		modulate.a *= walker.alpha;
+		canvas->draw_texture_rect_region(walker.sheet, dest, source, modulate);
 	}
 }
 
@@ -3451,6 +3994,31 @@ void StudioPlayPage::_update_screen_effects(double p_delta) {
 	const real_t screen_step = MIN(real_t(1), real_t(screen_tint_rate * p_delta));
 	screen_tint = screen_tint_rate >= 1000 ? screen_tint_target : screen_tint.lerp(screen_tint_target, screen_step);
 	flash_time = MAX(real_t(0), flash_time - real_t(p_delta));
+	for (int a = 0; a < 3; a++) {
+		atmo_values[a] = Math::move_toward(atmo_values[a], atmo_targets[a], real_t(atmo_rates[a] * p_delta));
+	}
+	for (int b = light_blends.size() - 1; b >= 0; b--) {
+		LightBlend &blend = light_blends.write[b];
+		blend.time += p_delta;
+		const real_t t = MIN(real_t(1), blend.time / MAX(real_t(0.001), blend.duration));
+		const Array list = _get_array(area, blend.list == 0 ? "lights" : "god_rays");
+		if (blend.index >= 0 && blend.index < list.size() && list[blend.index].get_type() == Variant::DICTIONARY) {
+			Dictionary entry = list[blend.index];
+			entry["color"] = "#" + blend.from.lerp(blend.to, t).to_html(false);
+			entry["intensity"] = Math::lerp(blend.from_intensity, blend.to_intensity, t);
+		}
+		if (t >= 1) {
+			light_blends.remove_at(b);
+		}
+	}
+	// Database loop points (Stage 4D Part 2): jump back to loop_start at loop_end, or at the track's end.
+	if (!current_music.is_empty() && music_loop && music_fade_time <= 0) {
+		if (music_loop_end > music_loop_start && music_player->is_playing() && music_player->get_playback_position() >= music_loop_end) {
+			music_player->seek(music_loop_start);
+		} else if (!music_player->is_playing()) {
+			music_player->play(music_loop_start);
+		}
+	}
 	if (music_fade_time > 0) {
 		music_fade_time -= p_delta;
 		if (music_fade_time <= 0) {
@@ -3458,7 +4026,7 @@ void StudioPlayPage::_update_screen_effects(double p_delta) {
 			music_player->set_volume_db(0);
 			current_music = String();
 		} else {
-			music_player->set_volume_db(Math::linear_to_db(MAX(real_t(0.0001), music_fade_time / MAX(real_t(0.0001), music_fade_duration))));
+			music_player->set_volume_db(Math::linear_to_db(MAX(real_t(0.0001), music_volume * music_fade_time / MAX(real_t(0.0001), music_fade_duration))));
 		}
 	}
 }

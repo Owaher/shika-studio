@@ -33,6 +33,7 @@
 #include "scene/gui/dialogs.h"
 
 class Label;
+class TabContainer;
 class Tree;
 
 // Studio > Problems: scans the installment's files for broken links, missing files and malformed
@@ -45,8 +46,16 @@ class StudioProblemChecker : public AcceptDialog {
 	Callable reveal_callback; // (problem Dictionary): show the problem's tab and item.
 	Tree *problem_tree = nullptr;
 	Label *summary_label = nullptr;
+	// Stage 4D Part 2: the Chapter Manifest & Notes Index tab.
+	TabContainer *tabs = nullptr;
+	Tree *manifest_tree = nullptr;
+	Label *manifest_label = nullptr;
+	Array manifest_targets; // Reveal targets, by the manifest items' metadata.
 
 	void _rebuild_tree();
+	void _rebuild_manifest();
+	void _manifest_activated();
+	void _reveal_target(const Dictionary &p_target);
 	void _item_activated();
 	void _reveal_index(int p_index); // Deferred from _item_activated(), outside the Tree's input.
 	void _custom_action(const StringName &p_action);
@@ -56,6 +65,10 @@ public:
 	// "dialogue", "characters", "database" or "cutscenes"), path, and where there is one: kind_key +
 	// entity_id (Story / Maps), command (Events), line (Dialogue, 0-based), character_id (Characters)}.
 	static Array scan();
+	// Stage 4D Part 2: per chapter, every scene, map, event and dialogue, plus a notes index (dialogue
+	// "# Note:" lines, event notes and comments, Database notes). Rows: {chapter, kind, text, detail,
+	// target}, where target is a reveal Dictionary like a problem's. Chapter -1: no chapter found.
+	static Array build_manifest();
 
 	// Scans again and refreshes the list. Returns the number of errors and warnings found.
 	int rescan();
