@@ -38,11 +38,14 @@
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
+#include "editor/plugins/studio_camera_director.h"
 #include "editor/plugins/studio_database_page.h"
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
+#include "editor/plugins/studio_event_previewer.h"
 #include "editor/plugins/studio_folder_tree.h"
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc::list_pools() for Set Ambience Crowd.
+#include "editor/plugins/studio_scene3d_builder.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/button.h"
 #include "scene/gui/check_box.h"
@@ -95,14 +98,20 @@ static const CommandSpec COMMANDS[] = {
 	{ "camera_focus", TTRC("Camera Focus..."), TTRC("Camera Focus"), StudioEventsPage::CATEGORY_CAMERA },
 	{ "camera_shake", TTRC("Camera Shake..."), TTRC("Camera Shake"), StudioEventsPage::CATEGORY_CAMERA },
 	{ "camera_reset", TTRC("Camera Reset"), TTRC("Camera Reset"), StudioEventsPage::CATEGORY_CAMERA },
+	{ "camera_move", TTRC("Camera Move (3D)..."), TTRC("Camera Move"), StudioEventsPage::CATEGORY_CAMERA }, // Milestone 3.
+	{ "camera_follow", TTRC("Camera Follow (3D)..."), TTRC("Camera Follow"), StudioEventsPage::CATEGORY_CAMERA }, // Milestone 3.
+	{ "camera_zoom_3d", TTRC("Camera Zoom (3D)..."), TTRC("Camera Zoom (3D)"), StudioEventsPage::CATEGORY_CAMERA }, // Milestone 3 QoL.
 	{ "mood_preset", TTRC("Set Mood Preset..."), TTRC("Mood Preset"), StudioEventsPage::CATEGORY_CAMERA },
 	{ "shader", TTRC("Set Shader Effect..."), TTRC("Shader Effect"), StudioEventsPage::CATEGORY_CAMERA },
 	{ "fade", TTRC("Fade Screen Out/In"), TTRC("Fade Screen"), StudioEventsPage::CATEGORY_CAMERA },
 	{ "set_light", TTRC("Set Light / Ray..."), TTRC("Set Light / Ray"), StudioEventsPage::CATEGORY_CAMERA }, // Stage 4D Part 2.
 	{ "set_atmosphere", TTRC("Set Atmosphere..."), TTRC("Set Atmosphere"), StudioEventsPage::CATEGORY_CAMERA }, // Stage 4D Part 2.
+	{ "weather_3d", TTRC("Set Weather / Ambience FX..."), TTRC("Weather / Ambience FX"), StudioEventsPage::CATEGORY_CAMERA },
 	{ "tint", TTRC("Tint/Flash Screen..."), TTRC("Tint/Flash Screen"), StudioEventsPage::CATEGORY_CAMERA },
 	{ "move", TTRC("Move Character / Player..."), TTRC("Move"), StudioEventsPage::CATEGORY_CHARACTERS },
 	{ "set_position", TTRC("Set Character Position..."), TTRC("Set Position"), StudioEventsPage::CATEGORY_CHARACTERS },
+	{ "set_speed", TTRC("Set Move Speed..."), TTRC("Set Move Speed"), StudioEventsPage::CATEGORY_CHARACTERS }, // Milestone 3 QoL.
+	{ "set_character", TTRC("Swap Character Sprite..."), TTRC("Swap Character Sprite"), StudioEventsPage::CATEGORY_CHARACTERS }, // Phase 2.
 	{ "animation", TTRC("Play Character Animation..."), TTRC("Animation"), StudioEventsPage::CATEGORY_CHARACTERS },
 	{ "emote", TTRC("Show Emote Balloon..."), TTRC("Emote Balloon"), StudioEventsPage::CATEGORY_CHARACTERS },
 	{ "visibility", TTRC("Show / Hide Character..."), TTRC("Show / Hide"), StudioEventsPage::CATEGORY_CHARACTERS },
@@ -179,6 +188,26 @@ static const ParamSpec PARAMS[] = {
 	{ "camera_shake", "power", TTRC("Power"), StudioEventsPage::PARAM_INT, "5", 1, 9, "" },
 	{ "camera_shake", "frames", TTRC("Frames"), StudioEventsPage::PARAM_INT, "30", 1, 600, "" },
 	{ "camera_reset", "frames", TTRC("Frames"), StudioEventsPage::PARAM_INT, "30", 0, 600, "" },
+	// Milestone 3 (see STUDIO_SPEC.md, "3D camera commands"). Seconds, not frames.
+	{ "camera_move", "mode", TTRC("Mode"), StudioEventsPage::PARAM_ENUM, "cut", 0, 0, "cut|smooth_slide" },
+	{ "camera_move", "marker_id", TTRC("Camera Angle Marker"), StudioEventsPage::PARAM_MARKER, "", 0, 0, "" },
+	{ "camera_move", "position", TTRC("Position (no marker)"), StudioEventsPage::PARAM_VEC3, "0,1.6,9", -10000, 10000, "" },
+	{ "camera_move", "rotation_deg", TTRC("Rotation (no marker)"), StudioEventsPage::PARAM_VEC3, "-4,0,0", -360, 360, "" },
+	{ "camera_move", "fov", TTRC("FOV (no marker)"), StudioEventsPage::PARAM_FLOAT, "30", 1, 179, "" },
+	{ "camera_move", "duration", TTRC("Duration (seconds, Smooth Slide)"), StudioEventsPage::PARAM_FLOAT, "1", 0, 60, "" },
+	{ "camera_move", "ease", TTRC("Ease"), StudioEventsPage::PARAM_ENUM, "in_out", 0, 0, "linear|in_out|out|in" },
+	{ "camera_move", "wait_for_completion", TTRC("Wait Until Done"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "camera_move", "follow_player", TTRC("Follow Player After Move"), StudioEventsPage::PARAM_BOOL, "false", 0, 0, "" }, // Milestone 3 QoL.
+	// Milestone 3 QoL: an optical zoom (fov only; position, rotation and any follow are kept).
+	{ "camera_zoom_3d", "zoom_factor", TTRC("Zoom Factor (x the scene camera)"), StudioEventsPage::PARAM_FLOAT, "2", 0.1, 20, "" },
+	{ "camera_zoom_3d", "fov", TTRC("Exact FOV (0: use the factor)"), StudioEventsPage::PARAM_FLOAT, "0", 0, 179, "" },
+	{ "camera_zoom_3d", "duration", TTRC("Duration (seconds)"), StudioEventsPage::PARAM_FLOAT, "0.5", 0, 60, "" },
+	{ "camera_zoom_3d", "ease", TTRC("Ease"), StudioEventsPage::PARAM_ENUM, "in_out", 0, 0, "linear|in_out|out|in" },
+	{ "camera_zoom_3d", "wait_for_completion", TTRC("Wait Until Done"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "camera_follow", "enabled", TTRC("Enabled"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "camera_follow", "target_id", TTRC("Follow"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
+	{ "camera_follow", "offset", TTRC("Offset (m)"), StudioEventsPage::PARAM_VEC3, "0,1.8,7", -1000, 1000, "" },
+	{ "camera_follow", "smoothing", TTRC("Smoothing (0: snap)"), StudioEventsPage::PARAM_FLOAT, "4", 0, 60, "" },
 	{ "mood_preset", "preset", TTRC("Preset"), StudioEventsPage::PARAM_MOOD, "neutral", 0, 0, "" },
 	{ "mood_preset", "frames", TTRC("Blend Frames"), StudioEventsPage::PARAM_INT, "60", 0, 600, "" },
 	{ "shader", "effect", TTRC("Effect"), StudioEventsPage::PARAM_ENUM, "vignette", 0, 0, "vignette|fog|dust|rain|color_grade|glow" },
@@ -198,6 +227,12 @@ static const ParamSpec PARAMS[] = {
 	{ "set_atmosphere", "heat", TTRC("Heat Shimmer"), StudioEventsPage::PARAM_FLOAT, "0", 0, 1, "" },
 	{ "set_atmosphere", "grain", TTRC("Film Grain"), StudioEventsPage::PARAM_FLOAT, "0", 0, 1, "" },
 	{ "set_atmosphere", "seconds", TTRC("Fade Seconds"), StudioEventsPage::PARAM_FLOAT, "1", 0, 30, "" },
+	// 3D areas only (see STUDIO_SPEC.md, "3D weather"). It lasts until the area changes.
+	{ "weather_3d", "preset", TTRC("Preset"), StudioEventsPage::PARAM_ENUM, "snow", 0, 0, "none|snow|rain|dust_motes|leaves|embers|ash|fireflies|wind_streaks" },
+	{ "weather_3d", "intensity", TTRC("Intensity"), StudioEventsPage::PARAM_FLOAT, "1", 0, 3, "" },
+	{ "weather_3d", "wind", TTRC("Wind (m/s on X, Z)"), StudioEventsPage::PARAM_VEC2, "0,0", -20, 20, "" },
+	{ "weather_3d", "color", TTRC("Color (hex; empty: the preset's own)"), StudioEventsPage::PARAM_STRING, "", 0, 0, "" },
+	{ "weather_3d", "transition", TTRC("Transition (seconds)"), StudioEventsPage::PARAM_FLOAT, "1", 0, 30, "" },
 	{ "tint", "mode", TTRC("Mode"), StudioEventsPage::PARAM_ENUM, "tint", 0, 0, "tint|flash" },
 	{ "tint", "color", TTRC("Color"), StudioEventsPage::PARAM_COLOR, "#ffffff", 0, 0, "" },
 	{ "tint", "frames", TTRC("Frames"), StudioEventsPage::PARAM_INT, "30", 0, 600, "" },
@@ -207,10 +242,17 @@ static const ParamSpec PARAMS[] = {
 	{ "move", "y", TTRC("Y (scene px / map tile)"), StudioEventsPage::PARAM_INT, "0", -2160, 2160, "" },
 	{ "move", "speed", TTRC("Speed"), StudioEventsPage::PARAM_INT, "3", 1, 6, "" },
 	{ "move", "wait", TTRC("Wait Until Done"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "move", "position", TTRC("Position (3D areas, m)"), StudioEventsPage::PARAM_VEC3, "0,0,0", -10000, 10000, "" }, // Milestone 3.
 	{ "set_position", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
 	{ "set_position", "x", TTRC("X (scene px / map tile)"), StudioEventsPage::PARAM_INT, "0", -4096, 15360, "" },
 	{ "set_position", "y", TTRC("Y (scene px / map tile)"), StudioEventsPage::PARAM_INT, "0", -2160, 2160, "" },
 	{ "set_position", "facing", TTRC("Facing"), StudioEventsPage::PARAM_ENUM, "down", 0, 0, "down|up|left|right" },
+	{ "set_position", "position", TTRC("Position (3D areas, m)"), StudioEventsPage::PARAM_VEC3, "0,0,0", -10000, 10000, "" }, // Milestone 3.
+	// Milestone 3 QoL: a multiplier of the area's walking speed (1 = normal), kept across areas until set back.
+	{ "set_speed", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
+	{ "set_speed", "speed", TTRC("Speed (x normal)"), StudioEventsPage::PARAM_FLOAT, "1", 0.1, 10, "" },
+	{ "set_character", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
+	{ "set_character", "character_id", TTRC("New Character"), StudioEventsPage::PARAM_CHARACTER, "", 0, 0, "" },
 	{ "animation", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
 	{ "animation", "animation", TTRC("Animation"), StudioEventsPage::PARAM_STRING, "idle", 0, 0, "" },
 	{ "animation", "wait", TTRC("Wait Until Done"), StudioEventsPage::PARAM_BOOL, "false", 0, 0, "" },
@@ -299,8 +341,28 @@ static String _choice_label(const String &p_choice) {
 		return TTR("switch");
 	} else if (p_choice == "counter") {
 		return TTR("variable");
+	} else if (p_choice == "smooth_slide") {
+		return TTR("smooth slide"); // Camera Move (Milestone 3).
+	} else if (p_choice == "in_out") {
+		return TTR("in-out");
 	}
 	return p_choice;
+}
+
+// A [x, y, z] parameter as a Vector3 (zeros when it isn't one).
+static Vector3 _vec3_of(const Variant &p_value) {
+	Vector3 out;
+	if (p_value.get_type() == Variant::ARRAY) {
+		const Array vec = p_value;
+		for (int axis = 0; axis < 3 && axis < vec.size(); axis++) {
+			out[axis] = double(vec[axis]);
+		}
+	}
+	return out;
+}
+
+static String _vec3_text(const Vector3 &p_value) {
+	return vformat("(%s, %s, %s)", String::num(p_value.x, 2), String::num(p_value.y, 2), String::num(p_value.z, 2));
 }
 
 const CommandSpec *StudioEventsPage::_find_command(const String &p_cmd) {
@@ -341,6 +403,14 @@ Variant StudioEventsPage::_param_default(const ParamSpec &p_spec) {
 			return String(); // def_text is the Browse folder.
 		case PARAM_ENUM:
 			return text.is_empty() ? String(p_spec.choices).get_slice("|", 0) : text;
+		case PARAM_VEC2:
+		case PARAM_VEC3: {
+			Array vec;
+			for (int axis = 0; axis < (p_spec.type == PARAM_VEC2 ? 2 : 3); axis++) {
+				vec.push_back(text.get_slice(",", axis).strip_edges().to_float());
+			}
+			return vec;
+		}
 		default:
 			return text;
 	}
@@ -499,6 +569,7 @@ void StudioEventsPage::_set_status(const String &p_text) {
 void StudioEventsPage::_load_project_lists() {
 	flag_ids.clear();
 	who_names.clear();
+	character_ids.clear();
 	event_ids.clear();
 	who_names.push_back("player");
 
@@ -515,6 +586,10 @@ void StudioEventsPage::_load_project_lists() {
 			if (entries[i].get_type() == Variant::DICTIONARY) {
 				const String name = _get_string(entries[i], "display_name");
 				who_names.push_back(name.is_empty() ? _get_string(entries[i], "id") : name);
+				const String character_id = _get_string(entries[i], "id");
+				if (!character_id.is_empty()) {
+					character_ids.push_back(character_id);
+				}
 			}
 		}
 	}
@@ -642,6 +717,14 @@ String StudioEventsPage::_row_text(int p_index) const {
 	if (cmd == "set_atmosphere") {
 		return vformat(TTR("%s: blur %s, heat %s, grain %s over %ss"), label, String::num(double(command.get("blur", 0)), 2), String::num(double(command.get("heat", 0)), 2), String::num(double(command.get("grain", 0)), 2), String::num(double(command.get("seconds", 1)), 1));
 	}
+	if (cmd == "weather_3d") {
+		const String preset = str("preset").is_empty() ? String("none") : str("preset");
+		const String over = vformat(TTR("over %ss"), String::num(double(command.get("transition", 1.0)), 2));
+		if (preset == "none") {
+			return vformat("%s: %s %s", label, TTR("clear"), over);
+		}
+		return vformat(TTR("%s: %s, intensity %s %s"), label, _choice_label(preset), String::num(double(command.get("intensity", 1.0)), 2), over);
+	}
 	if (cmd == "set_flag") {
 		return vformat("%s: %s = %s", label, str("flag"), on_off("value"));
 	}
@@ -674,6 +757,39 @@ String StudioEventsPage::_row_text(int p_index) const {
 	}
 	if (cmd == "collision") {
 		return vformat("%s: %s %s", label, str("who"), bool(command.get("passable", true)) ? TTR("passable (walk through)") : TTR("solid"));
+	}
+	if (cmd == "camera_move") {
+		const bool slide = str("mode") == "smooth_slide";
+		const String marker_id = str("marker_id");
+		const String where = marker_id.is_empty() ? vformat(TTR("%s, fov %s"), _vec3_text(_vec3_of(command.get("position", Variant()))), String::num(double(command.get("fov", 30.0)), 1)) : (marker_id == StudioCameraDirector::BASE_MARKER ? TTR("Base Camera") : vformat(TTR("marker \"%s\""), marker_id));
+		String text = vformat("%s: %s %s", label, slide ? TTR("Smooth Slide to") : TTR("Cut to"), where);
+		if (slide) {
+			text += vformat(TTR(" over %ss (%s)"), String::num(double(command.get("duration", 1.0)), 2), str("ease"));
+			if (!bool(command.get("wait_for_completion", true))) {
+				text += "   " + TTR("[don't wait]");
+			}
+		}
+		if (bool(command.get("follow_player", false))) {
+			text += "   " + TTR("[then follow the player]");
+		}
+		return text;
+	}
+	if (cmd == "camera_zoom_3d") {
+		const double fov = double(command.get("fov", 0.0));
+		const String target = fov > 0 ? vformat(TTR("fov %s"), String::num(fov, 1)) : vformat(TTR("x%s"), String::num(double(command.get("zoom_factor", 2.0)), 2));
+		return vformat(TTR("%s: %s over %ss (%s)"), label, target, String::num(double(command.get("duration", 0.5)), 2), str("ease")) + (bool(command.get("wait_for_completion", true)) ? String() : "   " + TTR("[don't wait]"));
+	}
+	if (cmd == "set_character") {
+		return vformat("%s: %s -> %s", label, str("who").is_empty() ? String("player") : str("who"), str("character_id").is_empty() ? TTR("(no character)") : str("character_id"));
+	}
+	if (cmd == "set_speed") {
+		return vformat(TTR("%s: %s x%s"), label, str("who").is_empty() ? String("player") : str("who"), String::num(double(command.get("speed", 1.0)), 2));
+	}
+	if (cmd == "camera_follow") {
+		if (!bool(command.get("enabled", true))) {
+			return vformat(TTR("%s: off"), label);
+		}
+		return vformat(TTR("%s: %s, offset %s, smoothing %s"), label, str("target_id").is_empty() ? String("player") : str("target_id"), _vec3_text(_vec3_of(command.get("offset", Variant()))), String::num(double(command.get("smoothing", 4.0)), 1));
 	}
 	if (!_has_params(cmd)) {
 		return label;
@@ -1105,6 +1221,7 @@ void StudioEventsPage::_fill_fields() {
 	if (!event_open) {
 		contents_tree->clear();
 		rows.clear();
+		previewer->stop();
 		return;
 	}
 	updating_fields = true;
@@ -1112,6 +1229,7 @@ void StudioEventsPage::_fill_fields() {
 	title_edit->set_text(event["title"]);
 	notes_edit->set_text(event["notes"]);
 	updating_fields = false;
+	_fill_preview_scene_option();
 	_rebuild_contents();
 }
 
@@ -1857,6 +1975,7 @@ void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index)
 			case PARAM_SFX:
 			case PARAM_CONDITION:
 			case PARAM_WHO:
+			case PARAM_CHARACTER:
 			case PARAM_EVENT:
 			case PARAM_PATH: {
 				HBoxContainer *row = memnew(HBoxContainer);
@@ -1925,6 +2044,9 @@ void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index)
 						case PARAM_WHO:
 							known = who_names;
 							break;
+						case PARAM_CHARACTER:
+							known = character_ids;
+							break;
 						default:
 							known = event_ids;
 							break;
@@ -1942,6 +2064,59 @@ void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index)
 				field = edit;
 				cell = row;
 			} break;
+			case PARAM_VEC2:
+			case PARAM_VEC3: {
+				// Two or three spin boxes in one row; the row is the field.
+				HBoxContainer *vec_row = memnew(HBoxContainer);
+				const bool pair = param.type == PARAM_VEC2;
+				const Array values = value.get_type() == Variant::ARRAY ? Array(value) : Array();
+				const Vector3 vec = pair ? Vector3(values.size() > 0 ? double(values[0]) : 0.0, values.size() > 1 ? double(values[1]) : 0.0, 0.0) : _vec3_of(value);
+				const char *axis_names[3] = { "X", pair ? "Z" : "Y", "Z" };
+				for (int axis = 0; axis < (pair ? 2 : 3); axis++) {
+					SpinBox *spin = memnew(SpinBox);
+					spin->set_min(param.min);
+					spin->set_max(param.max);
+					spin->set_step(0.01);
+					spin->set_allow_greater(true);
+					spin->set_allow_lesser(true);
+					spin->set_prefix(axis_names[axis]);
+					spin->set_h_size_flags(SIZE_EXPAND_FILL);
+					spin->set_value(vec[axis]);
+					vec_row->add_child(spin);
+				}
+				field = vec_row;
+			} break;
+			case PARAM_MARKER: {
+				// The Preview Scene's Camera Angle Markers; typing an ID that isn't there is fine too.
+				HBoxContainer *marker_row = memnew(HBoxContainer);
+				LineEdit *edit = memnew(LineEdit);
+				edit->set_h_size_flags(SIZE_EXPAND_FILL);
+				edit->set_custom_minimum_size(Size2(200, 0) * EDSCALE);
+				edit->set_placeholder(TTR("(none: use the position below)"));
+				edit->set_text(value);
+				marker_row->add_child(edit);
+				OptionButton *picker = memnew(OptionButton);
+				picker->add_item(TTR("Pick..."));
+				picker->add_item(TTR("Base Camera")); // Phase 2: always first, above the scene's markers.
+				picker->set_item_metadata(picker->get_item_count() - 1, StudioCameraDirector::BASE_MARKER);
+				const Array markers = _preview_markers();
+				for (int m = 0; m < markers.size(); m++) {
+					const Dictionary marker = markers[m];
+					const String marker_id = _get_string(marker, "id");
+					const String marker_name = _get_string(marker, "name");
+					picker->add_item(marker_name.is_empty() || marker_name == marker_id ? marker_id : vformat("%s (%s)", marker_name, marker_id));
+					picker->set_item_metadata(picker->get_item_count() - 1, marker_id);
+				}
+				if (markers.is_empty()) {
+					picker->add_item(_get_string(event, "preview_scene").is_empty() ? TTR("(set a Preview Scene first)") : TTR("(the Preview Scene has no markers)"));
+					picker->set_item_disabled(picker->get_item_count() - 1, true);
+				}
+				picker->select(0);
+				picker->connect(SceneStringName(item_selected), callable_mp(this, &StudioEventsPage::_param_pick).bind(edit, picker));
+				marker_row->add_child(picker);
+				field = edit;
+				cell = marker_row;
+			} break;
 			default: {
 				LineEdit *edit = memnew(LineEdit);
 				edit->set_custom_minimum_size(Size2(240, 0) * EDSCALE);
@@ -1955,6 +2130,16 @@ void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index)
 		cell->set_h_size_flags(SIZE_EXPAND_FILL);
 		param_grid->add_child(cell);
 		param_fields.push_back(field);
+	}
+	if (p_cmd == "camera_move") {
+		// Frame the shot in the previewer's Free Roam view, then copy it here.
+		param_grid->add_child(memnew(Control));
+		Button *use_view = memnew(Button);
+		use_view->set_text(TTR("Use Previewer Camera"));
+		use_view->set_tooltip_text(TTR("Copy the Event Previewer's current camera into Position, Rotation and FOV, and clear the marker."));
+		use_view->set_disabled(!previewer || !previewer->is_visible_in_tree());
+		use_view->connect(SceneStringName(pressed), callable_mp(this, &StudioEventsPage::_param_use_preview_camera));
+		param_grid->add_child(use_view);
 	}
 	param_dialog->popup_centered_clamped(Size2(560, 0) * EDSCALE, 0.8);
 }
@@ -2057,6 +2242,15 @@ void StudioEventsPage::_param_confirmed() {
 			case PARAM_COLOR:
 				command[param.key] = "#" + Object::cast_to<ColorPickerButton>(control)->get_pick_color().to_html(false);
 				break;
+			case PARAM_VEC2:
+			case PARAM_VEC3: {
+				Array vec;
+				for (int axis = 0; axis < 3 && axis < control->get_child_count(); axis++) {
+					const SpinBox *spin = Object::cast_to<SpinBox>(control->get_child(axis));
+					vec.push_back(spin ? Math::snapped(spin->get_value(), 0.0001) : 0.0);
+				}
+				command[param.key] = vec;
+			} break;
 			default:
 				command[param.key] = Object::cast_to<LineEdit>(control)->get_text().strip_edges();
 				break;
@@ -2298,7 +2492,176 @@ void StudioEventsPage::_picker_custom_action(const StringName &p_action) {
 
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Milestone 3: Preview Scene and the embedded Event Previewer.
+
+// res://scenes/<id>.json, else res://maps/<id>.json (3D maps arrive in Milestone 3 Part 2).
+static String _preview_scene_path(const String &p_id) {
+	const String scene_path = String("res://scenes").path_join(p_id + ".json");
+	if (FileAccess::exists(scene_path)) {
+		return scene_path;
+	}
+	const String map_path = String("res://maps").path_join(p_id + ".json");
+	return FileAccess::exists(map_path) ? map_path : scene_path;
+}
+
+void StudioEventsPage::_fill_preview_scene_option() {
+	preview_scene_ids.clear();
+	static const char *PREVIEW_DIRS[] = { "res://scenes", "res://maps" };
+	for (const char *dir : PREVIEW_DIRS) {
+		if (!DirAccess::dir_exists_absolute(dir)) {
+			continue;
+		}
+		PackedStringArray files = DirAccess::get_files_at(dir);
+		files.sort();
+		for (const String &file : files) {
+			if (file.get_extension().to_lower() == "json" && !preview_scene_ids.has(file.get_basename()) && StudioScene3D::is_3d(_read_json_object(String(dir).path_join(file)))) {
+				preview_scene_ids.push_back(file.get_basename());
+			}
+		}
+	}
+	const String current_id = event_open ? _get_string(event, "preview_scene") : String();
+	updating_fields = true;
+	preview_scene_option->clear();
+	preview_scene_option->add_item(TTR("(none)"));
+	for (const String &scene_id : preview_scene_ids) {
+		preview_scene_option->add_item(scene_id);
+	}
+	int at = preview_scene_ids.find(current_id);
+	if (at < 0 && !current_id.is_empty()) {
+		preview_scene_option->add_item(vformat(TTR("%s (missing)"), current_id));
+		preview_scene_ids.push_back(current_id);
+		at = preview_scene_ids.size() - 1;
+	}
+	preview_scene_option->select(at + 1);
+	updating_fields = false;
+	previewer->set_scene(current_id);
+}
+
+void StudioEventsPage::_preview_scene_selected(int p_index) {
+	if (updating_fields || !event_open) {
+		return;
+	}
+	const String scene_id = p_index > 0 && p_index - 1 < preview_scene_ids.size() ? preview_scene_ids[p_index - 1] : String();
+	if (scene_id.is_empty()) {
+		event.erase("preview_scene");
+	} else {
+		event["preview_scene"] = scene_id;
+	}
+	_set_dirty(true);
+	previewer->set_scene(scene_id);
+}
+
+// Picks the first 3D scene or map with a trigger_3d that runs this event.
+void StudioEventsPage::_preview_auto_pressed() {
+	if (!event_open) {
+		return;
+	}
+	const String event_id = _get_string(event, "id");
+	for (int i = 0; i < preview_scene_ids.size(); i++) {
+		const Dictionary area = _read_json_object(_preview_scene_path(preview_scene_ids[i]));
+		const Variant list = area.get("objects", Variant());
+		if (list.get_type() != Variant::ARRAY) {
+			continue;
+		}
+		const Array objects = list;
+		for (int o = 0; o < objects.size(); o++) {
+			if (objects[o].get_type() != Variant::DICTIONARY) {
+				continue;
+			}
+			const Dictionary object = objects[o];
+			if (_get_string(object, "kind") == "trigger_3d" && _get_string(object, "event_id") == event_id) {
+				preview_scene_option->select(i + 1);
+				_preview_scene_selected(i + 1);
+				_set_status(vformat(TTR("Preview Scene: %s (its trigger %s runs this event)."), preview_scene_ids[i], _get_string(object, "name")));
+				return;
+			}
+		}
+	}
+	_set_status(TTR("No 3D scene or map has a trigger that runs this event. Pick a Preview Scene by hand."));
+}
+
+void StudioEventsPage::_previewer_toggled(bool p_pressed) {
+	previewer_frame->set_visible(p_pressed);
+	if (!p_pressed) {
+		previewer->stop();
+	}
+}
+
+Array StudioEventsPage::_preview_markers() const {
+	const String scene_id = event_open ? _get_string(event, "preview_scene") : String();
+	if (scene_id.is_empty()) {
+		return Array();
+	}
+	const Dictionary scene = StudioScene3D::normalize(_read_json_object(_preview_scene_path(scene_id)));
+	const Dictionary camera = scene["camera"];
+	const Variant markers = camera.get("markers", Variant());
+	return markers.get_type() == Variant::ARRAY ? Array(markers) : Array();
+}
+
+void StudioEventsPage::_param_use_preview_camera() {
+	StudioCameraDirector::Shot shot;
+	if (!previewer->get_view_shot(shot)) {
+		return;
+	}
+	int field = 0;
+	for (const ParamSpec &param : PARAMS) {
+		if (param_cmd != param.cmd || field >= param_fields.size()) {
+			continue;
+		}
+		Control *control = param_fields[field++];
+		const String key = param.key;
+		if (key == "marker_id") {
+			Object::cast_to<LineEdit>(control)->set_text(String());
+		} else if (key == "fov") {
+			Object::cast_to<SpinBox>(control)->set_value(shot.fov);
+		} else if (key == "position" || key == "rotation_deg") {
+			const Vector3 vec = key == "position" ? shot.position : shot.rotation_deg;
+			for (int axis = 0; axis < 3 && axis < control->get_child_count(); axis++) {
+				SpinBox *spin = Object::cast_to<SpinBox>(control->get_child(axis));
+				if (spin) {
+					spin->set_value(Math::snapped(vec[axis], 0.01));
+				}
+			}
+		}
+	}
+}
+
+Array StudioEventsPage::_previewer_commands() const {
+	return event_open ? commands.duplicate(true) : Array();
+}
+
+int StudioEventsPage::_previewer_selected_command() const {
+	const Row row = _selected_row();
+	return row.index;
+}
+
+// Follows the previewer: selects the row of the command it just started (unless it's folded away).
+void StudioEventsPage::_previewer_command_started(int p_index) {
+	TreeItem *root = contents_tree->get_root();
+	if (!root) {
+		return;
+	}
+	for (TreeItem *item = root->get_first_child(); item; item = item->get_next()) {
+		const int row_index = item->get_metadata(0);
+		if (row_index < 0 || row_index >= rows.size()) {
+			continue;
+		}
+		const Row &row = rows[row_index];
+		if (row.kind == ROW_COMMAND && row.index == p_index) {
+			if (item->is_visible()) {
+				item->select(1);
+				contents_tree->scroll_to_item(item);
+			}
+			return;
+		}
+	}
+}
+
 void StudioEventsPage::_notification(int p_what) {
+	if (p_what == NOTIFICATION_VISIBILITY_CHANGED && !is_visible_in_tree()) {
+		previewer->stop();
+	}
 	if (p_what == NOTIFICATION_VISIBILITY_CHANGED && is_visible_in_tree()) {
 		_load_project_lists();
 		_refresh_event_list();
@@ -2308,6 +2671,11 @@ void StudioEventsPage::_notification(int p_what) {
 			_rebuild_contents(); // Dialogue titles may have changed on the Dialogue tab.
 		}
 	}
+}
+
+String StudioEventsPage::command_label(const String &p_cmd) {
+	const CommandSpec *spec = _find_command(p_cmd);
+	return spec ? String(TTRGET(spec->row_label)) : p_cmd;
 }
 
 void StudioEventsPage::set_installment_id(const String &p_installment_id) {
@@ -2392,7 +2760,20 @@ StudioEventsPage::StudioEventsPage() {
 	// The event info over Event Contents, with a draggable split.
 	VSplitContainer *center_split = memnew(VSplitContainer);
 	center_split->set_v_size_flags(SIZE_EXPAND_FILL);
-	center->add_child(center_split);
+	// Milestone 3: the Event Previewer sits under the editor, with its own draggable split.
+	VSplitContainer *preview_split = memnew(VSplitContainer);
+	preview_split->set_v_size_flags(SIZE_EXPAND_FILL);
+	center->add_child(preview_split);
+	preview_split->add_child(center_split);
+	previewer = memnew(StudioEventPreviewer);
+	previewer->set_v_size_flags(SIZE_EXPAND_FILL);
+	previewer->set_custom_minimum_size(Size2(0, 320) * EDSCALE);
+	previewer->set_commands_callback(callable_mp(this, &StudioEventsPage::_previewer_commands));
+	previewer->set_selected_callback(callable_mp(this, &StudioEventsPage::_previewer_selected_command));
+	previewer->set_command_started_callback(callable_mp(this, &StudioEventsPage::_previewer_command_started));
+	previewer_frame = StudioUI::frame(previewer);
+	previewer_frame->set_visible(false);
+	preview_split->add_child(previewer_frame);
 	center_split->add_child(StudioUI::frame(info)); // The event info section gets its own outline.
 	VBoxContainer *contents_box = memnew(VBoxContainer);
 	contents_box->set_v_size_flags(SIZE_EXPAND_FILL);
@@ -2412,6 +2793,29 @@ StudioEventsPage::StudioEventsPage() {
 	add_info(TTRC("Title"), title_edit, TTRC("Dorm Wake-Up"));
 	notes_edit = memnew(LineEdit);
 	add_info(TTRC("Notes"), notes_edit, TTRC("Author notes (never exported to the game)"));
+	Label *preview_label = memnew(Label);
+	preview_label->set_text(TTRC("Preview Scene"));
+	info->add_child(preview_label);
+	HBoxContainer *preview_row = memnew(HBoxContainer);
+	preview_row->set_h_size_flags(SIZE_EXPAND_FILL);
+	info->add_child(preview_row);
+	preview_scene_option = memnew(OptionButton);
+	preview_scene_option->set_h_size_flags(SIZE_EXPAND_FILL);
+	preview_scene_option->set_clip_text(true);
+	preview_scene_option->set_tooltip_text(TTRC("The 3D scene the Event Previewer plays this event in, and whose Camera Angle Markers Camera Move lists. Editor only; the game uses whichever scene runs the event."));
+	preview_scene_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioEventsPage::_preview_scene_selected));
+	preview_row->add_child(preview_scene_option);
+	Button *auto_button = memnew(Button);
+	auto_button->set_text(TTRC("Auto"));
+	auto_button->set_tooltip_text(TTRC("Pick the 3D scene or map whose trigger runs this event."));
+	auto_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEventsPage::_preview_auto_pressed));
+	preview_row->add_child(auto_button);
+	previewer_toggle = memnew(Button);
+	previewer_toggle->set_text(TTRC("Previewer"));
+	previewer_toggle->set_toggle_mode(true);
+	previewer_toggle->set_tooltip_text(TTRC("Show the Event Previewer: play this event in its Preview Scene with the 3D camera, movement and dialogue."));
+	previewer_toggle->connect(SceneStringName(toggled), callable_mp(this, &StudioEventsPage::_previewer_toggled));
+	preview_row->add_child(previewer_toggle);
 
 	Label *contents_heading = memnew(Label);
 	contents_heading->set_text(TTRC("Event Contents"));

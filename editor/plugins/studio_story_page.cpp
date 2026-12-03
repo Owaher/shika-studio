@@ -30,6 +30,9 @@
 
 #include "studio_story_page.h"
 
+#include "editor/plugins/studio_scene3d_builder.h"
+#include "editor/plugins/studio_scene3d_editor.h"
+
 #include "core/input/input_event.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
@@ -785,16 +788,40 @@ void StudioStoryPage::_set_dirty(bool p_dirty) {
 
 void StudioStoryPage::set_dirty_callback(const Callable &p_callback) {
 	dirty_callback = p_callback;
+	editor_3d->set_dirty_callback(p_callback);
+}
+
+bool StudioStoryPage::has_unsaved_changes() const {
+	return dirty || editor_3d->has_unsaved_changes();
+}
+
+bool StudioStoryPage::has_unsaved_edits_to(const String &p_path) const {
+	return (scene_open && dirty && loaded_path == p_path) || editor_3d->has_unsaved_edits_to(p_path);
+}
+
+void StudioStoryPage::_world_changed(int p_index) {
+	scene_builder->set_visible(p_index == 0);
+	editor_3d->set_visible(p_index == 1);
 }
 
 bool StudioStoryPage::save_if_dirty(String &r_summary) {
-	if (!dirty) {
-		return true;
+	if (dirty) {
+		if (!_save_scene()) {
+			world_option->select(0);
+			_world_changed(0);
+			return false;
+		}
+		r_summary = status_label->get_text();
 	}
-	if (!_save_scene()) {
-		return false;
+	if (editor_3d->has_unsaved_changes()) {
+		String summary_3d;
+		if (!editor_3d->save_if_dirty(summary_3d)) {
+			world_option->select(1);
+			_world_changed(1);
+			return false;
+		}
+		r_summary = r_summary.is_empty() ? summary_3d : r_summary + " " + summary_3d;
 	}
-	r_summary = status_label->get_text();
 	return true;
 }
 
@@ -886,9 +913,12 @@ void StudioStoryPage::_refresh_scene_list() {
 				continue;
 			}
 			const String path = String(SCENES_DIR).path_join(file);
-			scene_files.push_back(path);
 			// The open scene's folder is kept in memory and on disk alike, so the file is enough.
 			const Dictionary data = StudioAreas::read(path);
+			if (StudioScene3D::is_3d(data)) {
+				continue; // 3D scenes are listed in the 3D view.
+			}
+			scene_files.push_back(path);
 			Dictionary entry;
 			entry["label"] = file.get_basename();
 			entry["key"] = path;
@@ -2649,8 +2679,13 @@ void StudioStoryPage::_edit_trigger_event() {
 	}
 }
 
+void StudioStoryPage::set_open_prop_callback(const Callable &p_callback) {
+	editor_3d->set_open_prop_callback(p_callback);
+}
+
 void StudioStoryPage::set_edit_event_callback(const Callable &p_callback) {
 	edit_event_callback = p_callback;
+	editor_3d->set_edit_event_callback(p_callback); // The 3D event picker's Open in Events.
 }
 
 void StudioStoryPage::set_area_unsaved_callback(const Callable &p_callback) {
@@ -3136,7 +3171,7 @@ void StudioStoryPage::_notification(int p_what) {
 // Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo, while the Story tab is shown. Text fields keep their own
 // text undo while they have focus; their edits are still undo steps here.
 void StudioStoryPage::shortcut_input(const Ref<InputEvent> &p_event) {
-	if (!scene_open || !is_visible_in_tree()) {
+	if (!scene_open || !is_visible_in_tree() || !scene_builder->is_visible()) { // The 3D Diorama has its own.
 		return;
 	}
 	const Ref<InputEventKey> key = p_event;
@@ -3154,6 +3189,14 @@ void StudioStoryPage::shortcut_input(const Ref<InputEvent> &p_event) {
 
 // Problem Checker: show a file and, when given, select one of its entities.
 void StudioStoryPage::reveal(const String &p_path, const String &p_kind_key, const String &p_entity_id) {
+	if (StudioScene3D::is_3d(StudioAreas::read(p_path))) {
+		world_option->select(1);
+		_world_changed(1);
+		editor_3d->reveal(p_path, p_kind_key, p_entity_id); // Selects the object or marker (Milestone 3).
+		return;
+	}
+	world_option->select(0);
+	_world_changed(0);
 	if (!(scene_open && loaded_path == p_path)) {
 		if (dirty) {
 			_set_status(vformat(TTR("Save or discard this tab's unsaved edits, then show %s again."), p_path.get_file()));
@@ -3182,6 +3225,7 @@ void StudioStoryPage::set_installment_id(const String &p_installment_id) {
 		return;
 	}
 	installment_id = p_installment_id;
+	editor_3d->set_installment_id(p_installment_id);
 	if (is_visible_in_tree()) {
 		_refresh_scene_list(); // For example, right after "Initialize Installment" creates res://scenes.
 	}
@@ -3190,8 +3234,24 @@ void StudioStoryPage::set_installment_id(const String &p_installment_id) {
 StudioStoryPage::StudioStoryPage() {
 	// Scene Builder: three framed columns with draggable splits, so the side panels can be narrowed to
 	// enlarge the preview.
+	HBoxContainer *world_bar = memnew(HBoxContainer);
+	add_child(world_bar);
+	Label *world_label = memnew(Label);
+	world_label->set_text(TTRC("Scenes"));
+	world_bar->add_child(world_label);
+	world_option = memnew(OptionButton);
+	world_option->add_item(TTRC("2D Scene Builder"));
+	world_option->add_item(TTRC("3D Diorama"));
+	world_option->set_tooltip_text(TTRC("2D scenes use the layered Scene Builder. 3D scenes (\"world\": \"3d\") are Node3D dioramas with a placeable camera."));
+	world_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioStoryPage::_world_changed));
+	world_bar->add_child(world_option);
+
 	scene_builder = StudioUI::make_columns();
 	add_child(scene_builder);
+	editor_3d = memnew(StudioScene3DEditor);
+	editor_3d->set_v_size_flags(SIZE_EXPAND_FILL);
+	editor_3d->hide();
+	add_child(editor_3d);
 
 	// Left column: scene browser.
 	VBoxContainer *left = memnew(VBoxContainer);

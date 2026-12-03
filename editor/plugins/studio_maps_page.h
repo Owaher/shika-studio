@@ -51,6 +51,7 @@ class SpinBox;
 class StudioAreaActions;
 class StudioDoorPicker;
 class StudioFolderTree;
+class StudioScene3DEditor;
 class TabContainer;
 
 // Studio > Maps: 48 px top-down RPG map editor. Edits res://maps/<map_id>.json (map settings,
@@ -376,6 +377,14 @@ private:
 	void _canvas_gui_input(const Ref<InputEvent> &p_event);
 	void _canvas_mouse_exited();
 
+	// Milestone 3 Part 2: a 2D Tile Map / 3D Map switch over the tab. "world": "3d" maps open in a
+	// StudioScene3DEditor pointed at res://maps; the tile editor is unchanged.
+	VBoxContainer *page_box = nullptr;
+	Control *tile_columns = nullptr; // The 2D tile editor's three columns.
+	OptionButton *world_option = nullptr;
+	StudioScene3DEditor *editor_3d = nullptr;
+	void _world_changed(int p_index);
+
 protected:
 	void _notification(int p_what);
 
@@ -383,18 +392,21 @@ public:
 	void set_installment_id(const String &p_installment_id);
 	// Called with (event_id, legacy dialogue_id) when a trigger's "Edit Event" is pressed.
 	void set_edit_event_callback(const Callable &p_callback);
+	void set_open_prop_callback(const Callable &p_callback); // The 3D editor's Edit in Prop Maker.
 	// Called with (path); returns true when another tab has unsaved edits to that file.
 	void set_area_unsaved_callback(const Callable &p_callback);
 	// True when this tab has res://maps/... p_path open with unsaved edits.
 	// Problem Checker: opens p_path (unless another file has unsaved edits here) and selects the entity
 	// whose "id" is p_entity_id in the p_kind_key list ("exits", "triggers", "props"), when given.
 	void reveal(const String &p_path, const String &p_kind_key, const String &p_entity_id);
-	bool has_unsaved_edits_to(const String &p_path) const { return map_open && dirty && loaded_path == p_path; }
+	// Also true when the 3D Map view has p_path open with unsaved edits.
+	bool has_unsaved_edits_to(const String &p_path) const;
 
 	// Studio > Save All (Ctrl+S): saves this tab's open file(s) if they have unsaved edits. Returns false
 	// when saving was refused (the reason is already shown); r_summary gets the status line of what was saved.
+	// Covers the 2D tile map and the 3D map.
 	bool save_if_dirty(String &r_summary);
-	bool has_unsaved_changes() const { return dirty; }
+	bool has_unsaved_changes() const;
 	// Called with no arguments whenever the unsaved state changes.
 	void set_dirty_callback(const Callable &p_callback);
 

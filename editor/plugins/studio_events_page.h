@@ -46,6 +46,7 @@ class OptionButton;
 class PopupMenu;
 class TextEdit;
 class CheckBox;
+class StudioEventPreviewer;
 class StudioFolderTree;
 class Tree;
 class TreeItem;
@@ -94,6 +95,11 @@ public:
 		PARAM_LIGHT, // A light or god ray ID, with a picker of every ID placed in res://scenes and res://maps.
 		PARAM_MUSIC, // A music path, with Browse and a picker from the Database's Music registry.
 		PARAM_SFX, // An SFX path, with Browse and a picker from the Database's SFX registry.
+		// Milestone 3.
+		PARAM_VEC3, // [x, y, z] in metres (three spin boxes). def_text is "x,y,z".
+		PARAM_MARKER, // A Camera Angle Marker ID, with a picker of the event's Preview Scene markers.
+		PARAM_CHARACTER, // A character ID, with a picker from characters.json (Phase 2).
+		PARAM_VEC2, // [x, z] (two spin boxes). def_text is "x,z".
 	};
 
 	struct ParamSpec {
@@ -163,6 +169,7 @@ private:
 	PackedStringArray quest_ids;
 	PackedStringArray mood_ids;
 	PackedStringArray who_names; // "player", then each character's display name (or ID).
+	PackedStringArray character_ids; // Phase 2: every character ID, for Swap Character Sprite.
 	PackedStringArray event_ids;
 	PackedStringArray light_ids; // Stage 4D Part 2: every light and god ray ID in scenes and maps.
 	Array dialogues; // StudioDialogueEditor::list_dialogues().
@@ -184,6 +191,13 @@ private:
 	LineEdit *id_edit = nullptr;
 	LineEdit *title_edit = nullptr;
 	LineEdit *notes_edit = nullptr;
+	// Milestone 3: the 3D scene the previewer shows and Camera Move's marker picker reads
+	// (event["preview_scene"], editor only), and the embedded Event Previewer.
+	PackedStringArray preview_scene_ids; // 3D scenes and maps, parallel to preview_scene_option items 1..n.
+	OptionButton *preview_scene_option = nullptr;
+	Button *previewer_toggle = nullptr;
+	Control *previewer_frame = nullptr;
+	StudioEventPreviewer *previewer = nullptr;
 	Tree *contents_tree = nullptr; // Column 0: fold marker, column 1: the row text. Item metadata: index into rows.
 	PopupMenu *context_menu = nullptr;
 	int context_row = -1; // Index into rows of the right-clicked row.
@@ -308,12 +322,25 @@ private:
 	void _picker_confirmed();
 	void _picker_custom_action(const StringName &p_action);
 	bool _apply_picker_title();
+	// Milestone 3: Preview Scene and the Event Previewer.
+	void _fill_preview_scene_option();
+	void _preview_scene_selected(int p_index);
+	void _preview_auto_pressed();
+	void _previewer_toggled(bool p_pressed);
+	Array _preview_markers() const;
+	void _param_use_preview_camera();
+	Array _previewer_commands() const;
+	int _previewer_selected_command() const;
+	void _previewer_command_started(int p_index);
 
 protected:
 	void _notification(int p_what);
 
 public:
 	void set_installment_id(const String &p_installment_id);
+	// Milestone 3 QoL (StudioEventPicker's preview): a command's row label ("Camera Move", "Text", ...), or the
+	// command name when it isn't a known command.
+	static String command_label(const String &p_cmd);
 	// Called with (title) when "Open in Dialogue Editor" is pressed.
 	void set_open_dialogue_callback(const Callable &p_callback);
 	// Opens res://events/<p_event_id>.json, or prepares a new unsaved event with that ID (a trigger's

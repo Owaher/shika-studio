@@ -96,6 +96,9 @@ class StudioPropPagesDialog : public ConfirmationDialog {
 	void _fields_changed();
 	void _confirmed();
 
+protected:
+	void _notification(int p_what);
+
 public:
 	// p_map: maps offer down / up / left / right facings, scenes right / left.
 	void edit(const Array &p_pages, bool p_map, const String &p_title, const Callable &p_done);

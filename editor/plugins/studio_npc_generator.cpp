@@ -42,6 +42,7 @@
 #include "editor/gui/editor_file_dialog.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/plugins/studio_folder_tree.h"
+#include "editor/plugins/studio_scene3d_builder.h" // load_characters().
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/button.h"
 #include "scene/gui/center_container.h"
@@ -737,6 +738,7 @@ void StudioNpcGenerator::_select_preset(int p_index) {
 	scale_min_spin->set_value_no_signal(preset["scale_min"]);
 	scale_max_spin->set_value_no_signal(preset["scale_max"]);
 	updating_fields = false;
+	_fill_character_option();
 	_rebuild_pool_option();
 	_rebuild_tints();
 	for (int s = 0; s < SHEET_MAX; s++) {
@@ -889,6 +891,47 @@ void StudioNpcGenerator::_pool_picked(int p_index) {
 	pool_edit->set_text(pool);
 	_pool_changed(pool);
 	_rebuild_pool_option();
+}
+
+// Phase 2: the character this preset stands in for, if any. 3D crowd zones skip it while that character's
+// NPC is in the area.
+void StudioNpcGenerator::_fill_character_option() {
+	const String current = _npc_string(_get_current(), "character_id");
+	const Array keys = StudioScene3D::load_characters().keys();
+	character_option->clear();
+	character_option->add_item(TTR("(none: anonymous)"));
+	character_option->set_item_metadata(-1, String());
+	bool found = current.is_empty();
+	for (int i = 0; i < keys.size(); i++) {
+		const String id = keys[i];
+		character_option->add_item(id);
+		character_option->set_item_metadata(-1, id);
+		found = found || id == current;
+	}
+	if (!found) {
+		character_option->add_item(vformat(TTR("%s (missing)"), current));
+		character_option->set_item_metadata(-1, current);
+	}
+	for (int i = 0; i < character_option->get_item_count(); i++) {
+		if (String(character_option->get_item_metadata(i)) == current) {
+			character_option->select(i);
+			break;
+		}
+	}
+}
+
+void StudioNpcGenerator::_character_picked(int p_index) {
+	Dictionary preset = _get_current();
+	if (updating_fields || preset.is_empty() || p_index < 0 || p_index >= character_option->get_item_count()) {
+		return;
+	}
+	const String id = character_option->get_item_metadata(p_index);
+	if (id.is_empty()) {
+		preset.erase("character_id");
+	} else {
+		preset["character_id"] = id;
+	}
+	_set_dirty(true);
 }
 
 void StudioNpcGenerator::_scale_changed(double p_value, bool p_max) {
@@ -1755,6 +1798,9 @@ StudioNpcGenerator::StudioNpcGenerator() {
 	variety_box->set_h_size_flags(SIZE_EXPAND_FILL);
 	variety_scroll->add_child(variety_box);
 	GridContainer *variety_grid = _npc_grid(variety_box);
+	character_option = memnew(OptionButton);
+	character_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioNpcGenerator::_character_picked));
+	_npc_row(variety_grid, TTRC("Character"), character_option, TTRC("Set when this preset is a named character: 3D crowd zones don't spawn it while that character's NPC is in the area."));
 	scale_min_spin = _npc_spin(0.25, 4.0, 0.05);
 	scale_min_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioNpcGenerator::_scale_changed).bind(false));
 	_npc_row(variety_grid, TTRC("Scale Min"), scale_min_spin, TTRC("Each crowd walker gets a random size between Scale Min and Scale Max."));

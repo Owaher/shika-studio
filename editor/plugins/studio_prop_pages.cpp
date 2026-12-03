@@ -349,6 +349,16 @@ void StudioPropPagesDialog::_fields_changed() {
 	page_list->set_item_text(current_page, StudioPropPages::describe_page(StudioPropPages::normalize_pages(Array({ page }))[0], current_page));
 }
 
+// Self-connections wait for the tree: during the constructor this class isn't in ClassDB yet.
+void StudioPropPagesDialog::_notification(int p_what) {
+	if (p_what == NOTIFICATION_ENTER_TREE) {
+		const Callable confirm_callback = callable_mp(this, &StudioPropPagesDialog::_confirmed);
+		if (!is_connected(SceneStringName(confirmed), confirm_callback)) {
+			connect(SceneStringName(confirmed), confirm_callback);
+		}
+	}
+}
+
 void StudioPropPagesDialog::_confirmed() {
 	if (done_callback.is_valid()) {
 		done_callback.call(StudioPropPages::normalize_pages(pages));
@@ -477,6 +487,4 @@ StudioPropPagesDialog::StudioPropPagesDialog() {
 	set_state_option = _on_off_option();
 	set_state_option->connect(SceneStringName(item_selected), changed.unbind(1));
 	_pages_row(talk_grid, TTRC("To"), set_state_option);
-
-	connect(SceneStringName(confirmed), callable_mp(this, &StudioPropPagesDialog::_confirmed));
 }

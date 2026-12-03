@@ -166,6 +166,7 @@ class StudioNpcGenerator : public HBoxContainer {
 	OptionButton *pool_option = nullptr; // Picks an existing pool into pool_edit.
 	TabContainer *tabs = nullptr;
 	SheetEditor sheets[SHEET_MAX];
+	OptionButton *character_option = nullptr; // Phase 2: the preset's optional character_id.
 	SpinBox *scale_min_spin = nullptr;
 	SpinBox *scale_max_spin = nullptr;
 	VBoxContainer *tint_box = nullptr;
@@ -225,6 +226,8 @@ class StudioNpcGenerator : public HBoxContainer {
 	void _pool_changed(const String &p_text);
 	void _pool_picked(int p_index);
 	void _scale_changed(double p_value, bool p_max);
+	void _fill_character_option();
+	void _character_picked(int p_index);
 	void _add_tint();
 	void _tint_changed(const Color &p_color, int p_index);
 	void _remove_tint(int p_index);

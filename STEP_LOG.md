@@ -1060,3 +1060,156 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
     - Walking across a tripwire does nothing until the dialogue closes.
   - Lock off in a Story scene: walk into a screen-edge exit. The dialogue closes, the next area loads, the rest of the event doesn't run, and the log says so.
   - An older trigger with only `dialogue_id` whose file has `lock_movement: false` still lets the player walk.
+
+## Stage 5 Part 1: headless game state, saves, settings and the JSON Game Runner (applied 2026-11-29, GDScript only)
+
+- Lives in the installment project `Documents/new-game-project`, under `res://runtime/`. No C++ changed, and scons was not run. `project.godot` gains the three autoloads, `run/main_scene` (the smoke test) and a 1920 x 1080 base viewport in a 1280 x 720 window. A backup of the old file is in the session scratchpad.
+- [x] `runtime/core/shika_data.gd`: static helpers ported from the Studio C++, so the game reads files exactly like Play:
+  - lenient JSON getters
+  - characters, the area and door index (`StudioDoors`), and dialogue lookup by Title
+  - mood presets, Music, Cutscenes and NPC presets (`StudioNpc`, normalized)
+  - State Page resolve (`StudioPropPages`), event block helpers, dialogue parsing, and light flicker and tint (`StudioFx`)
+- [x] `runtime/fx/light.gdshader`, `god_ray.gdshader`, `atmosphere.gdshader`: copied word for word from `studio_canvas_fx.cpp`.
+- [x] Autoloads: `SettingsManager.gd`, `GameState.gd` and `SaveManager.gd` (see the spec's "Shipped game runtime").
+- [x] `runtime/dialogue_box.gd`: the Play tab's dialogue runner. It has the tags, `@set` / `@if` / `@choice`, portraits, voices on the Voice bus, the thought style and `[AUTO]`. It still counts 60 fps frames, multiplied by Text Speed.
+- [x] `runtime/game_runner.tscn` / `.gd`: a port of `studio_play_page.cpp`:
+  - areas, doors (fade and video), movement and collision, the camera, and conditional visibility
+  - prop NPCs and State Pages, all four trigger types, nameplates and mouse controls
+  - the whole event runner, the ambience lifecycle, and lights, rays and atmosphere
+  - the save, load and autosave hooks
+- [x] `runtime/tests/smoke_test.tscn` / `.gd`: an F5 menu, pause menu and automated checks.
+- [x] Verified with the existing editor binary:
+  - `--headless --import`: no script errors.
+  - `--headless -- --smoke-test`: 19 checks, 18 passed, 1 warning (this installment has no interact trigger yet), 0 failed.
+  - A windowed screenshot run: the prologue (parallax, god ray, mood, walkers, cast), the `huh` dialogue with Sora's portrait, and the map with walkers, all drawn correctly.
+- Seen during `--import`, from the existing C++ plugin and not touched here: connect errors for `StudioPropPagesDialog` `confirmed`, `EditorNode` `distraction_free_mode_changed` and `StudioProblemChecker` `custom_action`.
+- [ ] **Test (user):** open `new-game-project`, press F5:
+  - New Game in each area: walk, step on a tripwire, use the door, hover a door for its nameplate.
+  - F2 / F3 quick save and load. Esc: save to a slot (with a thumbnail), change settings, rebind Interact, load.
+  - Run Automated Checks.
+- Next: Stage 5 Part 2, the Title & Menu UI (done below).
+
+## Stage 5 Part 2: Title & Menu UI (applied 2026-11-29, GDScript and scenes only)
+
+- Lives in `Documents/new-game-project/runtime/ui/`. No C++ changed, and scons was not run. `project.godot`'s `run/main_scene` is now `res://runtime/ui/title_screen.tscn`; the smoke test scene is unchanged.
+- [x] `default_theme.tres` (made by `ui/tools/build_theme.gd`, no font sizes) plus `ui_kit.gd` (widget and focus helpers, the config reader) and `session_request.gd` (New Game or load handed from the Title Screen to the session).
+- [x] `components/split_shell.tscn` / `.gd`: the 30 / 70 rail and workspace shell with background texture and video slots.
+- [x] `components/options_panel.tscn` / `.gd`: General, Audio, Display and Controls, wired to `SettingsManager` (rebinding included).
+- [x] `components/save_slots_panel.tscn` / `.gd`: File 1-4 and Auto, details card with a 320 x 180 screenshot, Title Mode and Pause Mode, honouring `can_save()`.
+- [x] `title_screen.tscn` / `.gd`: New Game (`config.json` start, else the first area), Save Files, Options, Extras (Gallery, Side Stories), Credits and Quit. Starter `gallery.json`, `side_stories.json` and `credits.json` were created in `res://data/`.
+- [x] `game_session.tscn` / `.gd` and `pause_menu.tscn` / `.gd`: the runner wrapper, the pause menu with Inventory, Story Tracker, Options, Save Files and the Quit confirmation, and the "Autosaved!" toast. `game_runner.gd` gained an `autosave_toast` export (default on) so the session shows its own toast instead.
+- [x] `runtime/tests/ui_test.tscn`: opens every view, starts a session, pauses, saves, asks to delete, deletes and resumes.
+- [x] Verified with the editor binary (`--check-only --script` can not see the autoloads, so the scenes themselves were run):
+  - `--headless --import`: no script errors.
+  - `res://runtime/tests/ui_test.tscn`: all checks passed.
+  - Main scene for 120 frames: no errors. Smoke test (`-- --smoke-test`): 18 passed, 1 warning, 0 failed, as before.
+- Not checked here: how it looks (no windowed run) and a real gamepad.
+- [ ] **Test (user):** press F5 in `new-game-project`:
+  - Title: every rail button; Esc steps back. Save Files and Options with the mouse, keyboard and a pad. Extras > Gallery and Side Stories (unlock one with `GameState.unlock("cgs", "cg_01")`).
+  - New Game, then Esc: Save to a file (with a note), Load, Delete, Inventory, Story Tracker, Options, Quit to Title.
+  - Look and feel: tweak the palette in `ui/tools/build_theme.gd`, re-run it, and drop art into the `BackgroundTexture`, `GameLogo` and `KeyArt` slots.
+
+## Milestone 1: 3D Prop Maker, Raw Assets, 3D Prop Library (not compiled yet)
+- New: studio_prop_builder (JSON to Node3D, shared), studio_prop_viewport (orbit preview), studio_prop_library (Database > Prop Library), studio_raw_assets_page (old Assets importer, now Database > Raw Assets). studio_assets_page is now the Prop Maker.
+- Database is a TabContainer: Registries | Raw Assets | Prop Library. The 2D registry is titled "Prop Presets (2D)".
+- Props: res://props/<id>.json. "scale" is size in metres; per-face textures apply to box and wedge only.
+- Build and test pending (user compiles).
+
+## Milestone 2: Side Scroll 3D diorama, fly camera, shared gizmo (not compiled yet)
+- StudioPropViewport: right-drag look + W A S D Q E Shift fly (polled only while right button held), camera override for Camera Mode, environment override.
+- New: studio_gizmo_3d (shared Move/Scale/Rotate, used by the Prop Maker and Side Scroll), studio_scene3d_builder (3D scene JSON to Node3D, normalize, 2D conversion), studio_scene3d_editor (the diorama editor). studio_prop_builder gained build_by_id / bounds_by_id.
+- Story tab is labelled Side Scroll with a 2D / 3D switch. Play skips 3D scenes; Problem Checker notes them.
+- Prop Maker gizmo keys are now W Move, E Scale, R Rotate.
+- Deviations: Sprite3D objects (including sprite_2d) are anchored at their feet; Camera Mode shows 16:9 letterboxed.
+
+## Milestone 2 follow-up: fly fix, keybinds, multi-select, Side Scroll 3D cleanup (not compiled yet)
+- StudioPropViewport: flying no longer stops on focus loss (only when the right button is released, polled each frame); physical keys; fly keys consumed while flying; flying starts after a 4 px drag or a fly key, so a quick right-click calls a context-menu callback instead.
+- StudioGizmo3D: MODE_SELECT (no handles) and text_field_has_focus().
+- Prop Maker and Side Scroll keys: V / Esc Select, M Move, E Scale, R Rotate, F, End, Ctrl+D / C / V / Z / Y, Delete / Backspace (Tab in Side Scroll), handled in shortcut_input.
+- Side Scroll 3D: multi-selection (Shift+click, box select, multi-select hierarchy), group gizmo edits, right-click and "+ Add" menus with a prop picker, one-row toolbar, inspector first with collapsible Scene Settings / Environment & Fog. The 2D Scene Builder is unchanged; its Ctrl+Z / Ctrl+Y now only act while it is shown.
+
+## Milestone 2 follow-up 2: startup signal errors, Prop Maker parity with Side Scroll (not compiled yet)
+- Root cause of four "nonexistent signal" errors: connect() to an inherited signal inside the constructor of a class that isn't registered in ClassDB (it is added after memnew's constructor returns). Fixed by connecting later: StudioPropViewport gui_input, StudioProblemChecker custom_action and StudioPropPagesDialog confirmed on NOTIFICATION_ENTER_TREE (guarded); StudioEditorPlugin connects EditorNode's distraction_free_mode_changed on ENTER_TREE and disconnects on EXIT_TREE. This restores right-drag fly, wheel, middle-drag and quick right-click in Side Scroll and the Prop Maker, the Problems window's Rescan, and the State Pages dialog's OK.
+- Prop Maker (studio_assets_page): multi-selection (Shift+click, box select, multi-select Parts list), group gizmo edits, group Duplicate / Copy / Paste / Delete / Mirror / Snap to Floor, a right-click menu and a "+ Add" menu, and a one-row toolbar matching Side Scroll. Pivot moved into the inspector. Move stays the default tool.
+
+## Milestone 3 Part 1: 3D camera commands, Event Previewer, Cutscene Videos in Database (not compiled yet)
+- New: studio_camera_director (Cut, Smooth Slide with four eases and quaternion slerp, Follow; snapshot / restore for saves) and studio_event_previewer (embedded in Events).
+- Events: `camera_move` and `camera_follow` commands, PARAM_VEC3 and PARAM_MARKER fields, `position` on move / set_position, Preview Scene + Auto + Previewer toggle, Use Previewer Camera.
+- The top-level Cutscenes tab is gone (PAGE_PLAY is now 7); StudioCutscenesPage is Database > Cutscene Videos, saved by the Database page's Save All.
+- StudioScene3D: `movement` (side / free), trigger `activation`, `door_id`, `target_door`, `target_position`; find_marker() and find_object_node() (object nodes carry `studio_object_id`). Side Scroll's inspector shows Movement, Activation, Door ID, Target Door and Target Position.
+- Problem Checker: checks 3D scenes and maps instead of skipping them, and Camera Move markers against the Preview Scene (or any 3D area).
+- Not yet: Play tab 3D, 3D Maps (Part 2) and the runtime port (Part 3).
+
+## Milestone 3 Part 2a: 3D Maps, 3D doors, 3D problem reveal (not compiled yet)
+- StudioScene3DEditor: set_area_folder() (res://scenes or res://maps) replaces the hardcoded folder in the list, save and new; map mode retitles the list, hides Convert 2D..., makes new maps with default_map() and selects the 1 m grid. Grid sizes are now 0.05 / 0.1 / 0.25 / 0.5 / 1 m. reveal() selects an object or Camera Angle Marker by ID, after the discard question if there is one.
+- Maps: a 2D Tile Map / 3D Map switch; 3D maps open in a StudioScene3DEditor at res://maps. The 2D list hides 3D maps; save, unsaved state, installment and reveal cover both.
+- StudioScene3D: default_map(); scene `camera_follow_player`, `use_bounds`, `bounds_min`, `bounds_max`; trigger `once`. The inspector shows Camera Follows Player, Walk Bounds, Bounds Min / Max and Once.
+- StudioDoors::list_areas: 3D exit triggers' `door_id` are doors.
+- Problem Checker: 3D problems carry kind_key "object" or "marker" and the ID; Side Scroll and Maps reveal select it.
+- Not yet: Play tab 3D (Part 2b) and the runtime port (Part 3).
+
+## Milestone 3 Part 2b: 3D Play tab (not compiled yet)
+- StudioPlayPage: MODE_SCENE_3D for "world": "3d" scenes and maps, and WAIT_CAMERA. A StudioPropViewport (world_3d) sits behind the canvas in the 16:9 frame, with navigation, grid, mouse and focus off; its camera is the StudioCameraDirector shot plus shake. The canvas skips its black fill and the 2D world in 3D areas; 2D light layers and point-and-click are off there.
+- _character_frame(): the frame picking from _draw_character, now shared by 2D drawing and the 3D Sprite3Ds (_apply_sprite_frame).
+- Player Sprite3D at the Player Spawn; side (X) and free (camera-relative X/Z) movement; walk bounds or objects box + 1 m; prop footprint blocking with a 0.3 m step-over; camera_follow_player using the spawn offset.
+- NPC objects are Actors (feet_3d, target_3d, node_3d, sprite_3d, sheet_3d) for move, set_position, visibility, animation and emote; bubbles are projected through the camera.
+- trigger_3d: touch / action event triggers (once), exits to target_door or target_scene + target_position with the arrival door kept inactive, and area enter / leave with its event on every entry.
+- 3D commands: camera_move (cut, smooth_slide, wait), camera_follow, camera_reset, camera_zoom, camera_focus, camera_shake, move and set_position with `position`, and the dialogue [CAMERA: ...] tags. Ambience, Set Light / Ray and Set Collision log a 2D-only notice.
+- Save slots: optional player.position_3d and camera_3d; area kind from the folder. The spawn list shows 3D exit doors.
+- Not yet: the runtime port (Part 3).
+
+## Milestone 3 Part 3a: runtime 3D core (GDScript, in new-game-project/runtime; not run yet)
+- New: core/prop_builder.gd (StudioPropBuilder: normalize, sizes, bounds, pivots, primitive and faceted meshes with metre UVs, materials, collision shapes, .glb loading; exported .glb props are found through their .import / .remap entries), core/scene3d_builder.gd (StudioScene3D: normalize, default_scene / default_map, environment and fog, lights, sprites with the 100 x 180 stand-in, Area3D triggers, find_marker, find_object_node, object_local_bounds), core/camera_director_3d.gd (StudioCameraDirector: easing, slerp, follow, snapshot / restore).
+- shika_data.gd: is_3d, get_vec3, vec3_array; list_areas counts 3D exit door_ids; area_start falls back to a 3D Player Spawn.
+- GameState.gd: player_position_3d and has_position_3d, saved as player.position_3d only when set.
+- smoke_test.gd: 3D checks on in-memory fixtures (props, scenes, camera director, save fields).
+- Not yet: game_runner.gd 3D (Part 3b).
+- [x] Headless smoke test: 51 passed, 0 failed (user run).
+
+## Milestone 3 Part 3b: Game Runner 3D (GDScript; not run yet)
+- game_runner.gd: Mode.SCENE_3D and Wait.CAMERA; a World3D SubViewportContainer (own World3D and Camera3D) under World; _enter_area() split into a file read and _enter_area_data(), with _enter_area_3d() porting StudioPlayPage's 3D entry (spawn, NPC actors, prop blockers, walk bounds, door / target_position / spawn arrival, camera follow offset). A default sun when the area has no lights.
+- Shared _character_frame() for 2D drawing and the 3D Sprite3Ds; side and camera-relative free movement; prop footprint blocking with a 0.3 m step-over; trigger_3d touch / action / once, exits and areas; camera_move (cut, smooth_slide, Wait.CAMERA), camera_follow, camera_reset, camera_zoom, camera_focus, camera_shake, 3D move / set_position and the [CAMERA: ...] tags; 2D-only notices; projected bubbles; 2D lights and point-and-click off in 3D.
+- Saves: area kind, GameState player.position_3d and runtime camera_3d, restored by _resume() (which, like _launch(), can take an in-memory area for tests).
+- smoke_test.gd checks 4-7: an in-memory 3D scene (spawn, prop blocking, touch once, action, exit to target_position and to a real target_door, Camera Move cut and slide, Camera Follow), an in-memory 3D map (free movement, walk bounds), save / load through JSON, and every 3D area in the project.
+- Milestone 3 complete (pending the final headless smoke test).
+
+## Milestone 3 QoL Phase 1 (C++; not compiled yet)
+- smoke_test.gd: three `:=` declarations from untyped `runner` calls now `: bool =` (loaded, map_loaded, saved_ok).
+- 3D inspector: no set_text() on the field being written (caret fix); data-only text keys skip the world rebuild.
+- StudioScene3D: sprite_sheet, walk_speed, npc event_id / interact_radius / once, trigger attach_to; character_frame(), animation_cells(), uses_rpg_sheet(), load_characters() (cached), character_sheet(); NPCs show their idle frame; object_local_bounds(object, scene).
+- StudioCameraDirector: fov zoom track (zoom_to), follow_after_move(), is_moving(), is_tracking() / get_tracked_target(), snapshot keeps both.
+- Events: camera_zoom_3d, set_speed, camera_move follow_player; StudioEventsPage::command_label().
+- New studio_event_picker (Select Event...), used by the 3D Event fields; Side Scroll / Maps pass Open in Events.
+- Event Previewer and Play: camera_zoom_3d, follow after move, player-centred camera_reset, zoom on the fov track, WAIT_CAMERA on slides and zooms; Play also sprite_sheet, walk_speed, set_speed (2D and 3D, saved), NPC interact radius, attached triggers, autorun.
+- Side Scroll inspector: Sprite Sheet, Walk Speed, Interact Radius, NPC Event / Once, Attach To, Autorun, Center Camera on Player.
+- StudioPropViewport: fly speed overlay, Ctrl+0.
+- Problem Checker: sprite_sheet, walk_speed, NPC events, attach_to, autorun.
+- Next: Phase 2 (inline props, spotlight god rays, 3D hover / click, crowd zones, parity extras), then Phase 3 (runtime).
+
+## Milestone 3 QoL Phase 2 (C++; not compiled yet)
+- StudioScene3D and runtime/core/scene3d_builder.gd: empty object / light names fall back to kind / type.
+- StudioScene3D: inline props, crowd_zone_3d, spot god rays, light IDs; player_spawn character_id; NPC display_name / facing / passable; trigger display_name / locked / locked_message / transition_video.
+- Camera director and Events: Base Camera (`__base__`); `set_character` (also in the Event Previewer).
+- Assets: Prop Maker inline mode (edit_inline, StudioInlinePropDialog).
+- Side Scroll / 3D Maps inspector: the new fields, switch / pool / mood dropdowns, Add Inline Prop, Add Crowd Zone, Edit Parts..., Save as Reusable Prop..., Edit in Prop Maker.
+- NPC Generator: optional preset character_id.
+- Play: Player Spawn character (toolbar list removed), strict `player` targeting, NPC variants by switch, NPC blocking, trigger conditions, locked exits and videos, 3D hover and click-to-walk, crowd zones, 3D Set Light / Collision / Ambience.
+- Problem Checker: checks for the above.
+- Next: user compile and test, then Phase 3 (GDScript runtime parity: set_character, `__base__`, inline props and the new fields).
+
+## Milestone 3 QoL Phase 3: GDScript runtime parity (new-game-project/runtime; not run yet)
+- camera_director_3d.gd: fov zoom track, follow_after_move, `__base__`, snapshot / restore of both.
+- scene3d_builder.gd: new object, light and scene fields, uses_rpg_sheet, shared character_frame, textureless NPC idle frames, inline props, god ray cones, crowd_zone_3d.
+- game_runner.gd: camera_zoom_3d, follow_player, player-centred camera_reset; set_speed, set_character, walk_speed; NPC events, solidity and same-character variants; attach_to, switch conditions, autorun, locked exits and transition videos; 3D set_light, crowd zones, hover nameplates and click-to-walk.
+- GameState: player_character_override and speed_multipliers in saves.
+- Behaviour changes: only `player` means the player; the `rm_char_nova` fallback is gone (explicit start player, else default_player_id, else Player Spawn character, else first); a chosen start player overrides Player Spawns.
+- smoke_test.gd: "Area default" player option and Phase 3 checks.
+- First smoke run: 89 of 96 checks passed. Fix: the `debug_characters` merge listed the `_ids` key as a character, so `resolve_character()` errored. The merge now skips it, and `resolve_character()` skips any listed ID without an entry.
+- Next: user re-runs the headless smoke test (`godot --headless --path <project> -- --smoke-test`), then `graphify update .`.
+
+## 3D elevation walking and weather particles (C++ and GDScript; not compiled or run yet)
+- Elevation: `StudioScene3D::append_walk_solids()` / `probe_walk()` (and the same in scene3d_builder.gd) replace the flat AABB blockers in the Play tab and game_runner.gd. The player climbs Wedge ramps, tilted Box surfaces and rises up to 0.45 m (was a 0.3 m step-over), slopes up to 50 degrees, snaps down small drops and falls from big ones. New scene field `floor_height` (Scene Settings **Floor Height**).
+- Behaviour changes: props with `has_collision` off no longer block; a player above the floor with nothing underneath falls on its first step.
+- Weather: new `studio_weather_3d.{h,cpp}` and `runtime/core/weather_3d.gd` (CPUParticles3D); `weather_3d` event command (new two-number parameter type for wind); scene `weather_preset` / `weather_intensity` with a live preview in the 3D editor; Event Previewer, Play tab and Game Runner support; `weather_3d` in 3D save slots (GameState in the runtime); Problem Checker values.
+- smoke_test.gd: elevation course (ramp, bridge, stairs, wall, steep slope, fall, no-collision prop, camera, save) and weather checks.
+- Next: user compiles (scons; two new files in editor/plugins), runs the headless smoke test, then `graphify update .`.

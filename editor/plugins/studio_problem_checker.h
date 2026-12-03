@@ -60,6 +60,9 @@ class StudioProblemChecker : public AcceptDialog {
 	void _reveal_index(int p_index); // Deferred from _item_activated(), outside the Tree's input.
 	void _custom_action(const StringName &p_action);
 
+protected:
+	void _notification(int p_what);
+
 public:
 	// Every problem: {severity: "error" or "warning", message, tab ("story", "maps", "events",
 	// "dialogue", "characters", "database" or "cutscenes"), path, and where there is one: kind_key +

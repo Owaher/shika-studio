@@ -1,0 +1,389 @@
+/**************************************************************************/
+/*  studio_scene3d_editor.h                                               */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#pragma once
+
+#include "core/math/aabb.h"
+#include "core/math/vector2i.h"
+#include "editor/plugins/studio_gizmo_3d.h"
+#include "editor/plugins/studio_weather_3d.h"
+#include "scene/gui/box_container.h"
+
+class AspectRatioContainer;
+class Button;
+class ConfirmationDialog;
+class EditorFileDialog;
+class GridContainer;
+class ItemList;
+class HBoxContainer;
+class Label;
+class LineEdit;
+class MenuButton;
+class MeshInstance3D;
+class OptionButton;
+class PopupMenu;
+class StudioEventPicker;
+class StudioInlinePropDialog;
+class StudioPropViewport;
+class Tree;
+class TreeItem;
+
+// Studio > Side Scroll, 3D scenes (Milestone 2, see STUDIO_SPEC.md, "Side Scroll 3D scenes"): the diorama
+// editor for res://scenes/<id>.json files with "world": "3d". A 3D viewport with the shared Select / Move /
+// Scale / Rotate gizmo, multi-selection (Shift+click, box select), a right-click and "+ Add" menu (props
+// from res://props, sprites, NPCs, the player spawn, triggers, lights and Camera Angle Markers), Camera
+// Mode (renders through the scene camera or the selected marker) and Free Roam Mode (the fly camera, with
+// the scene camera and markers drawn as frustum gizmos).
+class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
+	GDCLASS(StudioScene3DEditor, VBoxContainer);
+
+	enum SelectionType {
+		SEL_NONE,
+		SEL_OBJECT,
+		SEL_LIGHT,
+		SEL_MARKER,
+		SEL_CAMERA,
+	};
+
+	enum Target {
+		T_SCENE,
+		T_ENV,
+		T_FOG,
+		T_ITEM,
+	};
+
+	enum FieldType {
+		F_TEXT,
+		F_NUMBER,
+		F_INT,
+		F_BOOL,
+		F_COLOR,
+		F_OPTION,
+		F_VEC3,
+		F_PATH,
+		F_EVENT, // Milestone 3 QoL: an event ID, with Select Event... (StudioEventPicker).
+		F_CHOICE, // Phase 2: a dropdown filled from the project (switches, NPC pools, mood presets).
+	};
+
+	// Add / context menu item IDs.
+	enum MenuId {
+		MENU_ADD_PROP,
+		MENU_ADD_SPRITE,
+		MENU_ADD_NPC,
+		MENU_ADD_SPAWN,
+		MENU_ADD_TRIGGER,
+		MENU_ADD_MARKER,
+		MENU_LIGHT_SUN,
+		MENU_LIGHT_OMNI,
+		MENU_LIGHT_SPOT,
+		MENU_CAMERA_FROM_VIEW,
+		MENU_FOCUS,
+		MENU_SNAP,
+		MENU_DUPLICATE,
+		MENU_COPY,
+		MENU_PASTE,
+		MENU_DELETE,
+		MENU_ADD_INLINE_PROP, // Phase 2.
+		MENU_ADD_CROWD,
+	};
+
+	struct FieldWidget {
+		Label *label = nullptr;
+		Control *row = nullptr; // The control, or the HBox holding it.
+		Control *widgets[3] = {};
+		PackedStringArray option_values;
+	};
+
+	// Data. scene is the whole 3D scene file; undo snapshots are deep copies.
+	Dictionary scene;
+	String loaded_path;
+	// Milestone 3 Part 2: res://scenes (Side Scroll) or res://maps (Maps' 3D view), and "scene" or "map".
+	String area_folder = "res://scenes";
+	String area_kind = "scene";
+	// Problem Checker: the object or marker to select once the pending file opens.
+	String pending_reveal_kind;
+	String pending_reveal_id;
+	bool scene_open = false;
+	bool dirty = false;
+	Callable dirty_callback;
+	bool updating = false;
+	bool updating_tree = false;
+	String installment_id;
+	// The selection: (SelectionType, index) pairs. sel_type / sel_index are the primary item (the last one
+	// picked), which the gizmo sits on and the inspector edits.
+	Vector<Vector2i> selection;
+	SelectionType sel_type = SEL_NONE;
+	int sel_index = -1;
+	bool camera_mode = false;
+	Vector<Dictionary> undo_stack;
+	Vector<Dictionary> redo_stack;
+	String last_undo_key;
+	uint64_t last_undo_ticks = 0;
+	Array clipboard; // [{type, item}], copied items.
+	String pending_open_path;
+	bool pending_new = false;
+	PackedStringArray prop_files; // The prop picker's props, parallel to prop_list.
+	int path_field = -1;
+	String delete_path;
+	mutable Dictionary bounds_cache; // Object bounds by prop / texture, cleared when the view is shown.
+
+	// Group gizmo drags: the selection as it was when the drag began.
+	Vector<Dictionary> group_start_items;
+	StudioGizmo3D::State group_start_state;
+
+	// Box select.
+	bool marquee_pending = false;
+	bool marquee_active = false;
+	bool marquee_additive = false;
+	Point2 marquee_from;
+	Point2 marquee_to;
+	Control *marquee_overlay = nullptr;
+
+	// Where the next added item goes (the right-clicked ground point), else the middle of the view.
+	bool has_place_point = false;
+	Vector3 place_point;
+
+	// Left column.
+	ItemList *scene_list = nullptr;
+	Label *list_heading = nullptr;
+	Button *new_area_button = nullptr;
+	Button *convert_button = nullptr;
+	Button *delete_area_button = nullptr;
+	Tree *item_tree = nullptr;
+
+	// Center.
+	Label *status_label = nullptr;
+	StudioPropViewport *viewport = nullptr;
+	StudioWeather3D weather_fx; // The scene's starting weather, previewed in the viewport.
+	Control *viewport_host = nullptr;
+	AspectRatioContainer *aspect = nullptr;
+	Button *camera_mode_button = nullptr;
+	Button *free_roam_button = nullptr;
+	MenuButton *add_menu_button = nullptr;
+	Button *mode_buttons[4] = {}; // By StudioGizmo3D::Mode: Move, Scale, Rotate, Select.
+	OptionButton *grid_snap_option = nullptr;
+	OptionButton *rotation_snap_option = nullptr;
+	Button *undo_button = nullptr;
+	Button *redo_button = nullptr;
+	StudioGizmo3D gizmo;
+	MeshInstance3D *selection_box = nullptr;
+	PopupMenu *context_menu = nullptr;
+
+	// Right column.
+	Control *inspector = nullptr;
+	Vector<FieldWidget> field_widgets;
+	GridContainer *scene_grid = nullptr;
+	GridContainer *environment_grid = nullptr;
+	GridContainer *item_grid = nullptr;
+	Label *item_heading = nullptr;
+	Button *scene_fold_button = nullptr;
+	Button *environment_fold_button = nullptr;
+	Control *scene_frame = nullptr;
+	Control *environment_frame = nullptr;
+
+	// Dialogs.
+	ConfirmationDialog *new_dialog = nullptr;
+	LineEdit *new_id_edit = nullptr;
+	ConfirmationDialog *convert_dialog = nullptr;
+	OptionButton *convert_option = nullptr;
+	PackedStringArray convert_paths;
+	ConfirmationDialog *discard_dialog = nullptr;
+	ConfirmationDialog *delete_dialog = nullptr;
+	EditorFileDialog *path_dialog = nullptr;
+	StudioEventPicker *event_picker = nullptr;
+	int event_field = -1; // The F_EVENT field the picker fills.
+	int editing_field = -1; // The field being written, which _fill_fields() doesn't overwrite.
+	ConfirmationDialog *prop_dialog = nullptr;
+	LineEdit *prop_search = nullptr;
+	ItemList *prop_list = nullptr;
+
+	// Phase 2: the dropdown sources, re-read when a scene is opened or the view is shown.
+	PackedStringArray switch_ids;
+	PackedStringArray pool_ids;
+	PackedStringArray mood_ids;
+	// Phase 2: the buttons under a selected prop_3d, and inline parts.
+	Control *prop_tools = nullptr;
+	Button *edit_parts_button = nullptr;
+	Button *save_reusable_button = nullptr;
+	Button *open_maker_button = nullptr;
+	StudioInlinePropDialog *inline_dialog = nullptr; // Made on first use.
+	String inline_object_id; // The object it is editing.
+	ConfirmationDialog *reusable_dialog = nullptr;
+	LineEdit *reusable_id_edit = nullptr;
+	Callable open_prop_callback;
+
+	// Data helpers.
+	Array _array(const String &p_key) const;
+	Dictionary _camera() const;
+	Dictionary _item(SelectionType p_type, int p_index) const;
+	Dictionary _selected() const;
+	int _selected_class() const;
+	Dictionary _target_dict(Target p_target) const;
+	void _set_dirty(bool p_dirty);
+	void _set_status(const String &p_text);
+	void _after_edit(bool p_rebuild_tree);
+	void _sync_start();
+	AABB _object_bounds(const Dictionary &p_object) const;
+	AABB _world_bounds(SelectionType p_type, int p_index) const;
+	real_t _grid() const;
+	real_t _angle_snap() const;
+	String _unique_object_id() const;
+	Vector3 _placement_point() const;
+	Vector3 _ground_point_at(const Point2 &p_pos) const;
+	Vector3 _take_placement();
+
+	// Undo.
+	void _push_undo(const String &p_key = String());
+	void _undo();
+	void _redo();
+	void _restore(const Dictionary &p_scene);
+	void _update_undo_buttons();
+
+	// Files.
+	void _refresh_scene_list();
+	void _scene_list_selected(int p_index);
+	void _open_file(const String &p_path);
+	bool _save();
+	void _save_pressed();
+	void _new_pressed();
+	void _new_confirmed();
+	void _convert_pressed();
+	void _convert_confirmed();
+	void _delete_pressed();
+	void _delete_confirmed();
+	void _discard_confirmed();
+	void _close_scene();
+
+	// World and selection.
+	void _rebuild_world();
+	Vector3 _weather_focus() const;
+	void _update_selection_box();
+	void _apply_camera_mode();
+	void _set_camera_mode(bool p_camera_mode);
+	void _update_aspect();
+	void _rebuild_tree();
+	void _sync_tree_selection();
+	void _tree_multi_selected(Object *p_item, int p_column, bool p_selected);
+	void _select(SelectionType p_type, int p_index);
+	void _apply_pending_reveal();
+	void _set_selection(const Vector<Vector2i> &p_items);
+	void _toggle_selected(SelectionType p_type, int p_index);
+	bool _is_selected(SelectionType p_type, int p_index) const;
+	void _validate_selection();
+	bool _pick(const Point2 &p_pos, SelectionType &r_type, int &r_index) const;
+	void _box_select();
+	void _draw_marquee();
+	void _viewport_input(const Ref<InputEvent> &p_event);
+	void _set_gizmo_mode(int p_mode);
+
+	// Menus and tools.
+	void _fill_add_items(PopupMenu *p_menu);
+	void _context_menu_requested(const Vector2 &p_position);
+	void _menu_id_pressed(int p_id);
+	void _open_prop_picker();
+	void _prop_picker_confirmed();
+	void _add_object(const String &p_kind, const String &p_prop_id = String(), const String &p_name = String());
+	void _add_light(const String &p_type);
+	void _marker_from_view();
+	void _camera_from_view();
+	void _prop_list_activated(int p_index);
+	void _refresh_props();
+	void _duplicate_selected();
+	void _copy_selected();
+	void _paste();
+	void _delete_selected();
+	void _snap_to_floor();
+	void _frame_selection();
+	void _fold_toggled(bool p_pressed, int p_section);
+
+	// Inspector.
+	void _build_field(GridContainer *p_grid, int p_index);
+	void _fill_fields();
+	void _write_field(int p_index, const Variant &p_value, int p_axis);
+	void _field_text(const String &p_text, int p_index);
+	void _field_number(double p_value, int p_index, int p_axis);
+	void _field_bool(bool p_pressed, int p_index);
+	void _field_color(const Color &p_color, int p_index);
+	void _field_option(int p_option, int p_index);
+	void _field_browse(int p_index);
+	// Milestone 3 QoL.
+	void _field_pick_event(int p_index);
+	void _event_picked(const String &p_event_id);
+	void _center_camera_on_player();
+	void _path_selected(const String &p_path);
+	// Phase 2.
+	void _load_choice_lists();
+	void _fill_choice(int p_index, const String &p_current);
+	void _field_choice(int p_option, int p_index);
+	void _add_inline_prop();
+	int _object_index(const String &p_object_id) const;
+	void _update_prop_tools();
+	void _edit_parts_pressed();
+	void _inline_parts_applied(const Dictionary &p_prop);
+	void _save_reusable_pressed();
+	void _save_reusable_confirmed();
+	void _open_maker_pressed();
+
+protected:
+	void _notification(int p_what);
+	// Studio hotkeys (see STUDIO_SPEC.md, "Viewport keys"); quiet while flying or typing in a field.
+	virtual void shortcut_input(const Ref<InputEvent> &p_event) override;
+
+	// StudioGizmo3D::Host.
+	virtual StudioGizmo3D::State gizmo_get_state() const override;
+	virtual void gizmo_set_state(const StudioGizmo3D::State &p_state) override;
+	virtual void gizmo_drag_begin() override;
+
+public:
+	// Opens p_path (asking before discarding edits). Search and the Problem Checker use this.
+	void open_scene(const String &p_path);
+	// Problem Checker: opens p_path and selects the object (p_kind_key "object") or Camera Angle Marker
+	// ("marker") whose ID is p_id. Waits for the discard question when there are unsaved edits.
+	void reveal(const String &p_path, const String &p_kind_key, const String &p_id);
+	// Milestone 3 Part 2: which folder this editor lists, saves and creates files in ("res://scenes" with
+	// p_kind "scene", the default, or "res://maps" with "map": new maps are free-moving with a high
+	// camera and a 1 m grid, and Convert 2D... is hidden).
+	void set_area_folder(const String &p_folder, const String &p_kind);
+	String get_area_folder() const { return area_folder; }
+	bool has_unsaved_changes() const { return dirty; }
+	bool has_unsaved_edits_to(const String &p_path) const { return dirty && !loaded_path.is_empty() && loaded_path == p_path; }
+	bool save_if_dirty(String &r_summary);
+	void set_dirty_callback(const Callable &p_callback) { dirty_callback = p_callback; }
+	void set_installment_id(const String &p_installment_id) { installment_id = p_installment_id; }
+	// Called with (event_id, legacy dialogue_id) by the event picker's Open in Events (Side Scroll and Maps pass
+	// their trigger Edit Event callback).
+	void set_edit_event_callback(const Callable &p_callback);
+	// Called with a res://props path by Edit in Prop Maker (Phase 2).
+	void set_open_prop_callback(const Callable &p_callback) { open_prop_callback = p_callback; }
+	// Reloads the 3D scene list (the page calls it when the 3D view is shown).
+	void refresh();
+
+	StudioScene3DEditor();
+};

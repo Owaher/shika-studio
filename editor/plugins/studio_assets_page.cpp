@@ -1,274 +1,1817 @@
-/**************************************************************************/
-/*  studio_assets_page.cpp                                                */
-/**************************************************************************/
-/*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
-/**************************************************************************/
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
-/*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
-/*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
-/**************************************************************************/
-
-
 #include "studio_assets_page.h"
 
 #include "core/config/project_settings.h"
+#include "core/input/input_event.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/math/math_funcs.h"
+#include "core/math/plane.h"
 #include "core/object/callable_mp.h"
+#include "core/os/os.h"
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
-#include "editor/plugins/studio_database_page.h"
+#include "editor/plugins/studio_editor_plugin.h" // StudioUI.
+#include "editor/plugins/studio_prop_builder.h"
+#include "editor/plugins/studio_prop_viewport.h"
 #include "editor/themes/editor_scale.h"
-#include "scene/gui/button.h"
+#include "scene/3d/camera_3d.h"
+#include "scene/3d/mesh_instance_3d.h"
 #include "scene/gui/check_box.h"
+#include "scene/gui/color_picker.h"
+#include "scene/gui/dialogs.h"
+#include "scene/gui/flow_container.h"
+#include "scene/gui/grid_container.h"
 #include "scene/gui/label.h"
+#include "scene/gui/line_edit.h"
+#include "scene/gui/margin_container.h"
+#include "scene/gui/menu_button.h"
 #include "scene/gui/option_button.h"
+#include "scene/gui/panel_container.h"
+#include "scene/gui/popup_menu.h"
+#include "scene/gui/scroll_container.h"
 #include "scene/gui/separator.h"
+#include "scene/gui/spin_box.h"
+#include "scene/gui/split_container.h"
 #include "scene/gui/tree.h"
+#include "scene/resources/3d/primitive_meshes.h"
+#include "scene/resources/immediate_mesh.h"
 #include "scene/scene_string_names.h"
 
-// Import presets, in dropdown order. Index 0 routes each file by its type and name.
-static constexpr const char *ASSET_FOLDERS[] = { "res://characters", "res://backgrounds", "res://props", "res://music", "res://sfx", "res://cutscenes" };
-static constexpr const char *ASSET_PRESET_LABELS[] = { TTRC("Auto (by file type and name)"), TTRC("characters/  (sprite sheets, portraits)"), TTRC("backgrounds/  (scene layers, tilesets)"), TTRC("props/  (prop images)"), TTRC("music/  (tracks)"), TTRC("sfx/  (sound effects)"), TTRC("cutscenes/  (videos)") };
-static constexpr const char *ASSET_EXTENSIONS[] = { "png", "jpg", "jpeg", "webp", "svg", "ogg", "mp3", "wav", "ogv", "gdshader" };
-// Where Scan Unused Assets looks for references.
-static constexpr const char *REFERENCE_DIRS[] = { "res://scenes", "res://maps", "res://events", "res://dialogue", "res://data" };
+static constexpr double GRID_SNAPS[] = { 0.05, 0.1, 0.25 };
+static constexpr double ROTATION_SNAPS[] = { 15.0, 45.0 };
+static constexpr int UNDO_LIMIT = 100;
+static constexpr uint64_t UNDO_COALESCE_MSEC = 800;
+static constexpr const char *SHAPE_LABELS[] = { TTRC("Box"), TTRC("Wedge"), TTRC("Cylinder"), TTRC("Sphere"), TTRC("Cone"), TTRC("Quad") };
+static constexpr const char *PIVOT_LABELS[] = { TTRC("Bottom-Center"), TTRC("Center"), TTRC("Back-Center") };
+static constexpr const char *PIVOT_VALUES[] = { "bottom_center", "center", "back_center" };
 
-static bool _asset_has_extension(const String &p_file) {
-	const String extension = p_file.get_extension().to_lower();
-	for (const char *known : ASSET_EXTENSIONS) {
-		if (extension == known) {
-			return true;
+// ---------------------------------------------------------------------------------------------
+// Small helpers.
+
+static Vector3 _get_vec3(const Dictionary &p_dict, const String &p_key) {
+	const Variant value = p_dict.get(p_key, Variant());
+	Vector3 out;
+	if (value.get_type() == Variant::ARRAY) {
+		const Array array = value;
+		if (array.size() >= 3) {
+			out = Vector3(double(array[0]), double(array[1]), double(array[2]));
 		}
 	}
-	return false;
+	return out;
 }
 
-static void _asset_collect(const String &p_dir, PackedStringArray &r_files, bool p_assets_only, int p_depth = 0) {
-	if (p_depth > 8 || !DirAccess::dir_exists_absolute(p_dir)) {
+static void _set_vec3(Dictionary &r_dict, const String &p_key, const Vector3 &p_value) {
+	Array array;
+	array.push_back(Math::snapped(p_value.x, 0.0001));
+	array.push_back(Math::snapped(p_value.y, 0.0001));
+	array.push_back(Math::snapped(p_value.z, 0.0001));
+	r_dict[p_key] = array;
+}
+
+static bool _is_round_shape(const String &p_shape) {
+	return p_shape == "cylinder" || p_shape == "sphere" || p_shape == "cone";
+}
+
+static Ref<StandardMaterial3D> _make_overlay_material(const Color &p_color, bool p_vertex_color) {
+	Ref<StandardMaterial3D> mat;
+	mat.instantiate();
+	mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+	mat->set_flag(BaseMaterial3D::FLAG_DISABLE_DEPTH_TEST, true);
+	mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+	mat->set_render_priority(100);
+	mat->set_albedo(p_color);
+	if (p_vertex_color) {
+		mat->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
+	}
+	return mat;
+}
+
+static void _add_line(const Ref<ImmediateMesh> &p_mesh, const Vector3 &p_from, const Vector3 &p_to, const Color &p_color) {
+	p_mesh->surface_set_color(p_color);
+	p_mesh->surface_add_vertex(p_from);
+	p_mesh->surface_set_color(p_color);
+	p_mesh->surface_add_vertex(p_to);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Data.
+
+Array StudioAssetsPage::_parts() const {
+	return prop.get("parts", Array());
+}
+
+Dictionary StudioAssetsPage::_part(int p_index) const {
+	const Array parts = _parts();
+	return p_index >= 0 && p_index < parts.size() ? Dictionary(parts[p_index]) : Dictionary();
+}
+
+bool StudioAssetsPage::_has_selection() const {
+	return selected >= 0 && selected < _parts().size();
+}
+
+String StudioAssetsPage::_unique_part_name(const String &p_base) const {
+	const Array parts = _parts();
+	String name = p_base;
+	for (int n = 2;; n++) {
+		bool taken = false;
+		for (int i = 0; i < parts.size(); i++) {
+			taken = taken || String(Dictionary(parts[i]).get("name", "")) == name;
+		}
+		if (!taken) {
+			return name;
+		}
+		name = vformat("%s %d", p_base, n);
+	}
+}
+
+real_t StudioAssetsPage::_grid_snap() const {
+	return GRID_SNAPS[CLAMP(grid_snap_option->get_selected(), 0, 2)];
+}
+
+real_t StudioAssetsPage::_rotation_snap() const {
+	return ROTATION_SNAPS[CLAMP(rotation_snap_option->get_selected(), 0, 1)];
+}
+
+void StudioAssetsPage::_set_dirty(bool p_dirty) {
+	if (dirty == p_dirty) {
 		return;
 	}
-	PackedStringArray files = DirAccess::get_files_at(p_dir);
-	files.sort();
-	for (const String &file : files) {
-		if (p_assets_only ? _asset_has_extension(file) : file.get_extension().to_lower() == "json") {
-			r_files.push_back(p_dir.path_join(file));
+	dirty = p_dirty;
+	if (dirty_callback.is_valid()) {
+		dirty_callback.call();
+	}
+}
+
+void StudioAssetsPage::_set_status(const String &p_text) {
+	status_label->set_text(p_text);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Undo and redo.
+
+void StudioAssetsPage::_push_undo(const String &p_key) {
+	const uint64_t now = OS::get_singleton()->get_ticks_msec();
+	if (!p_key.is_empty() && p_key == last_undo_key && now - last_undo_ticks < UNDO_COALESCE_MSEC) {
+		last_undo_ticks = now; // Typing or dragging the same field is one undo step.
+		return;
+	}
+	last_undo_key = p_key;
+	last_undo_ticks = now;
+	undo_stack.push_back(prop.duplicate(true));
+	if (undo_stack.size() > UNDO_LIMIT) {
+		undo_stack.remove_at(0);
+	}
+	redo_stack.clear();
+	_update_undo_buttons();
+}
+
+void StudioAssetsPage::_restore(const Dictionary &p_prop) {
+	prop = p_prop;
+	last_undo_key = String();
+	group_start_parts.clear();
+	_validate_selection(); // Drops parts that no longer exist.
+	_set_dirty(true);
+	_refresh_all();
+}
+
+void StudioAssetsPage::_undo() {
+	if (undo_stack.is_empty()) {
+		return;
+	}
+	redo_stack.push_back(prop.duplicate(true));
+	const Dictionary snapshot = undo_stack[undo_stack.size() - 1];
+	undo_stack.remove_at(undo_stack.size() - 1);
+	_restore(snapshot);
+}
+
+void StudioAssetsPage::_redo() {
+	if (redo_stack.is_empty()) {
+		return;
+	}
+	undo_stack.push_back(prop.duplicate(true));
+	const Dictionary snapshot = redo_stack[redo_stack.size() - 1];
+	redo_stack.remove_at(redo_stack.size() - 1);
+	_restore(snapshot);
+}
+
+void StudioAssetsPage::_update_undo_buttons() {
+	undo_button->set_disabled(undo_stack.is_empty());
+	redo_button->set_disabled(redo_stack.is_empty());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Loading and saving.
+
+void StudioAssetsPage::_refresh_all() {
+	updating = true;
+	name_edit->set_text(prop.get("name", ""));
+	id_edit->set_text(prop.get("id", ""));
+	Array tags = prop.get("tags", Array());
+	PackedStringArray tag_texts;
+	for (int i = 0; i < tags.size(); i++) {
+		tag_texts.push_back(String(tags[i]));
+	}
+	tags_edit->set_text(String(", ").join(tag_texts));
+	collision_check->set_pressed_no_signal(prop.get("has_collision", true));
+	const String pivot = prop.get("pivot_preset", "bottom_center");
+	for (int i = 0; i < 3; i++) {
+		if (pivot == PIVOT_VALUES[i]) {
+			pivot_option->select(i);
 		}
 	}
-	PackedStringArray dirs = DirAccess::get_directories_at(p_dir);
-	dirs.sort();
-	for (const String &dir : dirs) {
-		if (!dir.begins_with(".")) {
-			_asset_collect(p_dir.path_join(dir), r_files, p_assets_only, p_depth + 1);
-		}
+	updating = false;
+	_rebuild_tree();
+	_fill_part_fields();
+	_rebuild_preview();
+	_update_undo_buttons();
+}
+
+void StudioAssetsPage::_new_prop() {
+	Dictionary fresh;
+	fresh["name"] = TTR("New Prop");
+	fresh["parts"] = Array();
+	prop = StudioPropBuilder::normalize(fresh);
+	loaded_path = String();
+	selection.clear();
+	selected = -1;
+	undo_stack.clear();
+	redo_stack.clear();
+	last_undo_key = String();
+	_set_dirty(false);
+	_refresh_all();
+	viewport->frame_aabb(AABB(Vector3(-1, 0, -1), Vector3(2, 1.5, 2)));
+	_set_status(TTR("New prop. Add a part from the toolbar."));
+}
+
+bool StudioAssetsPage::_load_prop(const String &p_path) {
+	const Dictionary loaded = StudioPropBuilder::read_prop(p_path);
+	if (loaded.is_empty()) {
+		EditorNode::get_singleton()->show_warning(vformat(TTR("%s isn't a prop file Studio can read."), p_path));
+		return false;
+	}
+	prop = loaded;
+	loaded_path = p_path;
+	selection.clear();
+	if (!_parts().is_empty()) {
+		selection.push_back(0);
+	}
+	_validate_selection();
+	undo_stack.clear();
+	redo_stack.clear();
+	last_undo_key = String();
+	_set_dirty(false);
+	_refresh_all();
+	const AABB bounds = StudioPropBuilder::prop_bounds(prop);
+	viewport->frame_aabb(bounds.size == Vector3() ? AABB(Vector3(-1, 0, -1), Vector3(2, 1.5, 2)) : bounds);
+	_set_status(vformat(TTR("Opened %s."), p_path));
+	return true;
+}
+
+bool StudioAssetsPage::_save() {
+	String id = StudioPropBuilder::slugify(id_edit->get_text());
+	if (id.is_empty()) {
+		id = StudioPropBuilder::slugify(name_edit->get_text());
+	}
+	if (id.is_empty()) {
+		EditorNode::get_singleton()->show_warning(TTR("Give the prop a name or an ID (a-z, 0-9 and _) before saving."));
+		return false;
+	}
+	const String folder = loaded_path.is_empty() ? String("res://props") : loaded_path.get_base_dir();
+	const String new_path = folder.path_join(id + ".json");
+	if (new_path != loaded_path && FileAccess::exists(new_path)) {
+		EditorNode::get_singleton()->show_warning(vformat(TTR("A prop with the ID %s already exists (%s). Pick another ID."), id, new_path));
+		return false;
+	}
+	prop["id"] = id;
+	String name = name_edit->get_text().strip_edges();
+	prop["name"] = name.is_empty() ? id : name;
+	const Error err = StudioPropBuilder::write_prop(new_path, prop);
+	if (err != OK) {
+		EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't write %s (error %d)."), new_path, err));
+		return false;
+	}
+	if (!loaded_path.is_empty() && loaded_path != new_path) {
+		DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(loaded_path)); // The ID changed: the file is renamed.
+	}
+	loaded_path = new_path;
+	updating = true;
+	id_edit->set_text(id);
+	name_edit->set_text(prop["name"]);
+	updating = false;
+	_set_dirty(false);
+	if (EditorFileSystem::get_singleton()) {
+		EditorFileSystem::get_singleton()->scan();
+	}
+	_set_status(vformat(TTR("Saved %s."), new_path));
+	return true;
+}
+
+void StudioAssetsPage::_save_pressed() {
+	_save();
+}
+
+bool StudioAssetsPage::save_if_dirty(String &r_summary) {
+	if (!dirty) {
+		return true;
+	}
+	if (!_save()) {
+		return false;
+	}
+	r_summary = vformat(TTR("Prop %s saved."), String(prop.get("id", "")));
+	return true;
+}
+
+void StudioAssetsPage::request_open(const String &p_path) {
+	pending_open_path = p_path;
+	pending_new = p_path.is_empty();
+	if (dirty) {
+		discard_dialog->set_text(vformat(TTR("%s has unsaved changes. Discard them?"), String(prop.get("name", "This prop"))));
+		discard_dialog->popup_centered();
+		return;
+	}
+	_discard_confirmed();
+}
+
+void StudioAssetsPage::edit_inline(const Dictionary &p_prop, const Callable &p_on_apply, const Callable &p_on_cancel) {
+	inline_mode = true;
+	pending_cancel = false;
+	apply_callback = p_on_apply;
+	cancel_callback = p_on_cancel;
+	new_button->hide();
+	save_button->hide();
+	apply_button->show();
+	cancel_button->show();
+	id_label->hide();
+	id_edit->hide();
+	prop = StudioPropBuilder::normalize(p_prop.duplicate(true));
+	if (prop.is_empty()) {
+		Dictionary fresh;
+		fresh["name"] = TTR("Inline Prop");
+		fresh["parts"] = Array();
+		prop = StudioPropBuilder::normalize(fresh);
+	}
+	loaded_path = String();
+	selection.clear();
+	if (!_parts().is_empty()) {
+		selection.push_back(0);
+	}
+	_validate_selection();
+	undo_stack.clear();
+	redo_stack.clear();
+	last_undo_key = String();
+	_set_dirty(false);
+	_refresh_all();
+	const AABB bounds = StudioPropBuilder::prop_bounds(prop);
+	viewport->frame_aabb(bounds.size == Vector3() ? AABB(Vector3(-1, 0, -1), Vector3(2, 1.5, 2)) : bounds);
+	_set_status(TTR("Editing this object's own parts. Apply keeps them on the object."));
+}
+
+void StudioAssetsPage::_apply_pressed() {
+	Dictionary out = prop.duplicate(true);
+	out.erase("id"); // Inline parts have no file.
+	const String name = name_edit->get_text().strip_edges();
+	if (!name.is_empty()) {
+		out["name"] = name;
+	}
+	_set_dirty(false);
+	if (apply_callback.is_valid()) {
+		apply_callback.call(out);
 	}
 }
 
-static String _asset_size_text(const String &p_path) {
-	Ref<FileAccess> file = FileAccess::open(p_path, FileAccess::READ);
-	if (file.is_null()) {
-		return String();
+void StudioAssetsPage::request_cancel() {
+	if (dirty) {
+		pending_cancel = true;
+		discard_dialog->set_text(TTR("Discard the changes to these parts?"));
+		discard_dialog->popup_centered();
+		return;
 	}
-	return String::humanize_size(file->get_length());
+	if (cancel_callback.is_valid()) {
+		cancel_callback.call();
+	}
 }
 
-PackedStringArray StudioAssetsPage::get_asset_folders() {
-	PackedStringArray folders;
-	for (const char *folder : ASSET_FOLDERS) {
-		folders.push_back(folder);
-	}
-	return folders;
-}
-
-PackedStringArray StudioAssetsPage::list_asset_files() {
-	PackedStringArray files;
-	for (const char *folder : ASSET_FOLDERS) {
-		_asset_collect(folder, files, true);
-	}
-	_asset_collect("res://shaders", files, true);
-	return files;
-}
-
-PackedStringArray StudioAssetsPage::find_unused_assets() {
-	// Every project JSON, lowercased, as one text to search; plus the Database's own paths.
-	PackedStringArray json_files;
-	for (const char *dir : REFERENCE_DIRS) {
-		_asset_collect(dir, json_files, false);
-	}
-	String haystack;
-	for (const String &path : json_files) {
-		haystack += FileAccess::get_file_as_string(path).to_lower() + "\n";
-	}
-	for (const String &path : StudioDatabasePage::list_referenced_paths()) {
-		haystack += path.to_lower() + "\n";
-	}
-	PackedStringArray unused;
-	for (const String &path : list_asset_files()) {
-		const String lower = path.to_lower();
-		// A full res:// path, or the bare file name (music and SFX may be written as "track.ogg").
-		if (!haystack.contains(lower) && !haystack.contains("\"" + lower.get_file() + "\"") && !haystack.contains("/" + lower.get_file()) && !haystack.contains(": " + lower.get_file())) {
-			unused.push_back(path);
-		}
-	}
-	return unused;
-}
-
-// Auto routing: by extension, then by name hints for images.
-String StudioAssetsPage::_auto_folder(const String &p_file) {
-	const String extension = p_file.get_extension().to_lower();
-	const String name = p_file.get_file().to_lower();
-	if (extension == "ogv") {
-		return "res://cutscenes";
-	}
-	if (extension == "gdshader") {
-		return "res://shaders";
-	}
-	if (extension == "ogg" || extension == "mp3" || extension == "wav") {
-		const bool sfx = extension == "wav" || name.begins_with("sfx") || name.contains("_sfx") || name.contains("se_") || name.contains("click") || name.contains("step");
-		return sfx ? "res://sfx" : "res://music";
-	}
-	if (name.contains("char") || name.contains("portrait") || name.contains("_rpg") || name.contains("sprite") || name.contains("npc")) {
-		return "res://characters";
-	}
-	if (name.contains("prop") || name.contains("item") || name.contains("icon")) {
-		return "res://props";
-	}
-	return "res://backgrounds";
-}
-
-void StudioAssetsPage::_import_pressed() {
-	import_dialog->popup_file_dialog();
-}
-
-// Copies each picked file into its preset folder. An existing file is kept (the copy gets _2, _3, ...)
-// unless Overwrite is on.
-void StudioAssetsPage::_files_selected(const PackedStringArray &p_paths) {
-	const int preset = preset_option->get_selected();
-	report_tree->clear();
-	TreeItem *root = report_tree->create_item();
-	int copied = 0;
-	PackedStringArray errors;
-	for (const String &source : p_paths) {
-		const String folder = preset <= 0 ? _auto_folder(source) : String(ASSET_FOLDERS[preset - 1]);
-		if (!DirAccess::dir_exists_absolute(folder)) {
-			DirAccess::make_dir_recursive_absolute(folder);
-		}
-		String target = folder.path_join(source.get_file());
-		if (!overwrite_check->is_pressed()) {
-			for (int n = 2; FileAccess::exists(target); n++) {
-				target = folder.path_join(vformat("%s_%d.%s", source.get_file().get_basename(), n, source.get_extension()));
+void StudioAssetsPage::_discard_confirmed() {
+	if (inline_mode) {
+		if (pending_cancel) {
+			pending_cancel = false;
+			_set_dirty(false);
+			if (cancel_callback.is_valid()) {
+				cancel_callback.call();
 			}
 		}
-		const Error err = DirAccess::copy_absolute(source, ProjectSettings::get_singleton()->globalize_path(target));
-		TreeItem *item = report_tree->create_item(root);
-		item->set_text(0, target);
-		item->set_text(1, err == OK ? TTR("imported") : vformat(TTR("failed (error %d)"), err));
-		item->set_text(2, source);
-		if (err == OK) {
-			copied++;
-		} else {
-			item->set_custom_color(1, Color(1.0, 0.4, 0.4));
-			errors.push_back(source.get_file());
-		}
+		return;
 	}
-	if (EditorFileSystem::get_singleton()) {
-		EditorFileSystem::get_singleton()->scan(); // So the new files import and show up in pickers.
+	if (pending_new) {
+		_new_prop();
+	} else {
+		_load_prop(pending_open_path);
 	}
-	status_label->set_text(vformat(TTR("Imported %d of %d file(s)."), copied, p_paths.size()) + (errors.is_empty() ? String() : " " + vformat(TTR("Failed: %s"), String(", ").join(errors))));
+	pending_open_path = String();
+	pending_new = false;
 }
 
-void StudioAssetsPage::_scan_pressed() {
-	const PackedStringArray all = list_asset_files();
-	const PackedStringArray unused = find_unused_assets();
-	report_tree->clear();
-	TreeItem *root = report_tree->create_item();
-	for (const String &path : unused) {
-		TreeItem *item = report_tree->create_item(root);
-		item->set_text(0, path);
-		item->set_text(1, TTR("unused"));
-		item->set_custom_color(1, Color(1.0, 0.85, 0.35));
-		item->set_text(2, _asset_size_text(path));
+void StudioAssetsPage::_new_pressed() {
+	request_open(String());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Part operations.
+
+void StudioAssetsPage::_part_edited(const String &p_undo_key) {
+	_set_dirty(true);
+	_rebuild_preview();
+}
+
+// Adds a part sitting on the right-clicked surface point (snapped to the grid), or on the prop's origin
+// when the part comes from the toolbar's "+ Add" menu.
+void StudioAssetsPage::_add_part(const String &p_shape) {
+	_push_undo();
+	Array parts = _parts();
+	Dictionary new_part = StudioPropBuilder::default_part(p_shape, _unique_part_name(p_shape.capitalize()));
+	const Vector3 base = has_place_point ? place_point : Vector3();
+	has_place_point = false;
+	const real_t half_height = StudioPropBuilder::part_size(new_part).y * 0.5;
+	_set_vec3(new_part, "position", Vector3(base.x, base.y + half_height, base.z));
+	parts.push_back(new_part);
+	prop["parts"] = parts;
+	_set_dirty(true);
+	_rebuild_tree();
+	_select(parts.size() - 1);
+	_rebuild_preview();
+}
+
+// Appends p_sources as new parts (offset so they're visible), named from p_suffix, and selects them.
+void StudioAssetsPage::_append_copies(const Array &p_sources, const String &p_suffix, const Vector3 &p_offset) {
+	if (p_sources.is_empty()) {
+		return;
 	}
-	status_label->set_text(unused.is_empty() ? vformat(TTR("All %d asset file(s) are used somewhere."), all.size()) : vformat(TTR("%d of %d asset file(s) aren't mentioned by any scene, map, event, dialogue or Database file. Check before deleting: code and .tres files aren't scanned."), unused.size(), all.size()));
+	_push_undo();
+	Array parts = _parts();
+	Vector<int> copies;
+	for (int k = 0; k < p_sources.size(); k++) {
+		Dictionary copy = Dictionary(p_sources[k]).duplicate(true);
+		copy["name"] = _unique_part_name(String(copy.get("name", "Part")) + p_suffix);
+		_set_vec3(copy, "position", _get_vec3(copy, "position") + p_offset);
+		parts.push_back(copy);
+		prop["parts"] = parts; // _unique_part_name() reads prop, so later copies see this one.
+		copies.push_back(parts.size() - 1);
+	}
+	_set_dirty(true);
+	_rebuild_tree();
+	_set_selection(copies);
+	_rebuild_preview();
+}
+
+// The selection's parts in selection order (the primary last).
+Array StudioAssetsPage::_selected_parts() const {
+	Array out;
+	for (const int index : selection) {
+		const Dictionary source = _part(index);
+		if (!source.is_empty()) {
+			out.push_back(source);
+		}
+	}
+	return out;
+}
+
+void StudioAssetsPage::_duplicate_selected() {
+	_append_copies(_selected_parts(), " Copy", Vector3(0.5, 0, 0));
+}
+
+// A mirrored copy of p_source, flipped across the plane through the prop origin perpendicular to p_axis.
+static Dictionary _mirrored_part(const Dictionary &p_source, int p_axis) {
+	Dictionary copy = p_source.duplicate(true);
+	const String shape = p_source["shape"];
+
+	Vector3 position = _get_vec3(p_source, "position");
+	position[p_axis] = -position[p_axis];
+	_set_vec3(copy, "position", position);
+
+	Vector3 flip(1, 1, 1);
+	flip[p_axis] = -1;
+	const Basis mirror = Basis::from_scale(flip);
+	Basis basis = mirror * StudioPropBuilder::part_transform(p_source).basis * mirror;
+	Vector3 size = _get_vec3(p_source, "scale");
+	if (shape == "wedge" && p_axis != 0) {
+		// A reflected ramp is a ramp turned a quarter turn about X, with its Y and Z sizes swapped.
+		basis = basis * Basis(Vector3(1, 0, 0), p_axis == 1 ? -Math::PI / 2 : Math::PI / 2);
+		SWAP(size.y, size.z);
+		_set_vec3(copy, "scale", size);
+	}
+	const Vector3 euler = basis.orthonormalized().get_euler();
+	_set_vec3(copy, "rotation_deg", Vector3(Math::rad_to_deg(euler.x), Math::rad_to_deg(euler.y), Math::rad_to_deg(euler.z)));
+
+	// Face textures follow the faces they were on.
+	Dictionary part_mat = copy["material"];
+	const Dictionary faces = Dictionary(part_mat["face_textures"]);
+	Dictionary swapped;
+	const String pairs[3][2] = { { "left", "right" }, { "top", "bottom" }, { "front", "back" } };
+	const Array keys = faces.keys();
+	for (const Variant &key : keys) {
+		String face = key;
+		if (shape == "box" || p_axis == 0) {
+			if (face == pairs[p_axis][0]) {
+				face = pairs[p_axis][1];
+			} else if (face == pairs[p_axis][1]) {
+				face = pairs[p_axis][0];
+			}
+		}
+		swapped[face] = faces[key];
+	}
+	part_mat["face_textures"] = swapped;
+	return copy;
+}
+
+// Mirrored copies of every selected part, which become the selection (one undo step).
+void StudioAssetsPage::_mirror_selected(int p_axis) {
+	const Array sources = _selected_parts();
+	Array mirrored;
+	for (int k = 0; k < sources.size(); k++) {
+		mirrored.push_back(_mirrored_part(sources[k], CLAMP(p_axis, 0, 2)));
+	}
+	_append_copies(mirrored, "_mirror", Vector3());
+}
+
+void StudioAssetsPage::_delete_selected() {
+	if (selection.is_empty()) {
+		return;
+	}
+	_push_undo();
+	Array parts = _parts();
+	Vector<int> doomed = selection;
+	doomed.sort();
+	for (int k = doomed.size() - 1; k >= 0; k--) {
+		if (doomed[k] >= 0 && doomed[k] < parts.size()) {
+			parts.remove_at(doomed[k]);
+		}
+	}
+	prop["parts"] = parts;
+	selection.clear();
+	selected = -1;
+	_set_dirty(true);
+	_rebuild_tree();
+	_set_selection(Vector<int>());
+	_rebuild_preview();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Selection: a list of part indices; the last one is the primary (selected), which the gizmo sits on and
+// the inspector edits.
+
+void StudioAssetsPage::_validate_selection() {
+	const int count = _parts().size();
+	Vector<int> kept;
+	for (const int index : selection) {
+		if (index >= 0 && index < count && !kept.has(index)) {
+			kept.push_back(index);
+		}
+	}
+	selection = kept;
+	selected = selection.is_empty() ? -1 : selection[selection.size() - 1];
+}
+
+void StudioAssetsPage::_set_selection(const Vector<int> &p_parts) {
+	selection = p_parts;
+	group_start_parts.clear();
+	_validate_selection();
+	_sync_tree_selection();
+	_fill_part_fields();
+	_update_overlays();
+}
+
+void StudioAssetsPage::_select(int p_index) {
+	Vector<int> picked;
+	if (p_index >= 0 && p_index < _parts().size()) {
+		picked.push_back(p_index);
+	}
+	_set_selection(picked);
+}
+
+void StudioAssetsPage::_toggle_selected(int p_index) {
+	Vector<int> picked = selection;
+	const int at = picked.find(p_index);
+	if (at >= 0) {
+		picked.remove_at(at);
+	} else {
+		picked.push_back(p_index);
+	}
+	_set_selection(picked);
+}
+
+bool StudioAssetsPage::_is_selected(int p_index) const {
+	return selection.has(p_index);
+}
+
+// Mirrors the selection in the Parts list without re-entering _tree_multi_selected().
+void StudioAssetsPage::_sync_tree_selection() {
+	updating_tree = true;
+	parts_tree->deselect_all();
+	TreeItem *root = parts_tree->get_root();
+	if (root) {
+		for (int i = 0; i < root->get_child_count(); i++) {
+			if (_is_selected(i)) {
+				root->get_child(i)->select(0);
+			}
+		}
+	}
+	updating_tree = false;
+}
+
+void StudioAssetsPage::_tree_multi_selected(Object *p_item, int p_column, bool p_selected) {
+	if (updating_tree) {
+		return;
+	}
+	Vector<int> picked;
+	int clicked = -1;
+	for (TreeItem *item = parts_tree->get_next_selected(nullptr); item; item = parts_tree->get_next_selected(item)) {
+		const int index = item->get_metadata(0);
+		if (item == Object::cast_to<TreeItem>(p_item) && p_selected) {
+			clicked = index;
+		} else {
+			picked.push_back(index);
+		}
+	}
+	if (clicked >= 0) {
+		picked.push_back(clicked); // The clicked part becomes the primary.
+	}
+	selection = picked;
+	group_start_parts.clear();
+	_validate_selection();
+	_fill_part_fields();
+	_update_overlays();
+}
+
+AABB StudioAssetsPage::_part_world_aabb(int p_index) const {
+	const Dictionary source = _part(p_index);
+	if (source.is_empty()) {
+		return AABB();
+	}
+	return StudioPropBuilder::part_transform(source).xform(StudioPropBuilder::part_local_aabb(source));
+}
+
+// Box select: a part is picked when its projected screen rectangle overlaps the marquee, or its centre
+// falls inside it. Points behind the camera are ignored.
+void StudioAssetsPage::_box_select() {
+	const Rect2 rect = Rect2(marquee_from, Vector2()).expand(marquee_to);
+	const Camera3D *cam = viewport->get_camera();
+	Vector<int> picked = marquee_additive ? selection : Vector<int>();
+	const int count = _parts().size();
+	for (int i = 0; i < count; i++) {
+		const AABB box = _part_world_aabb(i);
+		bool any = false;
+		Rect2 screen;
+		for (int c = 0; c < 8; c++) {
+			const Vector3 corner = box.get_endpoint(c);
+			if (cam->is_position_behind(corner)) {
+				continue;
+			}
+			const Point2 point = cam->unproject_position(corner);
+			screen = any ? screen.expand(point) : Rect2(point, Vector2());
+			any = true;
+		}
+		if (!any) {
+			continue;
+		}
+		const Vector3 center = box.get_center();
+		const bool center_inside = !cam->is_position_behind(center) && rect.has_point(cam->unproject_position(center));
+		if ((screen.intersects(rect, true) || center_inside) && !picked.has(i)) {
+			picked.push_back(i);
+		}
+	}
+	_set_selection(picked);
+}
+
+void StudioAssetsPage::_draw_marquee() {
+	if (!marquee_active) {
+		return;
+	}
+	const Rect2 rect = Rect2(marquee_from, Vector2()).expand(marquee_to);
+	marquee_overlay->draw_rect(rect, Color(0.4, 0.6, 1.0, 0.15), true);
+	marquee_overlay->draw_rect(rect, Color(0.5, 0.7, 1.0, 0.9), false, 1.0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Preview, overlays and gizmos.
+
+void StudioAssetsPage::_rebuild_preview() {
+	StudioPropBuilder::Options options;
+	options.apply_pivot = false; // Parts are edited where they're stored; the pivot is shown as a marker.
+	viewport->set_prop(StudioPropBuilder::build(prop, options));
+	_update_overlays();
+}
+
+void StudioAssetsPage::_update_overlays() {
+	// Pivot marker.
+	Ref<ImmediateMesh> marker;
+	marker.instantiate();
+	if (!_parts().is_empty()) {
+		const Vector3 p = StudioPropBuilder::pivot_point(prop);
+		const Color color(1.0, 0.35, 0.9);
+		const real_t r = 0.15;
+		marker->surface_begin(Mesh::PRIMITIVE_LINES);
+		_add_line(marker, p - Vector3(r, 0, 0), p + Vector3(r, 0, 0), color);
+		_add_line(marker, p - Vector3(0, r, 0), p + Vector3(0, r, 0), color);
+		_add_line(marker, p - Vector3(0, 0, r), p + Vector3(0, 0, r), color);
+		marker->surface_end();
+	}
+	pivot_marker->set_mesh(marker);
+
+	// Selection outlines: every selected part's box, the primary brighter. Built in prop space.
+	Ref<ImmediateMesh> outline;
+	outline.instantiate();
+	if (!selection.is_empty()) {
+		outline->surface_begin(Mesh::PRIMITIVE_LINES);
+		for (const int index : selection) {
+			const Dictionary source = _part(index);
+			const AABB box = StudioPropBuilder::part_local_aabb(source);
+			const Transform3D xform = StudioPropBuilder::part_transform(source);
+			const Color color = index == selected ? Color(1.0, 0.85, 0.25) : Color(0.95, 0.55, 0.2, 0.85);
+			for (int i = 0; i < 8; i++) {
+				for (int bit = 1; bit <= 4; bit <<= 1) {
+					const int j = i ^ bit;
+					if (j > i) {
+						_add_line(outline, xform.xform(box.get_endpoint(i)), xform.xform(box.get_endpoint(j)), color);
+					}
+				}
+			}
+		}
+		outline->surface_end();
+	}
+	selection_box->set_transform(Transform3D());
+	selection_box->set_mesh(outline);
+	gizmo.update();
+}
+
+void StudioAssetsPage::_set_mode(int p_mode) {
+	const StudioGizmo3D::Mode mode = StudioGizmo3D::Mode(CLAMP(p_mode, 0, 3));
+	for (int i = 0; i < 4; i++) {
+		mode_buttons[i]->set_pressed_no_signal(i == mode);
+	}
+	gizmo.set_mode(mode);
+}
+
+StudioGizmo3D::State StudioAssetsPage::gizmo_get_state() const {
+	StudioGizmo3D::State state;
+	if (!_has_selection()) {
+		return state;
+	}
+	const Dictionary primary = _part(selected);
+	state.valid = true;
+	state.position = _get_vec3(primary, "position");
+	state.rotation_deg = _get_vec3(primary, "rotation_deg");
+	state.extent = StudioPropBuilder::part_size(primary);
+	state.size = _get_vec3(primary, "scale");
+	state.lock_xz = _is_round_shape(String(primary["shape"]));
+	return state;
+}
+
+static Basis _degrees_basis(const Vector3 &p_degrees) {
+	return Basis::from_euler(Vector3(Math::deg_to_rad(p_degrees.x), Math::deg_to_rad(p_degrees.y), Math::deg_to_rad(p_degrees.z)));
+}
+
+static Vector3 _basis_degrees(const Basis &p_basis) {
+	const Vector3 euler = p_basis.orthonormalized().get_euler();
+	return Vector3(Math::rad_to_deg(euler.x), Math::rad_to_deg(euler.y), Math::rad_to_deg(euler.z));
+}
+
+// The primary part takes the gizmo's state; the rest of the selection follows: Move adds the same offset,
+// Rotate turns them about the primary's position, Scale multiplies each one's own size in place.
+void StudioAssetsPage::gizmo_set_state(const StudioGizmo3D::State &p_state) {
+	if (!_has_selection()) {
+		return;
+	}
+	const StudioGizmo3D::Mode mode = gizmo.get_mode();
+	const Vector3 offset = p_state.position - group_start_state.position;
+	const Basis turn = _degrees_basis(p_state.rotation_deg) * _degrees_basis(group_start_state.rotation_deg).inverse();
+	const Vector3 start_size = group_start_state.size;
+	const Vector3 ratio(p_state.size.x / MAX(start_size.x, 0.0001), p_state.size.y / MAX(start_size.y, 0.0001), p_state.size.z / MAX(start_size.z, 0.0001));
+	for (int k = 0; k < selection.size(); k++) {
+		const int index = selection[k];
+		Dictionary target_part = _part(index);
+		if (target_part.is_empty()) {
+			continue;
+		}
+		if (index == selected) {
+			_set_vec3(target_part, "position", p_state.position);
+			_set_vec3(target_part, "rotation_deg", p_state.rotation_deg);
+			_set_vec3(target_part, "scale", p_state.size);
+			continue;
+		}
+		if (k >= group_start_parts.size()) {
+			continue;
+		}
+		const Dictionary start_part = group_start_parts[k];
+		const Vector3 start_position = _get_vec3(start_part, "position");
+		if (mode == StudioGizmo3D::MODE_MOVE) {
+			_set_vec3(target_part, "position", start_position + offset);
+		} else if (mode == StudioGizmo3D::MODE_ROTATE) {
+			_set_vec3(target_part, "position", group_start_state.position + turn.xform(start_position - group_start_state.position));
+			_set_vec3(target_part, "rotation_deg", _basis_degrees(turn * _degrees_basis(_get_vec3(start_part, "rotation_deg"))));
+		} else if (mode == StudioGizmo3D::MODE_SCALE) {
+			Vector3 new_size = (_get_vec3(start_part, "scale") * ratio).maxf(0.01);
+			if (_is_round_shape(String(start_part.get("shape", "")))) {
+				new_size.z = new_size.x; // Round shapes keep one diameter.
+			}
+			_set_vec3(target_part, "scale", new_size);
+		}
+	}
+	_set_dirty(true);
+	_rebuild_preview();
+	_fill_part_fields();
+}
+
+void StudioAssetsPage::gizmo_drag_begin() {
+	_push_undo();
+	group_start_state = gizmo_get_state();
+	group_start_parts.clear();
+	for (const int index : selection) {
+		group_start_parts.push_back(_part(index).duplicate(true));
+	}
+}
+
+int StudioAssetsPage::_pick_part(const Point2 &p_pos) const {
+	const Vector3 ray_origin = viewport->get_ray_origin(p_pos);
+	const Vector3 ray_dir = viewport->get_ray_direction(p_pos);
+	const Array parts = _parts();
+	int best = -1;
+	real_t best_distance = Math::INF;
+	for (int i = 0; i < parts.size(); i++) {
+		const Dictionary candidate = parts[i];
+		const Transform3D inverse = StudioPropBuilder::part_transform(candidate).affine_inverse();
+		const Vector3 local_origin = inverse.xform(ray_origin);
+		const Vector3 local_dir = inverse.basis.xform(ray_dir);
+		Vector3 clip;
+		bool inside = false;
+		if (StudioPropBuilder::part_local_aabb(candidate).find_intersects_ray(local_origin, local_dir, inside, &clip)) {
+			const real_t distance = local_origin.distance_to(clip);
+			if (distance < best_distance) {
+				best_distance = distance;
+				best = i;
+			}
+		}
+	}
+	return best;
+}
+
+// Where a right-click adds a part: the nearest part surface under the cursor, else the y = 0 ground,
+// with x and z snapped to the grid. The prop origin when the ray misses both.
+Vector3 StudioAssetsPage::_surface_point_at(const Point2 &p_pos) const {
+	const Vector3 ray_origin = viewport->get_ray_origin(p_pos);
+	const Vector3 ray_dir = viewport->get_ray_direction(p_pos);
+	const Array parts = _parts();
+	bool found = false;
+	real_t best_distance = Math::INF;
+	Vector3 hit;
+	for (int i = 0; i < parts.size(); i++) {
+		const Dictionary candidate = parts[i];
+		const Transform3D xform = StudioPropBuilder::part_transform(candidate);
+		const Transform3D inverse = xform.affine_inverse();
+		Vector3 clip;
+		bool inside = false;
+		if (StudioPropBuilder::part_local_aabb(candidate).find_intersects_ray(inverse.xform(ray_origin), inverse.basis.xform(ray_dir), inside, &clip)) {
+			const Vector3 world_hit = xform.xform(clip);
+			const real_t distance = ray_origin.distance_to(world_hit);
+			if (distance < best_distance) {
+				best_distance = distance;
+				hit = world_hit;
+				found = true;
+			}
+		}
+	}
+	if (!found && !Plane(Vector3(0, 1, 0), 0).intersects_ray(ray_origin, ray_dir, &hit)) {
+		return Vector3();
+	}
+	const real_t snap = _grid_snap();
+	return Vector3(Math::snapped(hit.x, snap), hit.y, Math::snapped(hit.z, snap));
+}
+
+void StudioAssetsPage::_frame_selection() {
+	AABB box;
+	bool any = false;
+	for (const int index : selection) {
+		const AABB part_box = _part_world_aabb(index);
+		if (any) {
+			box.merge_with(part_box);
+		} else {
+			box = part_box;
+			any = true;
+		}
+	}
+	if (!any) {
+		box = StudioPropBuilder::prop_bounds(prop);
+		if (box.size == Vector3()) {
+			box = AABB(Vector3(-1, 0, -1), Vector3(2, 1.5, 2));
+		}
+	}
+	viewport->frame_aabb(box);
+}
+
+// Left button: gizmo handles first, then click to select (Shift+click adds or removes), or drag on empty
+// space to box-select (Shift adds). The right button and the fly keys belong to StudioPropViewport.
+void StudioAssetsPage::_viewport_input(const Ref<InputEvent> &p_event) {
+	gizmo.set_snaps(_grid_snap(), _rotation_snap());
+	Ref<InputEventMouseButton> button = p_event;
+	if (button.is_valid()) {
+		if (button->get_button_index() != MouseButton::LEFT) {
+			return;
+		}
+		if (button->is_pressed()) {
+			viewport->grab_focus();
+		}
+		if (gizmo.handle_button(button)) {
+			viewport->accept_event();
+			return;
+		}
+		if (button->is_pressed()) {
+			const bool shift = button->is_shift_pressed();
+			marquee_pending = false;
+			marquee_active = false;
+			const int hit_index = _pick_part(button->get_position());
+			if (hit_index >= 0) {
+				if (shift) {
+					_toggle_selected(hit_index);
+				} else if (_is_selected(hit_index)) {
+					Vector<int> picked = selection; // Keep the group; this one becomes the primary.
+					picked.erase(hit_index);
+					picked.push_back(hit_index);
+					_set_selection(picked);
+				} else {
+					_select(hit_index);
+				}
+			} else {
+				marquee_pending = true;
+				marquee_additive = shift;
+				marquee_from = button->get_position();
+				marquee_to = marquee_from;
+			}
+		} else {
+			if (marquee_active) {
+				_box_select();
+			} else if (marquee_pending && !marquee_additive) {
+				_select(-1);
+			}
+			marquee_pending = false;
+			marquee_active = false;
+			marquee_overlay->queue_redraw();
+		}
+		viewport->accept_event();
+		return;
+	}
+
+	Ref<InputEventMouseMotion> motion = p_event;
+	if (motion.is_valid()) {
+		if (gizmo.handle_motion(motion)) {
+			viewport->accept_event();
+			return;
+		}
+		if (marquee_pending && motion->get_button_mask().has_flag(MouseButtonMask::LEFT)) {
+			marquee_to = motion->get_position();
+			if (!marquee_active && marquee_from.distance_to(marquee_to) > 4.0) {
+				marquee_active = true;
+			}
+			if (marquee_active) {
+				marquee_overlay->queue_redraw();
+			}
+			viewport->accept_event();
+		}
+		return;
+	}
+}
+
+void StudioAssetsPage::shortcut_input(const Ref<InputEvent> &p_event) {
+	const Ref<InputEventKey> key = p_event;
+	if (key.is_null() || !key->is_pressed() || key->is_echo() || !is_visible_in_tree() || viewport->is_flying() || StudioGizmo3D::text_field_has_focus(get_viewport())) {
+		return;
+	}
+	const Key code = key->get_keycode();
+	const bool command = key->is_command_or_control_pressed();
+	bool handled = true;
+	if (command && code == Key::D) {
+		_duplicate_selected();
+	} else if (command && code == Key::C) {
+		_copy_selected();
+	} else if (command && code == Key::V) {
+		_paste();
+	} else if (command && code == Key::Z) {
+		if (key->is_shift_pressed()) {
+			_redo();
+		} else {
+			_undo();
+		}
+	} else if (command && code == Key::Y) {
+		_redo();
+	} else if (command) {
+		handled = false;
+	} else if (code == Key::KEY_DELETE || code == Key::BACKSPACE) {
+		_delete_selected();
+	} else if (code == Key::V) {
+		_set_mode(StudioGizmo3D::MODE_SELECT);
+	} else if (code == Key::ESCAPE) {
+		if (gizmo.get_mode() == StudioGizmo3D::MODE_SELECT) {
+			_select(-1);
+		} else {
+			_set_mode(StudioGizmo3D::MODE_SELECT);
+		}
+	} else if (code == Key::M) {
+		_set_mode(StudioGizmo3D::MODE_MOVE);
+	} else if (code == Key::E) {
+		_set_mode(StudioGizmo3D::MODE_SCALE);
+	} else if (code == Key::R) {
+		_set_mode(StudioGizmo3D::MODE_ROTATE);
+	} else if (code == Key::F) {
+		_frame_selection();
+	} else if (code == Key::END) {
+		_snap_to_floor();
+	} else {
+		handled = false;
+	}
+	if (handled) {
+		get_viewport()->set_input_as_handled();
+	}
+}
+
+void StudioAssetsPage::_copy_selected() {
+	const Array sources = _selected_parts();
+	if (sources.is_empty()) {
+		return;
+	}
+	part_clipboard.clear();
+	for (int k = 0; k < sources.size(); k++) {
+		part_clipboard.push_back(Dictionary(sources[k]).duplicate(true));
+	}
+	_set_status(vformat(TTR("%d part(s) copied."), part_clipboard.size()));
+}
+
+void StudioAssetsPage::_paste() {
+	_append_copies(part_clipboard, String(), Vector3(0.5, 0, 0));
+}
+
+// Drops the selection, as one block, onto the top of the highest unselected part beneath it, else onto
+// y = 0 (one undo step).
+void StudioAssetsPage::_snap_to_floor() {
+	if (selection.is_empty()) {
+		return;
+	}
+	AABB own;
+	bool any = false;
+	for (const int index : selection) {
+		const AABB part_box = _part_world_aabb(index);
+		if (any) {
+			own.merge_with(part_box);
+		} else {
+			own = part_box;
+			any = true;
+		}
+	}
+	if (!any) {
+		return;
+	}
+	real_t floor_y = 0.0;
+	const int count = _parts().size();
+	for (int i = 0; i < count; i++) {
+		if (_is_selected(i)) {
+			continue;
+		}
+		const AABB other = _part_world_aabb(i);
+		const real_t top = other.position.y + other.size.y;
+		const bool overlaps = own.position.x < other.position.x + other.size.x && own.position.x + own.size.x > other.position.x && own.position.z < other.position.z + other.size.z && own.position.z + own.size.z > other.position.z;
+		if (overlaps && top <= own.position.y + 0.0001 && top > floor_y) {
+			floor_y = top;
+		}
+	}
+	const real_t delta = floor_y - own.position.y;
+	if (Math::abs(delta) < 0.0001) {
+		return;
+	}
+	_push_undo();
+	for (const int index : selection) {
+		Dictionary target_part = _part(index);
+		Vector3 position = _get_vec3(target_part, "position");
+		position.y += delta;
+		_set_vec3(target_part, "position", position);
+	}
+	_set_dirty(true);
+	_rebuild_preview();
+	_fill_part_fields();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Menus: the right-click context menu and the toolbar's "+ Add" menu.
+
+void StudioAssetsPage::_fill_add_items(PopupMenu *p_menu) {
+	const PackedStringArray shapes = StudioPropBuilder::get_shapes();
+	for (int i = 0; i < shapes.size() && i <= MENU_ADD_QUAD - MENU_ADD_BOX; i++) {
+		p_menu->add_item(vformat(TTR("Add %s"), TTRGET(SHAPE_LABELS[i])), MENU_ADD_BOX + i);
+	}
+}
+
+void StudioAssetsPage::_clear_place_point() {
+	has_place_point = false; // The toolbar menu adds at the prop origin.
+}
+
+void StudioAssetsPage::_context_menu_requested(const Vector2 &p_position) {
+	has_place_point = true;
+	place_point = _surface_point_at(p_position);
+	const bool has_parts = !selection.is_empty();
+	context_menu->clear(false);
+	_fill_add_items(context_menu);
+	context_menu->add_separator();
+	const char *mirror_labels[3] = { TTRC("Mirror X"), TTRC("Mirror Y"), TTRC("Mirror Z") };
+	for (int i = 0; i < 3; i++) {
+		context_menu->add_item(TTRGET(mirror_labels[i]), MENU_MIRROR_X + i);
+		context_menu->set_item_disabled(context_menu->get_item_count() - 1, !has_parts);
+	}
+	context_menu->add_separator();
+	context_menu->add_item(TTR("Focus (F)"), MENU_FOCUS);
+	context_menu->add_item(TTR("Snap to Floor (End)"), MENU_SNAP);
+	context_menu->set_item_disabled(context_menu->get_item_count() - 1, !has_parts);
+	context_menu->add_item(TTR("Duplicate (Ctrl+D)"), MENU_DUPLICATE);
+	context_menu->set_item_disabled(context_menu->get_item_count() - 1, !has_parts);
+	context_menu->add_item(TTR("Copy (Ctrl+C)"), MENU_COPY);
+	context_menu->set_item_disabled(context_menu->get_item_count() - 1, !has_parts);
+	context_menu->add_item(TTR("Paste (Ctrl+V)"), MENU_PASTE);
+	context_menu->set_item_disabled(context_menu->get_item_count() - 1, part_clipboard.is_empty());
+	context_menu->add_item(TTR("Delete"), MENU_DELETE);
+	context_menu->set_item_disabled(context_menu->get_item_count() - 1, !has_parts);
+	context_menu->set_position(viewport->get_screen_position() + p_position);
+	context_menu->reset_size();
+	context_menu->popup();
+}
+
+void StudioAssetsPage::_menu_id_pressed(int p_id) {
+	if (p_id >= MENU_ADD_BOX && p_id <= MENU_ADD_QUAD) {
+		const PackedStringArray shapes = StudioPropBuilder::get_shapes();
+		const int shape_index = p_id - MENU_ADD_BOX;
+		if (shape_index < shapes.size()) {
+			_add_part(shapes[shape_index]); // Uses (and clears) the right-clicked point.
+		}
+	} else {
+		switch (p_id) {
+			case MENU_MIRROR_X:
+			case MENU_MIRROR_Y:
+			case MENU_MIRROR_Z:
+				_mirror_selected(p_id - MENU_MIRROR_X);
+				break;
+			case MENU_FOCUS:
+				_frame_selection();
+				break;
+			case MENU_SNAP:
+				_snap_to_floor();
+				break;
+			case MENU_DUPLICATE:
+				_duplicate_selected();
+				break;
+			case MENU_COPY:
+				_copy_selected();
+				break;
+			case MENU_PASTE:
+				_paste();
+				break;
+			case MENU_DELETE:
+				_delete_selected();
+				break;
+			default:
+				break;
+		}
+	}
+	has_place_point = false;
+}
+
+void StudioAssetsPage::_notification(int p_what) {
+	if (p_what == NOTIFICATION_PROCESS && is_visible_in_tree()) {
+		gizmo.update(); // Keeps the handles a constant size on screen as the camera moves.
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// Inspector.
+
+void StudioAssetsPage::_rebuild_tree() {
+	updating_tree = true;
+	parts_tree->clear();
+	TreeItem *root = parts_tree->create_item();
+	const Array parts = _parts();
+	for (int i = 0; i < parts.size(); i++) {
+		const Dictionary part = parts[i];
+		TreeItem *item = parts_tree->create_item(root);
+		item->set_text(0, vformat("%s  (%s)", String(part["name"]), String(part["shape"])));
+		item->set_metadata(0, i);
+	}
+	updating_tree = false;
+	_sync_tree_selection();
+}
+
+void StudioAssetsPage::_fill_part_fields() {
+	updating = true;
+	const bool has = _has_selection();
+	part_box->set_visible(has);
+	if (has) {
+		const Dictionary part = _part(selected);
+		const String shape = part["shape"];
+		part_name_edit->set_text(part["name"]);
+		shape_label->set_text(shape.capitalize());
+		const char *keys[3] = { "position", "rotation_deg", "scale" };
+		for (int group = 0; group < 3; group++) {
+			const Vector3 v = _get_vec3(part, keys[group]);
+			for (int axis = 0; axis < 3; axis++) {
+				vec_spins[group][axis]->set_value_no_signal(v[axis]);
+			}
+		}
+		// Round shapes are sized by one diameter (x and z move together).
+		const bool round = _is_round_shape(shape);
+		vec_spins[GROUP_SCALE][2]->set_editable(!round);
+
+		const Dictionary part_mat = part["material"];
+		texture_edit->set_text(part_mat["texture_path"]);
+		triplanar_check->set_pressed_no_signal(part_mat["triplanar"]);
+		tint_picker->set_pick_color(Color::html(String(part_mat["tint"])));
+		const Array uv = part_mat["uv_scale"];
+		uv_spin->set_value_no_signal(uv.size() > 0 ? double(uv[0]) : 1.0);
+		roughness_spin->set_value_no_signal(part_mat["roughness"]);
+		emission_picker->set_pick_color(Color::html(String(part_mat["emission_color"])));
+		emission_energy_spin->set_value_no_signal(part_mat["emission_energy"]);
+		filter_option->select(bool(part_mat["filter_nearest"]) ? 0 : 1);
+
+		const PackedStringArray faces = StudioPropBuilder::get_faces(shape);
+		const Dictionary face_textures = part_mat["face_textures"];
+		faces_box->set_visible(!faces.is_empty());
+		for (const FaceRow &row : face_rows) {
+			row.row->set_visible(faces.has(row.face));
+			row.edit->set_text(face_textures.get(row.face, ""));
+		}
+	}
+	updating = false;
+}
+
+void StudioAssetsPage::_name_changed(const String &p_text) {
+	if (updating) {
+		return;
+	}
+	_push_undo("prop_name");
+	prop["name"] = p_text;
+	_set_dirty(true);
+}
+
+void StudioAssetsPage::_id_changed(const String &p_text) {
+	if (updating) {
+		return;
+	}
+	_set_dirty(true); // The ID is cleaned up and checked when saving.
+}
+
+void StudioAssetsPage::_tags_changed(const String &p_text) {
+	if (updating) {
+		return;
+	}
+	_push_undo("tags");
+	Array tags;
+	for (const String &raw : p_text.split(",")) {
+		const String tag = raw.strip_edges();
+		if (!tag.is_empty() && !tags.has(tag)) {
+			tags.push_back(tag);
+		}
+	}
+	prop["tags"] = tags;
+	_set_dirty(true);
+}
+
+void StudioAssetsPage::_collision_toggled(bool p_pressed) {
+	if (updating) {
+		return;
+	}
+	_push_undo();
+	prop["has_collision"] = p_pressed;
+	_set_dirty(true);
+}
+
+void StudioAssetsPage::_pivot_selected(int p_index) {
+	if (updating) {
+		return;
+	}
+	_push_undo();
+	prop["pivot_preset"] = PIVOT_VALUES[CLAMP(p_index, 0, 2)];
+	_set_dirty(true);
+	_update_overlays();
+}
+
+void StudioAssetsPage::_part_name_changed(const String &p_text) {
+	if (updating || !_has_selection()) {
+		return;
+	}
+	_push_undo("part_name");
+	Dictionary part = _part(selected);
+	part["name"] = p_text.strip_edges().is_empty() ? String(part["shape"]).capitalize() : p_text.strip_edges();
+	_set_dirty(true);
+	_rebuild_tree();
+	_rebuild_preview();
+}
+
+void StudioAssetsPage::_vec_changed(double p_value, int p_group, int p_axis) {
+	if (updating || !_has_selection()) {
+		return;
+	}
+	_push_undo(vformat("vec_%d_%d", p_group, p_axis));
+	Dictionary part = _part(selected);
+	const char *keys[3] = { "position", "rotation_deg", "scale" };
+	Vector3 v = _get_vec3(part, keys[p_group]);
+	v[p_axis] = p_value;
+	if (p_group == GROUP_SCALE) {
+		v = v.maxf(0.01);
+		if (_is_round_shape(String(part["shape"])) && p_axis != 1) {
+			v.x = v[p_axis];
+			v.z = v[p_axis];
+		}
+	}
+	_set_vec3(part, keys[p_group], v);
+	_set_dirty(true);
+	_rebuild_preview();
+	_fill_part_fields();
+}
+
+void StudioAssetsPage::_set_material_value(const String &p_key, const Variant &p_value, const String &p_undo_key) {
+	if (updating || !_has_selection()) {
+		return;
+	}
+	_push_undo(p_undo_key);
+	Dictionary part = _part(selected);
+	Dictionary part_mat = part["material"];
+	part_mat[p_key] = p_value;
+	_set_dirty(true);
+	_rebuild_preview();
+}
+
+void StudioAssetsPage::_texture_text_changed(const String &p_text) {
+	_set_material_value("texture_path", p_text.strip_edges(), "texture");
+}
+
+void StudioAssetsPage::_triplanar_toggled(bool p_pressed) {
+	_set_material_value("triplanar", p_pressed, String());
+}
+
+void StudioAssetsPage::_tint_changed(const Color &p_color) {
+	_set_material_value("tint", "#" + p_color.to_html(false), "tint");
+}
+
+void StudioAssetsPage::_uv_changed(double p_value) {
+	Array uv;
+	uv.push_back(p_value);
+	uv.push_back(p_value);
+	uv.push_back(p_value);
+	_set_material_value("uv_scale", uv, "uv_scale");
+}
+
+void StudioAssetsPage::_roughness_changed(double p_value) {
+	_set_material_value("roughness", p_value, "roughness");
+}
+
+void StudioAssetsPage::_emission_color_changed(const Color &p_color) {
+	_set_material_value("emission_color", "#" + p_color.to_html(false), "emission_color");
+}
+
+void StudioAssetsPage::_emission_energy_changed(double p_value) {
+	_set_material_value("emission_energy", p_value, "emission_energy");
+}
+
+void StudioAssetsPage::_filter_selected(int p_index) {
+	_set_material_value("filter_nearest", p_index == 0, String());
+}
+
+void StudioAssetsPage::_face_text_changed(const String &p_text, int p_row) {
+	if (updating || !_has_selection() || p_row < 0 || p_row >= face_rows.size()) {
+		return;
+	}
+	_push_undo("face_" + face_rows[p_row].face);
+	Dictionary part = _part(selected);
+	Dictionary part_mat = part["material"];
+	Dictionary faces = part_mat["face_textures"];
+	const String path = p_text.strip_edges();
+	if (path.is_empty()) {
+		faces.erase(face_rows[p_row].face);
+	} else {
+		faces[face_rows[p_row].face] = path;
+	}
+	_set_dirty(true);
+	_rebuild_preview();
+}
+
+void StudioAssetsPage::_texture_browse(int p_face) {
+	texture_dialog_face = p_face;
+	texture_dialog->popup_file_dialog();
+}
+
+void StudioAssetsPage::_texture_clear(int p_face) {
+	if (p_face < 0) {
+		_set_material_value("texture_path", "", String());
+	} else if (p_face < face_rows.size()) {
+		face_rows[p_face].edit->set_text(String());
+		_face_text_changed(String(), p_face);
+	}
+	_fill_part_fields();
+}
+
+void StudioAssetsPage::_texture_selected(const String &p_path) {
+	if (texture_dialog_face < 0) {
+		_set_material_value("texture_path", p_path, String());
+	} else if (texture_dialog_face < face_rows.size()) {
+		face_rows[texture_dialog_face].edit->set_text(p_path);
+		_face_text_changed(p_path, texture_dialog_face);
+	}
+	_fill_part_fields();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Construction.
+
+static void _add_row(GridContainer *p_grid, const char *p_label, Control *p_control) {
+	Label *label = memnew(Label);
+	label->set_text(TTRGET(p_label));
+	p_grid->add_child(label);
+	p_control->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+	p_grid->add_child(p_control);
 }
 
 StudioAssetsPage::StudioAssetsPage() {
-	add_child(memnew(HSeparator));
-	Label *heading = memnew(Label);
-	heading->set_text(TTRC("Import Assets"));
-	add_child(heading);
+	// Toolbar: one row, matching Side Scroll's.
+	HBoxContainer *toolbar = memnew(HBoxContainer);
+	add_child(StudioUI::frame(toolbar));
 
-	HBoxContainer *import_row = memnew(HBoxContainer);
-	add_child(import_row);
-	Label *preset_label = memnew(Label);
-	preset_label->set_text(TTRC("Route to"));
-	import_row->add_child(preset_label);
-	preset_option = memnew(OptionButton);
-	for (const char *label : ASSET_PRESET_LABELS) {
-		preset_option->add_item(TTRGET(label));
+	add_menu_button = memnew(MenuButton);
+	add_menu_button->set_text(TTRC("+ Add"));
+	add_menu_button->set_flat(false);
+	add_menu_button->set_tooltip_text(TTRC("Add a part at the prop's origin. Right-click the viewport to add it where you click."));
+	_fill_add_items(add_menu_button->get_popup());
+	add_menu_button->get_popup()->connect("id_pressed", callable_mp(this, &StudioAssetsPage::_menu_id_pressed));
+	add_menu_button->get_popup()->connect("about_to_popup", callable_mp(this, &StudioAssetsPage::_clear_place_point));
+	toolbar->add_child(add_menu_button);
+	toolbar->add_child(memnew(VSeparator));
+
+	Ref<ButtonGroup> mode_group;
+	mode_group.instantiate();
+	// By StudioGizmo3D::Mode (Move, Scale, Rotate, Select); shown Select first.
+	const char *mode_labels[4] = { TTRC("Move (M)"), TTRC("Scale (E)"), TTRC("Rotate (R)"), TTRC("Select (V)") };
+	const char *mode_tips[4] = { TTRC("Move gizmo (M). Drag an arrow; the whole selection moves."), TTRC("Scale gizmo (E). Drag a cube to resize; every selected part scales in place."), TTRC("Rotate gizmo (R). Drag a ring; the selection turns around the primary part."), TTRC("Select only (V or Esc): click a part, Shift+click to add, drag a box to select several.") };
+	const int mode_order[4] = { StudioGizmo3D::MODE_SELECT, StudioGizmo3D::MODE_MOVE, StudioGizmo3D::MODE_SCALE, StudioGizmo3D::MODE_ROTATE };
+	for (const int i : mode_order) {
+		mode_buttons[i] = memnew(Button);
+		mode_buttons[i]->set_text(TTRGET(mode_labels[i]));
+		mode_buttons[i]->set_tooltip_text(TTRGET(mode_tips[i]));
+		mode_buttons[i]->set_toggle_mode(true);
+		mode_buttons[i]->set_button_group(mode_group);
+		mode_buttons[i]->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_set_mode).bind(i));
+		toolbar->add_child(mode_buttons[i]);
 	}
-	preset_option->set_tooltip_text(TTRC("Auto: videos to cutscenes/, .wav and sfx-named audio to sfx/, other audio to music/, images named char / portrait / sprite / npc / _rpg to characters/, prop / item / icon to props/, the rest to backgrounds/."));
-	import_row->add_child(preset_option);
-	overwrite_check = memnew(CheckBox);
-	overwrite_check->set_text(TTRC("Overwrite"));
-	overwrite_check->set_tooltip_text(TTRC("Off: a file that's already there is kept, and the import gets _2, _3, ... after its name."));
-	import_row->add_child(overwrite_check);
-	import_button = memnew(Button);
-	import_button->set_text(TTRC("Import Files..."));
-	import_button->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_import_pressed));
-	import_row->add_child(import_button);
-	scan_button = memnew(Button);
-	scan_button->set_text(TTRC("Scan Unused Assets"));
-	scan_button->set_tooltip_text(TTRC("Lists files in the asset folders that no scene, map, event, dialogue or Database file mentions."));
-	scan_button->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_scan_pressed));
-	import_row->add_child(scan_button);
+	mode_buttons[StudioGizmo3D::MODE_MOVE]->set_pressed_no_signal(true);
+	toolbar->add_child(memnew(VSeparator));
+
+	Label *grid_label = memnew(Label);
+	grid_label->set_text(TTRC("Grid"));
+	toolbar->add_child(grid_label);
+	grid_snap_option = memnew(OptionButton);
+	for (const double snap : GRID_SNAPS) {
+		grid_snap_option->add_item(String::num(snap));
+	}
+	grid_snap_option->select(1);
+	grid_snap_option->set_tooltip_text(TTRC("Move and Scale snap to this many metres."));
+	toolbar->add_child(grid_snap_option);
+	Label *rotation_label = memnew(Label);
+	rotation_label->set_text(TTRC("Angle"));
+	toolbar->add_child(rotation_label);
+	rotation_snap_option = memnew(OptionButton);
+	for (const double snap : ROTATION_SNAPS) {
+		rotation_snap_option->add_item(String::num(snap, 0) + String::utf8("°"));
+	}
+	rotation_snap_option->set_tooltip_text(TTRC("Rotate snaps to this angle."));
+	toolbar->add_child(rotation_snap_option);
+	toolbar->add_child(memnew(VSeparator));
+
+	const char *mirror_labels[3] = { TTRC("Mirror X"), TTRC("Mirror Y"), TTRC("Mirror Z") };
+	for (int i = 0; i < 3; i++) {
+		Button *mirror = memnew(Button);
+		mirror->set_text(TTRGET(mirror_labels[i]));
+		mirror->set_tooltip_text(TTRC("Add mirrored copies of the selected parts, flipped across the prop's origin."));
+		mirror->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_mirror_selected).bind(i));
+		toolbar->add_child(mirror);
+	}
+	toolbar->add_child(memnew(VSeparator));
+
+	Button *floor_button = memnew(Button);
+	floor_button->set_text(TTRC("Snap to Floor"));
+	floor_button->set_tooltip_text(TTRC("Drop the selected parts onto the part beneath them, or onto the ground (End)."));
+	floor_button->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_snap_to_floor));
+	toolbar->add_child(floor_button);
+	toolbar->add_child(memnew(VSeparator));
+
+	undo_button = memnew(Button);
+	undo_button->set_text(TTRC("Undo"));
+	undo_button->set_tooltip_text(TTRC("Undo (Ctrl+Z in the viewport)."));
+	undo_button->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_undo));
+	toolbar->add_child(undo_button);
+	redo_button = memnew(Button);
+	redo_button->set_text(TTRC("Redo"));
+	redo_button->set_tooltip_text(TTRC("Redo (Ctrl+Y or Ctrl+Shift+Z in the viewport)."));
+	redo_button->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_redo));
+	toolbar->add_child(redo_button);
+	toolbar->add_child(memnew(VSeparator));
+	new_button = memnew(Button);
+	new_button->set_text(TTRC("New Prop"));
+	new_button->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_new_pressed));
+	toolbar->add_child(new_button);
+	save_button = memnew(Button);
+	save_button->set_text(TTRC("Save Prop"));
+	save_button->set_tooltip_text(TTRC("Write res://props/<id>.json. Changing the ID renames the file."));
+	save_button->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_save_pressed));
+	toolbar->add_child(save_button);
+	apply_button = memnew(Button);
+	apply_button->set_text(TTRC("Apply"));
+	apply_button->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_apply_pressed));
+	apply_button->hide();
+	toolbar->add_child(apply_button);
+	cancel_button = memnew(Button);
+	cancel_button->set_text(TTRC("Cancel"));
+	cancel_button->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::request_cancel));
+	cancel_button->hide();
+	toolbar->add_child(cancel_button);
 
 	status_label = memnew(Label);
 	status_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	add_child(status_label);
 
-	report_tree = memnew(Tree);
-	report_tree->set_columns(3);
-	report_tree->set_hide_root(true);
-	report_tree->set_column_titles_visible(true);
-	report_tree->set_column_title(0, TTRC("File"));
-	report_tree->set_column_title(1, TTRC("Status"));
-	report_tree->set_column_title(2, TTRC("Source / Size"));
-	report_tree->set_column_expand(1, false);
-	report_tree->set_column_custom_minimum_width(1, 120 * EDSCALE);
-	report_tree->set_v_size_flags(SIZE_EXPAND_FILL);
-	report_tree->set_custom_minimum_size(Size2(0, 200) * EDSCALE);
-	add_child(report_tree);
+	// Viewport (left) and inspector (right).
+	HSplitContainer *columns = StudioUI::make_columns();
+	columns->set_v_size_flags(SIZE_EXPAND_FILL);
+	add_child(columns);
 
-	import_dialog = memnew(EditorFileDialog);
-	import_dialog->set_title(TTRC("Import Assets"));
-	import_dialog->set_file_mode(FileDialog::FILE_MODE_OPEN_FILES);
-	import_dialog->set_access(FileDialog::ACCESS_FILESYSTEM);
-	import_dialog->add_filter("*.png, *.jpg, *.jpeg, *.webp, *.svg", TTRC("Images"));
-	import_dialog->add_filter("*.ogg, *.mp3, *.wav", TTRC("Audio"));
-	import_dialog->add_filter("*.ogv", TTRC("Videos"));
-	import_dialog->add_filter("*.gdshader", TTRC("Shaders"));
-	import_dialog->connect("files_selected", callable_mp(this, &StudioAssetsPage::_files_selected));
-	add_child(import_dialog);
+	viewport = memnew(StudioPropViewport);
+	viewport->set_tooltip_text(TTRC("Click a part to select it, Shift+click to add or remove, drag on empty space to box-select. Right-click for the menu; hold the right button and use W A S D, Q / E and Shift to fly; middle-drag orbits; the wheel zooms; F frames the selection."));
+	viewport->connect(SceneStringName(gui_input), callable_mp(this, &StudioAssetsPage::_viewport_input));
+	viewport->set_context_menu_callback(callable_mp(this, &StudioAssetsPage::_context_menu_requested));
+	// The viewport and the box-select overlay share one rect.
+	MarginContainer *viewport_host = memnew(MarginContainer);
+	viewport_host->set_h_size_flags(viewport->get_h_size_flags());
+	viewport_host->set_v_size_flags(viewport->get_v_size_flags());
+	viewport_host->set_stretch_ratio(viewport->get_stretch_ratio());
+	viewport->set_h_size_flags(SIZE_EXPAND_FILL);
+	viewport->set_v_size_flags(SIZE_EXPAND_FILL);
+	viewport_host->add_child(viewport);
+	marquee_overlay = memnew(Control);
+	marquee_overlay->set_mouse_filter(Control::MOUSE_FILTER_IGNORE);
+	marquee_overlay->connect(SceneStringName(draw), callable_mp(this, &StudioAssetsPage::_draw_marquee));
+	viewport_host->add_child(marquee_overlay);
+	columns->add_child(StudioUI::frame(viewport_host));
+
+	context_menu = memnew(PopupMenu);
+	context_menu->connect("id_pressed", callable_mp(this, &StudioAssetsPage::_menu_id_pressed));
+	add_child(context_menu);
+
+	gizmo.setup(viewport, this);
+	selection_box = memnew(MeshInstance3D);
+	selection_box->set_material_override(_make_overlay_material(Color(1, 1, 1), true));
+	selection_box->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+	viewport->get_overlay_root()->add_child(selection_box);
+	pivot_marker = memnew(MeshInstance3D);
+	pivot_marker->set_material_override(_make_overlay_material(Color(1, 1, 1), true));
+	pivot_marker->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+	viewport->get_overlay_root()->add_child(pivot_marker);
+
+	ScrollContainer *scroll = memnew(ScrollContainer);
+	scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
+	scroll->set_v_size_flags(SIZE_EXPAND_FILL);
+	PanelContainer *inspector_frame = StudioUI::frame(scroll);
+	inspector_frame->set_custom_minimum_size(Size2(340, 0) * EDSCALE);
+	columns->add_child(inspector_frame);
+	VBoxContainer *inspector = memnew(VBoxContainer);
+	inspector->set_h_size_flags(SIZE_EXPAND_FILL);
+	scroll->add_child(inspector);
+
+	// The prop.
+	Label *prop_heading = memnew(Label);
+	prop_heading->set_text(TTRC("Prop"));
+	inspector->add_child(prop_heading);
+	GridContainer *prop_grid = memnew(GridContainer);
+	prop_grid->set_columns(2);
+	inspector->add_child(StudioUI::frame(prop_grid));
+	name_edit = memnew(LineEdit);
+	name_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioAssetsPage::_name_changed));
+	_add_row(prop_grid, TTRC("Name"), name_edit);
+	id_edit = memnew(LineEdit);
+	id_edit->set_placeholder(TTRC("From the name, a-z 0-9 _"));
+	id_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioAssetsPage::_id_changed));
+	_add_row(prop_grid, TTRC("ID"), id_edit);
+	id_label = Object::cast_to<Label>(prop_grid->get_child(id_edit->get_index() - 1));
+	tags_edit = memnew(LineEdit);
+	tags_edit->set_placeholder(TTRC("furniture, outdoor, light"));
+	tags_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioAssetsPage::_tags_changed));
+	_add_row(prop_grid, TTRC("Tags"), tags_edit);
+	collision_check = memnew(CheckBox);
+	collision_check->set_text(TTRC("Has Collision"));
+	collision_check->connect(SceneStringName(toggled), callable_mp(this, &StudioAssetsPage::_collision_toggled));
+	_add_row(prop_grid, TTRC("Collision"), collision_check);
+	pivot_option = memnew(OptionButton);
+	for (const char *label : PIVOT_LABELS) {
+		pivot_option->add_item(TTRGET(label));
+	}
+	pivot_option->set_tooltip_text(TTRC("Where the prop's origin sits when it is placed: the bottom centre, the centre, or the centre of the back (+Z) face. The pink cross shows it."));
+	pivot_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioAssetsPage::_pivot_selected));
+	_add_row(prop_grid, TTRC("Pivot"), pivot_option);
+
+	// Parts.
+	Label *parts_heading = memnew(Label);
+	parts_heading->set_text(TTRC("Parts"));
+	inspector->add_child(parts_heading);
+	parts_tree = memnew(Tree);
+	parts_tree->set_hide_root(true);
+	parts_tree->set_custom_minimum_size(Size2(0, 150) * EDSCALE);
+	parts_tree->set_select_mode(Tree::SELECT_MULTI);
+	parts_tree->set_tooltip_text(TTRC("Ctrl or Shift+click to select several parts."));
+	parts_tree->connect("multi_selected", callable_mp(this, &StudioAssetsPage::_tree_multi_selected));
+	inspector->add_child(parts_tree);
+
+	// The selected part.
+	VBoxContainer *part_content = memnew(VBoxContainer);
+	part_box = part_content;
+	inspector->add_child(part_content);
+	Label *part_heading = memnew(Label);
+	part_heading->set_text(TTRC("Selected Part"));
+	part_content->add_child(part_heading);
+	GridContainer *part_grid = memnew(GridContainer);
+	part_grid->set_columns(2);
+	part_content->add_child(StudioUI::frame(part_grid));
+	part_name_edit = memnew(LineEdit);
+	part_name_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioAssetsPage::_part_name_changed));
+	_add_row(part_grid, TTRC("Name"), part_name_edit);
+	shape_label = memnew(Label);
+	_add_row(part_grid, TTRC("Shape"), shape_label);
+
+	const char *group_labels[3] = { TTRC("Position"), TTRC("Rotation"), TTRC("Size (m)") };
+	const double group_min[3] = { -1000, -360, 0.01 };
+	const double group_max[3] = { 1000, 360, 1000 };
+	const double group_step[3] = { 0.01, 0.1, 0.01 };
+	for (int group = 0; group < 3; group++) {
+		HBoxContainer *row = memnew(HBoxContainer);
+		for (int axis = 0; axis < 3; axis++) {
+			SpinBox *spin = memnew(SpinBox);
+			spin->set_min(group_min[group]);
+			spin->set_max(group_max[group]);
+			spin->set_step(group_step[group]);
+			spin->set_h_size_flags(SIZE_EXPAND_FILL);
+			spin->set_prefix(String::chr('X' + axis));
+			spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_vec_changed).bind(group, axis));
+			row->add_child(spin);
+			vec_spins[group][axis] = spin;
+		}
+		_add_row(part_grid, group_labels[group], row);
+	}
+
+	Label *material_heading = memnew(Label);
+	material_heading->set_text(TTRC("Material"));
+	part_content->add_child(material_heading);
+	GridContainer *material_grid = memnew(GridContainer);
+	material_grid->set_columns(2);
+	part_content->add_child(StudioUI::frame(material_grid));
+
+	HBoxContainer *texture_row = memnew(HBoxContainer);
+	texture_edit = memnew(LineEdit);
+	texture_edit->set_h_size_flags(SIZE_EXPAND_FILL);
+	texture_edit->set_placeholder(TTRC("res://props/..."));
+	texture_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioAssetsPage::_texture_text_changed));
+	texture_row->add_child(texture_edit);
+	Button *texture_browse = memnew(Button);
+	texture_browse->set_text(TTRC("Browse..."));
+	texture_browse->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_texture_browse).bind(-1));
+	texture_row->add_child(texture_browse);
+	Button *texture_clear = memnew(Button);
+	texture_clear->set_text(TTRC("Clear"));
+	texture_clear->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_texture_clear).bind(-1));
+	texture_row->add_child(texture_clear);
+	_add_row(material_grid, TTRC("Texture"), texture_row);
+
+	triplanar_check = memnew(CheckBox);
+	triplanar_check->set_text(TTRC("Triplanar UV"));
+	triplanar_check->set_tooltip_text(TTRC("Maps the texture in metres from the part's own space, so resizing a part never stretches it. UV Scale is then tiles per metre."));
+	triplanar_check->connect(SceneStringName(toggled), callable_mp(this, &StudioAssetsPage::_triplanar_toggled));
+	_add_row(material_grid, TTRC("Mapping"), triplanar_check);
+	tint_picker = memnew(ColorPickerButton);
+	tint_picker->set_custom_minimum_size(Size2(0, 24) * EDSCALE);
+	tint_picker->connect("color_changed", callable_mp(this, &StudioAssetsPage::_tint_changed));
+	_add_row(material_grid, TTRC("Tint"), tint_picker);
+	uv_spin = memnew(SpinBox);
+	uv_spin->set_min(0.01);
+	uv_spin->set_max(64);
+	uv_spin->set_step(0.01);
+	uv_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_uv_changed));
+	_add_row(material_grid, TTRC("UV Scale"), uv_spin);
+	roughness_spin = memnew(SpinBox);
+	roughness_spin->set_min(0);
+	roughness_spin->set_max(1);
+	roughness_spin->set_step(0.01);
+	roughness_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_roughness_changed));
+	_add_row(material_grid, TTRC("Roughness"), roughness_spin);
+	emission_picker = memnew(ColorPickerButton);
+	emission_picker->set_custom_minimum_size(Size2(0, 24) * EDSCALE);
+	emission_picker->connect("color_changed", callable_mp(this, &StudioAssetsPage::_emission_color_changed));
+	_add_row(material_grid, TTRC("Emission"), emission_picker);
+	emission_energy_spin = memnew(SpinBox);
+	emission_energy_spin->set_min(0);
+	emission_energy_spin->set_max(16);
+	emission_energy_spin->set_step(0.05);
+	emission_energy_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_emission_energy_changed));
+	_add_row(material_grid, TTRC("Emission Energy"), emission_energy_spin);
+	filter_option = memnew(OptionButton);
+	filter_option->add_item(TTRC("Nearest"));
+	filter_option->add_item(TTRC("Linear"));
+	filter_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioAssetsPage::_filter_selected));
+	_add_row(material_grid, TTRC("Filter"), filter_option);
+
+	// Per-face textures (box and wedge).
+	VBoxContainer *faces_content = memnew(VBoxContainer);
+	faces_box = faces_content;
+	part_content->add_child(faces_content);
+	Label *faces_heading = memnew(Label);
+	faces_heading->set_text(TTRC("Face Textures (override the texture above)"));
+	faces_content->add_child(faces_heading);
+	const char *face_names[7] = { "top", "bottom", "front", "back", "left", "right", "slope" };
+	for (int i = 0; i < 7; i++) {
+		FaceRow face_row;
+		face_row.face = face_names[i];
+		HBoxContainer *row = memnew(HBoxContainer);
+		Label *face_label = memnew(Label);
+		face_label->set_text(String(face_names[i]).capitalize());
+		face_label->set_custom_minimum_size(Size2(60, 0) * EDSCALE);
+		row->add_child(face_label);
+		LineEdit *edit = memnew(LineEdit);
+		edit->set_h_size_flags(SIZE_EXPAND_FILL);
+		edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioAssetsPage::_face_text_changed).bind(i));
+		row->add_child(edit);
+		Button *browse = memnew(Button);
+		browse->set_text(TTRC("..."));
+		browse->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_texture_browse).bind(i));
+		row->add_child(browse);
+		Button *clear = memnew(Button);
+		clear->set_text(TTRC("x"));
+		clear->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_texture_clear).bind(i));
+		row->add_child(clear);
+		faces_content->add_child(row);
+		face_row.row = row;
+		face_row.edit = edit;
+		face_rows.push_back(face_row);
+	}
+
+	texture_dialog = memnew(EditorFileDialog);
+	texture_dialog->set_title(TTRC("Choose a Texture"));
+	texture_dialog->set_file_mode(FileDialog::FILE_MODE_OPEN_FILE);
+	texture_dialog->set_access(FileDialog::ACCESS_RESOURCES);
+	texture_dialog->add_filter("*.png, *.jpg, *.jpeg, *.webp, *.svg", TTRC("Images"));
+	texture_dialog->connect("file_selected", callable_mp(this, &StudioAssetsPage::_texture_selected));
+	add_child(texture_dialog);
+
+	discard_dialog = memnew(ConfirmationDialog);
+	discard_dialog->set_title(TTRC("Unsaved Changes"));
+	discard_dialog->set_ok_button_text(TTRC("Discard"));
+	StudioUI::style_delete_button(discard_dialog->get_ok_button());
+	discard_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioAssetsPage::_discard_confirmed));
+	add_child(discard_dialog);
+
+	_set_mode(StudioGizmo3D::MODE_MOVE);
+	_new_prop();
+	set_process(true);
+	set_process_shortcut_input(true);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The inline-parts window (Phase 2).
+
+void StudioInlinePropDialog::_applied(const Dictionary &p_prop) {
+	hide();
+	if (done_callback.is_valid()) {
+		done_callback.call(p_prop);
+	}
+}
+
+void StudioInlinePropDialog::_cancelled() {
+	hide();
+}
+
+void StudioInlinePropDialog::_close_pressed() {
+	page->request_cancel(); // The window's close button is Cancel.
+}
+
+void StudioInlinePropDialog::edit(const Dictionary &p_prop, const Callable &p_on_apply) {
+	done_callback = p_on_apply;
+	popup_centered_ratio(0.85);
+	page->edit_inline(p_prop, callable_mp(this, &StudioInlinePropDialog::_applied), callable_mp(this, &StudioInlinePropDialog::_cancelled));
+}
+
+StudioInlinePropDialog::StudioInlinePropDialog() {
+	set_title(TTRC("Edit Parts"));
+	set_visible(false);
+	set_exclusive(true);
+	set_min_size(Size2(900, 600) * EDSCALE);
+	PanelContainer *background = memnew(PanelContainer);
+	background->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT);
+	add_child(background);
+	page = memnew(StudioAssetsPage);
+	background->add_child(page);
+	connect("close_requested", callable_mp(this, &StudioInlinePropDialog::_close_pressed));
 }

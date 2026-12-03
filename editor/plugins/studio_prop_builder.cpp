@@ -1,0 +1,766 @@
+#include "studio_prop_builder.h"
+
+#include "core/io/dir_access.h"
+#include "core/io/file_access.h"
+#include "core/io/json.h"
+#include "core/io/resource_loader.h"
+#include "core/math/math_funcs.h"
+#include "scene/3d/mesh_instance_3d.h"
+#include "scene/3d/physics/collision_shape_3d.h"
+#include "scene/3d/physics/static_body_3d.h"
+#include "scene/resources/3d/box_shape_3d.h"
+#include "scene/resources/3d/convex_polygon_shape_3d.h"
+#include "scene/resources/3d/cylinder_shape_3d.h"
+#include "scene/resources/3d/primitive_meshes.h"
+#include "scene/resources/3d/shape_3d.h"
+#include "scene/resources/3d/sphere_shape_3d.h"
+#include "scene/resources/material.h"
+#include "scene/resources/mesh.h"
+#include "scene/resources/packed_scene.h"
+#include "scene/resources/surface_tool.h"
+#include "scene/resources/texture.h"
+
+static constexpr const char *PROP_SHAPES[] = { "box", "wedge", "cylinder", "sphere", "cone", "quad" };
+static constexpr const char *PROP_PIVOTS[] = { "bottom_center", "center", "back_center" };
+static constexpr const char *PROP_FOLDER = "res://props";
+static constexpr double QUAD_THICKNESS = 0.02;
+static constexpr double MIN_PART_SIZE = 0.01;
+
+// ---------------------------------------------------------------------------------------------
+// Reading helpers.
+
+static bool _is_round(const String &p_shape) {
+	return p_shape == "cylinder" || p_shape == "sphere" || p_shape == "cone";
+}
+
+static double _num(const Variant &p_value, double p_default) {
+	return (p_value.get_type() == Variant::INT || p_value.get_type() == Variant::FLOAT) ? double(p_value) : p_default;
+}
+
+static String _str(const Variant &p_value, const String &p_default = String()) {
+	return p_value.get_type() == Variant::STRING ? String(p_value) : p_default;
+}
+
+static Vector3 _read_vec3(const Variant &p_value, const Vector3 &p_default) {
+	if (p_value.get_type() != Variant::ARRAY) {
+		return p_default;
+	}
+	const Array array = p_value;
+	if (array.size() < 3) {
+		return p_default;
+	}
+	return Vector3(_num(array[0], p_default.x), _num(array[1], p_default.y), _num(array[2], p_default.z));
+}
+
+static Array _vec3_array(const Vector3 &p_value) {
+	Array array;
+	array.push_back(Math::snapped(p_value.x, 0.0001));
+	array.push_back(Math::snapped(p_value.y, 0.0001));
+	array.push_back(Math::snapped(p_value.z, 0.0001));
+	return array;
+}
+
+static String _color_text(const Variant &p_value, const String &p_default) {
+	const String text = _str(p_value);
+	if (!text.is_empty() && Color::html_is_valid(text)) {
+		return "#" + Color::html(text).to_html(false);
+	}
+	return p_default;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Vocabulary and data.
+
+PackedStringArray StudioPropBuilder::get_shapes() {
+	PackedStringArray shapes;
+	for (const char *shape : PROP_SHAPES) {
+		shapes.push_back(shape);
+	}
+	return shapes;
+}
+
+PackedStringArray StudioPropBuilder::get_pivot_presets() {
+	PackedStringArray pivots;
+	for (const char *pivot : PROP_PIVOTS) {
+		pivots.push_back(pivot);
+	}
+	return pivots;
+}
+
+PackedStringArray StudioPropBuilder::get_faces(const String &p_shape) {
+	PackedStringArray faces;
+	if (p_shape == "box") {
+		faces.push_back("top");
+		faces.push_back("bottom");
+		faces.push_back("front");
+		faces.push_back("back");
+		faces.push_back("left");
+		faces.push_back("right");
+	} else if (p_shape == "wedge") {
+		faces.push_back("slope");
+		faces.push_back("bottom");
+		faces.push_back("back");
+		faces.push_back("left");
+		faces.push_back("right");
+	}
+	return faces;
+}
+
+Dictionary StudioPropBuilder::default_material() {
+	Dictionary material;
+	material["tint"] = "#ffffff";
+	material["texture_path"] = "";
+	material["triplanar"] = true;
+	material["uv_scale"] = _vec3_array(Vector3(1, 1, 1));
+	material["roughness"] = 0.8;
+	material["emission_color"] = "#000000";
+	material["emission_energy"] = 0.0;
+	material["filter_nearest"] = true;
+	material["face_textures"] = Dictionary();
+	return material;
+}
+
+Dictionary StudioPropBuilder::default_part(const String &p_shape, const String &p_name) {
+	Dictionary part;
+	part["name"] = p_name;
+	part["shape"] = p_shape;
+	part["position"] = _vec3_array(Vector3(0, 0.5, 0));
+	part["rotation_deg"] = _vec3_array(Vector3());
+	part["scale"] = _vec3_array(Vector3(1, 1, 1));
+	part["material"] = default_material();
+	return part;
+}
+
+static Dictionary _normalize_material(const Variant &p_source) {
+	const Dictionary source = p_source.get_type() == Variant::DICTIONARY ? Dictionary(p_source) : Dictionary();
+	Dictionary material;
+	material["tint"] = _color_text(source.get("tint", Variant()), "#ffffff");
+	material["texture_path"] = _str(source.get("texture_path", Variant()));
+	material["triplanar"] = source.get("triplanar", true).booleanize();
+	Vector3 uv = Vector3(1, 1, 1);
+	const Variant uv_value = source.get("uv_scale", Variant());
+	if (uv_value.get_type() == Variant::INT || uv_value.get_type() == Variant::FLOAT) {
+		const double n = uv_value;
+		uv = Vector3(n, n, n);
+	} else {
+		uv = _read_vec3(uv_value, uv);
+	}
+	uv = uv.maxf(0.001);
+	material["uv_scale"] = _vec3_array(uv);
+	material["roughness"] = CLAMP(_num(source.get("roughness", Variant()), 0.8), 0.0, 1.0);
+	material["emission_color"] = _color_text(source.get("emission_color", Variant()), "#000000");
+	material["emission_energy"] = MAX(_num(source.get("emission_energy", Variant()), 0.0), 0.0);
+	material["filter_nearest"] = source.get("filter_nearest", true).booleanize();
+	Dictionary faces;
+	const Variant face_value = source.get("face_textures", Variant());
+	if (face_value.get_type() == Variant::DICTIONARY) {
+		const Dictionary face_source = face_value;
+		const Array face_keys = face_source.keys();
+		for (const Variant &key : face_keys) {
+			const String path = _str(face_source[key]);
+			if (key.get_type() == Variant::STRING && !path.is_empty()) {
+				faces[key] = path;
+			}
+		}
+	}
+	material["face_textures"] = faces;
+	return material;
+}
+
+static Dictionary _normalize_part(const Variant &p_source) {
+	if (p_source.get_type() != Variant::DICTIONARY) {
+		return Dictionary();
+	}
+	const Dictionary source = p_source;
+	String shape = _str(source.get("shape", Variant()));
+	if (!StudioPropBuilder::get_shapes().has(shape)) {
+		shape = "box";
+	}
+	String name = _str(source.get("name", Variant())).strip_edges();
+	if (name.is_empty()) {
+		name = shape.capitalize();
+	}
+	Vector3 size = _read_vec3(source.get("scale", Variant()), Vector3(1, 1, 1)).maxf(MIN_PART_SIZE);
+	if (_is_round(shape)) {
+		size.z = size.x; // Diameter in x and z.
+	}
+	Dictionary part;
+	part["name"] = name;
+	part["shape"] = shape;
+	part["position"] = _vec3_array(_read_vec3(source.get("position", Variant()), Vector3()));
+	part["rotation_deg"] = _vec3_array(_read_vec3(source.get("rotation_deg", Variant()), Vector3()));
+	part["scale"] = _vec3_array(size);
+	part["material"] = _normalize_material(source.get("material", Variant()));
+	return part;
+}
+
+String StudioPropBuilder::slugify(const String &p_text) {
+	String out;
+	bool last_underscore = true;
+	const String lower = p_text.to_lower();
+	for (int i = 0; i < lower.length(); i++) {
+		const char32_t c = lower[i];
+		if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			out += c;
+			last_underscore = false;
+		} else if (!last_underscore) {
+			out += "_";
+			last_underscore = true;
+		}
+	}
+	while (out.ends_with("_")) {
+		out = out.substr(0, out.length() - 1);
+	}
+	return out;
+}
+
+String StudioPropBuilder::path_for_id(const String &p_id) {
+	return String(PROP_FOLDER).path_join(p_id + ".json");
+}
+
+Dictionary StudioPropBuilder::normalize(const Variant &p_data) {
+	if (p_data.get_type() != Variant::DICTIONARY) {
+		return Dictionary();
+	}
+	const Dictionary source = p_data;
+	if (source.get("parts", Variant()).get_type() != Variant::ARRAY) {
+		return Dictionary();
+	}
+	const String id = slugify(_str(source.get("id", Variant())));
+	String name = _str(source.get("name", Variant())).strip_edges();
+	if (name.is_empty()) {
+		name = id.is_empty() ? String("Untitled Prop") : id;
+	}
+	Array tags;
+	Variant tag_value = source.get("tags", Variant());
+	PackedStringArray tag_texts;
+	if (tag_value.get_type() == Variant::STRING) {
+		tag_texts = String(tag_value).split(",");
+	} else if (tag_value.get_type() == Variant::ARRAY) {
+		const Array tag_array = tag_value;
+		for (const Variant &tag : tag_array) {
+			if (tag.get_type() == Variant::STRING) {
+				tag_texts.push_back(tag);
+			}
+		}
+	}
+	for (const String &raw : tag_texts) {
+		const String tag = raw.strip_edges();
+		if (!tag.is_empty() && !tags.has(tag)) {
+			tags.push_back(tag);
+		}
+	}
+	String pivot = _str(source.get("pivot_preset", Variant()));
+	if (!get_pivot_presets().has(pivot)) {
+		pivot = "bottom_center";
+	}
+
+	Dictionary prop;
+	prop["id"] = id;
+	prop["name"] = name;
+	prop["tags"] = tags;
+	prop["pivot_preset"] = pivot;
+	prop["has_collision"] = source.get("has_collision", true).booleanize();
+	Array parts;
+	const Array source_parts = source["parts"];
+	for (const Variant &part : source_parts) {
+		const Dictionary normalized = _normalize_part(part);
+		if (!normalized.is_empty()) {
+			parts.push_back(normalized);
+		}
+	}
+	prop["parts"] = parts;
+	// Keys Studio doesn't edit survive a load and save.
+	const Array source_keys = source.keys();
+	for (const Variant &key : source_keys) {
+		if (!prop.has(key)) {
+			prop[key] = source[key];
+		}
+	}
+	return prop;
+}
+
+Dictionary StudioPropBuilder::read_prop(const String &p_path) {
+	if (!FileAccess::exists(p_path)) {
+		return Dictionary();
+	}
+	Ref<JSON> json;
+	json.instantiate();
+	if (json->parse(FileAccess::get_file_as_string(p_path)) != OK) {
+		return Dictionary();
+	}
+	return normalize(json->get_data());
+}
+
+Error StudioPropBuilder::write_prop(const String &p_path, const Dictionary &p_prop) {
+	const String folder = p_path.get_base_dir();
+	if (!DirAccess::dir_exists_absolute(folder)) {
+		DirAccess::make_dir_recursive_absolute(folder);
+	}
+	Error err = OK;
+	Ref<FileAccess> file = FileAccess::open(p_path, FileAccess::WRITE, &err);
+	if (file.is_null()) {
+		return err != OK ? err : ERR_CANT_CREATE;
+	}
+	if (!file->store_string(JSON::stringify(p_prop, "\t", false) + "\n")) {
+		return ERR_FILE_CANT_WRITE;
+	}
+	return OK;
+}
+
+static void _list_props_in(const String &p_dir, PackedStringArray &r_files, int p_depth) {
+	if (p_depth > 3 || !DirAccess::dir_exists_absolute(p_dir)) {
+		return;
+	}
+	PackedStringArray files = DirAccess::get_files_at(p_dir);
+	files.sort();
+	for (const String &file : files) {
+		const String extension = file.get_extension().to_lower();
+		const String path = p_dir.path_join(file);
+		if (extension == "glb" || (extension == "json" && !StudioPropBuilder::read_prop(path).is_empty())) {
+			r_files.push_back(path);
+		}
+	}
+	PackedStringArray dirs = DirAccess::get_directories_at(p_dir);
+	dirs.sort();
+	for (const String &dir : dirs) {
+		if (!dir.begins_with(".")) {
+			_list_props_in(p_dir.path_join(dir), r_files, p_depth + 1);
+		}
+	}
+}
+
+PackedStringArray StudioPropBuilder::list_prop_files() {
+	PackedStringArray files;
+	_list_props_in(PROP_FOLDER, files, 0);
+	return files;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Geometry.
+
+Transform3D StudioPropBuilder::part_transform(const Dictionary &p_part) {
+	const Vector3 rotation = _read_vec3(p_part.get("rotation_deg", Variant()), Vector3());
+	const Basis basis = Basis::from_euler(Vector3(Math::deg_to_rad(rotation.x), Math::deg_to_rad(rotation.y), Math::deg_to_rad(rotation.z)));
+	return Transform3D(basis, _read_vec3(p_part.get("position", Variant()), Vector3()));
+}
+
+Vector3 StudioPropBuilder::part_size(const Dictionary &p_part) {
+	Vector3 size = _read_vec3(p_part.get("scale", Variant()), Vector3(1, 1, 1)).maxf(MIN_PART_SIZE);
+	const String shape = _str(p_part.get("shape", Variant()), "box");
+	if (_is_round(shape)) {
+		size.z = size.x;
+	} else if (shape == "quad") {
+		size.z = QUAD_THICKNESS;
+	}
+	return size;
+}
+
+AABB StudioPropBuilder::part_local_aabb(const Dictionary &p_part) {
+	const Vector3 size = part_size(p_part);
+	return AABB(-size * 0.5, size);
+}
+
+AABB StudioPropBuilder::prop_bounds(const Dictionary &p_prop) {
+	AABB bounds;
+	bool any = false;
+	const Variant parts = p_prop.get("parts", Variant());
+	if (parts.get_type() != Variant::ARRAY) {
+		return bounds;
+	}
+	const Array part_array = parts;
+	for (const Variant &part_value : part_array) {
+		if (part_value.get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		const Dictionary part = part_value;
+		const AABB box = part_transform(part).xform(part_local_aabb(part));
+		if (any) {
+			bounds.merge_with(box);
+		} else {
+			bounds = box;
+			any = true;
+		}
+	}
+	return bounds;
+}
+
+Vector3 StudioPropBuilder::pivot_point(const Dictionary &p_prop) {
+	const AABB bounds = prop_bounds(p_prop);
+	const Vector3 center = bounds.get_center();
+	const String pivot = _str(p_prop.get("pivot_preset", Variant()), "bottom_center");
+	if (pivot == "center") {
+		return center;
+	}
+	if (pivot == "back_center") {
+		return Vector3(center.x, center.y, bounds.position.z + bounds.size.z); // The +Z face; props face -Z.
+	}
+	return Vector3(center.x, bounds.position.y, center.z);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Meshes, materials and collision shapes.
+
+static Ref<StandardMaterial3D> _make_material(const Dictionary &p_material, const String &p_texture_override, bool p_double_sided) {
+	Ref<StandardMaterial3D> mat;
+	mat.instantiate();
+	mat->set_albedo(Color::html(_str(p_material.get("tint", Variant()), "#ffffff")));
+	const String texture_path = p_texture_override.is_empty() ? _str(p_material.get("texture_path", Variant())) : p_texture_override;
+	if (!texture_path.is_empty() && ResourceLoader::exists(texture_path)) {
+		Ref<Texture2D> texture = ResourceLoader::load(texture_path);
+		if (texture.is_valid()) {
+			mat->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, texture);
+		}
+	}
+	if (p_material.get("triplanar", true).booleanize()) {
+		mat->set_flag(BaseMaterial3D::FLAG_UV1_USE_TRIPLANAR, true);
+		mat->set_uv1_triplanar_blend_sharpness(4.0);
+	}
+	mat->set_uv1_scale(_read_vec3(p_material.get("uv_scale", Variant()), Vector3(1, 1, 1)));
+	mat->set_roughness(_num(p_material.get("roughness", Variant()), 0.8));
+	const double energy = _num(p_material.get("emission_energy", Variant()), 0.0);
+	if (energy > 0.0) {
+		mat->set_feature(BaseMaterial3D::FEATURE_EMISSION, true);
+		mat->set_emission(Color::html(_str(p_material.get("emission_color", Variant()), "#000000")));
+		mat->set_emission_energy_multiplier(energy);
+	}
+	mat->set_texture_filter(p_material.get("filter_nearest", true).booleanize() ? BaseMaterial3D::TEXTURE_FILTER_NEAREST_WITH_MIPMAPS : BaseMaterial3D::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS);
+	if (p_double_sided) {
+		mat->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+	}
+	return mat;
+}
+
+static Ref<StandardMaterial3D> _make_debug_material(const Color &p_color) {
+	Ref<StandardMaterial3D> mat;
+	mat.instantiate();
+	mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+	mat->set_albedo(p_color);
+	mat->set_flag(BaseMaterial3D::FLAG_DISABLE_DEPTH_TEST, true);
+	return mat;
+}
+
+static Ref<Mesh> _make_simple_mesh(const String &p_shape, const Vector3 &p_size) {
+	if (p_shape == "cylinder" || p_shape == "cone") {
+		Ref<CylinderMesh> cylinder;
+		cylinder.instantiate();
+		cylinder->set_top_radius(p_shape == "cone" ? 0.0 : p_size.x * 0.5);
+		cylinder->set_bottom_radius(p_size.x * 0.5);
+		cylinder->set_height(p_size.y);
+		cylinder->set_radial_segments(24);
+		cylinder->set_rings(1);
+		return cylinder;
+	}
+	if (p_shape == "sphere") {
+		Ref<SphereMesh> sphere;
+		sphere.instantiate();
+		sphere->set_radius(p_size.x * 0.5);
+		sphere->set_height(p_size.y);
+		sphere->set_radial_segments(24);
+		sphere->set_rings(12);
+		return sphere;
+	}
+	if (p_shape == "quad") {
+		Ref<QuadMesh> quad;
+		quad.instantiate();
+		quad->set_size(Vector2(p_size.x, p_size.y));
+		return quad;
+	}
+	Ref<BoxMesh> box;
+	box.instantiate();
+	box->set_size(p_size);
+	return box;
+}
+
+// One surface for the face p_verts (3 or 4 corners, any winding; the winding is fixed to face p_normal).
+// UVs are in metres across the face, so UV Scale means tiles per metre like the triplanar mapping does.
+static void _add_face(const Ref<ArrayMesh> &p_mesh, const Vector<Vector3> &p_verts, const Vector3 &p_normal) {
+	const Vector3 normal = p_normal.normalized();
+	const int drop = normal.abs().max_axis_index();
+	const real_t sign = normal[drop] > 0 ? 1.0 : -1.0;
+	Ref<SurfaceTool> tool;
+	tool.instantiate();
+	tool->begin(Mesh::PRIMITIVE_TRIANGLES);
+	for (int i = 1; i + 1 < p_verts.size(); i++) {
+		Vector3 tri[3] = { p_verts[0], p_verts[i], p_verts[i + 1] };
+		if ((tri[2] - tri[0]).cross(tri[1] - tri[0]).dot(normal) < 0) {
+			SWAP(tri[1], tri[2]);
+		}
+		for (int k = 0; k < 3; k++) {
+			Vector2 uv;
+			if (drop == 0) {
+				uv = Vector2(-sign * tri[k].z, -tri[k].y);
+			} else if (drop == 1) {
+				uv = Vector2(tri[k].x, sign * tri[k].z);
+			} else {
+				uv = Vector2(sign * tri[k].x, -tri[k].y);
+			}
+			tool->set_normal(normal);
+			tool->set_uv(uv);
+			tool->add_vertex(tri[k]);
+		}
+	}
+	tool->commit(p_mesh);
+}
+
+// A box or wedge with one surface per face, in get_faces() order, so each face can have its own texture.
+static Ref<ArrayMesh> _make_faceted_mesh(const String &p_shape, const Vector3 &p_size) {
+	Ref<ArrayMesh> mesh;
+	mesh.instantiate();
+	const Vector3 h = p_size * 0.5;
+	if (p_shape == "box") {
+		struct BoxFace {
+			int axis;
+			int sign;
+		};
+		// top, bottom, front (-Z), back (+Z), left (-X), right (+X): same order as get_faces("box").
+		const BoxFace box_faces[6] = { { 1, 1 }, { 1, -1 }, { 2, -1 }, { 2, 1 }, { 0, -1 }, { 0, 1 } };
+		for (const BoxFace &face : box_faces) {
+			const int b = (face.axis + 1) % 3;
+			const int c = (face.axis + 2) % 3;
+			Vector3 normal;
+			normal[face.axis] = face.sign;
+			Vector<Vector3> verts;
+			const int corners[4][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, 1 } };
+			for (const int(&corner)[2] : corners) {
+				Vector3 v;
+				v[face.axis] = face.sign * h[face.axis];
+				v[b] = corner[0] * h[b];
+				v[c] = corner[1] * h[c];
+				verts.push_back(v);
+			}
+			_add_face(mesh, verts, normal);
+		}
+		return mesh;
+	}
+	// Wedge: a ramp rising toward +Z. Order: slope, bottom, back, left, right.
+	Vector<Vector3> slope = { Vector3(-h.x, -h.y, -h.z), Vector3(h.x, -h.y, -h.z), Vector3(h.x, h.y, h.z), Vector3(-h.x, h.y, h.z) };
+	_add_face(mesh, slope, Vector3(0, p_size.z, -p_size.y));
+	Vector<Vector3> bottom = { Vector3(-h.x, -h.y, -h.z), Vector3(h.x, -h.y, -h.z), Vector3(h.x, -h.y, h.z), Vector3(-h.x, -h.y, h.z) };
+	_add_face(mesh, bottom, Vector3(0, -1, 0));
+	Vector<Vector3> back = { Vector3(-h.x, -h.y, h.z), Vector3(h.x, -h.y, h.z), Vector3(h.x, h.y, h.z), Vector3(-h.x, h.y, h.z) };
+	_add_face(mesh, back, Vector3(0, 0, 1));
+	Vector<Vector3> left = { Vector3(-h.x, -h.y, -h.z), Vector3(-h.x, -h.y, h.z), Vector3(-h.x, h.y, h.z) };
+	_add_face(mesh, left, Vector3(-1, 0, 0));
+	Vector<Vector3> right = { Vector3(h.x, -h.y, -h.z), Vector3(h.x, -h.y, h.z), Vector3(h.x, h.y, h.z) };
+	_add_face(mesh, right, Vector3(1, 0, 0));
+	return mesh;
+}
+
+static Ref<Shape3D> _make_shape(const String &p_shape, const Vector3 &p_size, const Ref<Mesh> &p_mesh) {
+	if (p_shape == "box" || p_shape == "quad") {
+		Ref<BoxShape3D> box;
+		box.instantiate();
+		box->set_size(p_size);
+		return box;
+	}
+	if (p_shape == "cylinder") {
+		Ref<CylinderShape3D> cylinder;
+		cylinder.instantiate();
+		cylinder->set_radius(p_size.x * 0.5);
+		cylinder->set_height(p_size.y);
+		return cylinder;
+	}
+	if (p_shape == "sphere" && Math::abs(p_size.x - p_size.y) < 0.001) {
+		Ref<SphereShape3D> sphere;
+		sphere.instantiate();
+		sphere->set_radius(p_size.x * 0.5);
+		return sphere;
+	}
+	return p_mesh->create_convex_shape(true, false); // Wedge, cone, squashed sphere.
+}
+
+// ---------------------------------------------------------------------------------------------
+// Building.
+
+Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_options) {
+	const Dictionary prop = normalize(p_prop);
+	Node3D *root = memnew(Node3D);
+	root->set_name("Prop");
+	if (prop.is_empty()) {
+		return root;
+	}
+	Node3D *content = memnew(Node3D);
+	content->set_name("Parts");
+	if (p_options.apply_pivot) {
+		content->set_position(-pivot_point(prop));
+	}
+	root->add_child(content);
+
+	const bool has_collision = prop["has_collision"];
+	StaticBody3D *body = nullptr;
+	Node3D *debug_root = nullptr;
+	const Array parts = prop["parts"];
+	for (int i = 0; i < parts.size(); i++) {
+		const Dictionary part = parts[i];
+		const String shape = part["shape"];
+		const Vector3 size = part_size(part);
+		const Transform3D xf = part_transform(part);
+		const Dictionary material = part["material"];
+		const Dictionary face_textures = material["face_textures"];
+		const PackedStringArray faces = get_faces(shape);
+
+		bool has_face_texture = false;
+		for (const String &face : faces) {
+			has_face_texture = has_face_texture || !_str(face_textures.get(face, Variant())).is_empty();
+		}
+		const bool faceted = shape == "wedge" || (shape == "box" && has_face_texture);
+		Ref<Mesh> mesh = faceted ? Ref<Mesh>(_make_faceted_mesh(shape, size)) : _make_simple_mesh(shape, size);
+
+		MeshInstance3D *instance = memnew(MeshInstance3D);
+		instance->set_name(String(part["name"]));
+		instance->set_mesh(mesh);
+		instance->set_transform(xf);
+		instance->set_meta("part_index", i);
+		content->add_child(instance, true);
+		const Ref<StandardMaterial3D> base = _make_material(material, String(), shape == "quad");
+		if (faceted) {
+			for (int s = 0; s < faces.size(); s++) {
+				const String override_path = _str(face_textures.get(faces[s], Variant()));
+				instance->set_surface_override_material(s, override_path.is_empty() ? base : _make_material(material, override_path, false));
+			}
+		} else {
+			instance->set_surface_override_material(0, base);
+		}
+
+		if (has_collision && (p_options.collision || p_options.wireframe)) {
+			Ref<Shape3D> shape_resource = _make_shape(shape, size, mesh);
+			if (p_options.collision && shape_resource.is_valid()) {
+				if (!body) {
+					body = memnew(StaticBody3D);
+					body->set_name("Collision");
+					content->add_child(body);
+				}
+				CollisionShape3D *collision_shape = memnew(CollisionShape3D);
+				collision_shape->set_shape(shape_resource);
+				collision_shape->set_transform(xf);
+				body->add_child(collision_shape, true);
+			}
+			if (p_options.wireframe && shape_resource.is_valid()) {
+				if (!debug_root) {
+					debug_root = memnew(Node3D);
+					debug_root->set_name("CollisionDebug");
+					content->add_child(debug_root);
+				}
+				MeshInstance3D *lines = memnew(MeshInstance3D);
+				lines->set_mesh(shape_resource->get_debug_mesh());
+				lines->set_material_override(_make_debug_material(Color(0.25, 1.0, 0.45)));
+				lines->set_transform(xf);
+				lines->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+				debug_root->add_child(lines);
+			}
+		}
+	}
+	return root;
+}
+
+Node3D *StudioPropBuilder::build_glb(const String &p_path, bool p_wireframe) {
+	Ref<PackedScene> scene = ResourceLoader::load(p_path);
+	if (scene.is_null()) {
+		return nullptr;
+	}
+	Node *instance = scene->instantiate();
+	if (!instance) {
+		return nullptr;
+	}
+	Node3D *root = Object::cast_to<Node3D>(instance);
+	if (!root) {
+		root = memnew(Node3D);
+		root->add_child(instance);
+	}
+	if (p_wireframe) {
+		const AABB bounds = node_bounds(root);
+		if (bounds.size != Vector3()) {
+			Ref<BoxShape3D> box; // glTF has no collision of its own, so the wireframe is the bounding box.
+			box.instantiate();
+			box->set_size(bounds.size);
+			Node3D *debug_root = memnew(Node3D);
+			debug_root->set_name("CollisionDebug");
+			MeshInstance3D *lines = memnew(MeshInstance3D);
+			lines->set_mesh(box->get_debug_mesh());
+			lines->set_material_override(_make_debug_material(Color(0.25, 1.0, 0.45)));
+			lines->set_position(bounds.get_center());
+			lines->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+			debug_root->add_child(lines);
+			root->add_child(debug_root);
+		}
+	}
+	return root;
+}
+
+static void _gather_bounds(Node *p_node, const Transform3D &p_xf, AABB &r_box, bool &r_any) {
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		Node *child = p_node->get_child(i);
+		if (String(child->get_name()) == "CollisionDebug") {
+			continue;
+		}
+		Transform3D xf = p_xf;
+		if (Node3D *child_3d = Object::cast_to<Node3D>(child)) {
+			xf = p_xf * child_3d->get_transform();
+		}
+		if (MeshInstance3D *instance = Object::cast_to<MeshInstance3D>(child)) {
+			if (instance->get_mesh().is_valid()) {
+				const AABB box = xf.xform(instance->get_aabb());
+				if (r_any) {
+					r_box.merge_with(box);
+				} else {
+					r_box = box;
+					r_any = true;
+				}
+			}
+		}
+		_gather_bounds(child, xf, r_box, r_any);
+	}
+}
+
+AABB StudioPropBuilder::node_bounds(Node3D *p_root) {
+	AABB bounds;
+	bool any = false;
+	if (p_root) {
+		_gather_bounds(p_root, Transform3D(), bounds, any);
+	}
+	return bounds;
+}
+
+String StudioPropBuilder::resolve_prop_id(const String &p_id) {
+	if (p_id.is_empty()) {
+		return String();
+	}
+	const PackedStringArray files = list_prop_files();
+	for (const String &path : files) {
+		if (path.get_file().get_basename() == p_id) {
+			return path;
+		}
+	}
+	return String();
+}
+
+Node3D *StudioPropBuilder::build_by_id(const String &p_id, const Options &p_options) {
+	const String path = resolve_prop_id(p_id);
+	if (path.is_empty()) {
+		return nullptr;
+	}
+	if (path.get_extension().to_lower() == "glb") {
+		return build_glb(path, p_options.wireframe);
+	}
+	return build(read_prop(path), p_options);
+}
+
+AABB StudioPropBuilder::bounds_by_id(const String &p_id) {
+	const String path = resolve_prop_id(p_id);
+	if (path.is_empty()) {
+		return AABB();
+	}
+	if (path.get_extension().to_lower() == "glb") {
+		Node3D *node = build_glb(path, false);
+		const AABB bounds = node_bounds(node);
+		if (node) {
+			memdelete(node);
+		}
+		return bounds;
+	}
+	const Dictionary prop = read_prop(path);
+	AABB bounds = prop_bounds(prop);
+	bounds.position -= pivot_point(prop);
+	return bounds;
+}

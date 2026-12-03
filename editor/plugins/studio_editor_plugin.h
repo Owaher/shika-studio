@@ -41,8 +41,8 @@ class Label;
 class LineEdit;
 class OptionButton;
 class PanelContainer;
+class StudioAssetsPage;
 class StudioCharactersPage;
-class StudioCutscenesPage;
 class StudioDatabasePage;
 class StudioDialogueEditor;
 class StudioEventsPage;
@@ -69,6 +69,11 @@ HSplitContainer *make_columns();
 // Red text for a Delete button (including a ConfirmationDialog's OK button that deletes).
 void style_delete_button(Button *p_button);
 } // namespace StudioUI
+
+// The installment folders "Initialize Installment" creates (shown in Database > Raw Assets).
+namespace StudioInstallment {
+PackedStringArray get_folders();
+} // namespace StudioInstallment
 
 // Universal doors (see STUDIO_SPEC.md, "Universal doors"), shared by the Story, Maps and Play tabs.
 namespace StudioDoors {
@@ -183,8 +188,7 @@ class StudioEditorPlugin : public EditorPlugin {
 		PAGE_DATABASE,
 		PAGE_CHARACTERS,
 		PAGE_ASSETS,
-		PAGE_CUTSCENES,
-		PAGE_PLAY,
+		PAGE_PLAY, // Milestone 3: the Cutscenes tab is now Database > Cutscene Videos.
 		PAGE_MAX,
 	};
 
@@ -204,8 +208,8 @@ class StudioEditorPlugin : public EditorPlugin {
 	LineEdit *installment_id_edit = nullptr;
 	Button *initialize_button = nullptr;
 
-	// Assets page: one status line per installment folder.
-	Vector<Label *> folder_status_labels;
+	// Assets page: the 3D Prop Maker.
+	StudioAssetsPage *assets_page = nullptr;
 
 	// Characters page: two sub-tabs, Cast (the Character & Sprite Setup editor, characters.json) and
 	// NPC Generator (npc_presets.json).
@@ -228,8 +232,6 @@ class StudioEditorPlugin : public EditorPlugin {
 	// Database page: Flags, Counters, Items, Quests and Mood Presets (res://data).
 	StudioDatabasePage *database_page = nullptr;
 
-	// Cutscenes page: the .ogv videos in res://cutscenes and their settings.
-	StudioCutscenesPage *cutscenes_page = nullptr;
 
 	// Play page: in-editor playtest of scenes, maps and dialogue.
 	StudioPlayPage *play_page = nullptr;
@@ -248,14 +250,16 @@ class StudioEditorPlugin : public EditorPlugin {
 	void _distraction_free_mode_changed(bool p_enabled);
 	void _apply_studio_docks();
 
-	Control *_create_assets_page();
+	void _open_prop_in_maker(const String &p_path);
 	void _refresh_installment_view();
 	void _initialize_installment();
 	void _installment_id_submitted(const String &p_text);
-	void _open_project_folder();
 	void _open_dialogue(const String &p_key);
 	void _edit_event_from_trigger(const String &p_event_id, const String &p_legacy_dialogue);
 	bool _is_area_unsaved(const String &p_path) const;
+
+protected:
+	void _notification(int p_what);
 
 public:
 	virtual String get_plugin_name() const override { return TTRC("Studio"); }

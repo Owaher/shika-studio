@@ -1,0 +1,1273 @@
+#include "studio_scene3d_builder.h"
+
+#include "core/io/file_access.h"
+#include "core/io/image.h"
+#include "core/io/json.h"
+#include "core/math/math_funcs.h"
+#include "editor/plugins/studio_prop_builder.h"
+#include "editor/plugins/studio_weather_3d.h"
+#include "scene/3d/camera_3d.h"
+#include "scene/3d/light_3d.h"
+#include "scene/3d/mesh_instance_3d.h"
+#include "scene/3d/physics/area_3d.h"
+#include "scene/3d/physics/collision_shape_3d.h"
+#include "scene/3d/sprite_3d.h"
+#include "scene/3d/world_environment.h"
+#include "scene/resources/3d/box_shape_3d.h"
+#include "scene/resources/3d/primitive_meshes.h"
+#include "scene/resources/image_texture.h"
+#include "scene/resources/immediate_mesh.h"
+#include "scene/resources/material.h"
+#include "core/io/resource_loader.h"
+
+static constexpr double SPRITE_PIXEL_SIZE = 0.01;
+static constexpr int PLACEHOLDER_WIDTH = 100;
+static constexpr int PLACEHOLDER_HEIGHT = 180;
+
+Vector3 StudioScene3D::get_vec3(const Dictionary &p_dict, const String &p_key, const Vector3 &p_default) {
+	const Variant value = p_dict.get(p_key, Variant());
+	if (value.get_type() == Variant::ARRAY) {
+		const Array array = value;
+		if (array.size() >= 3) {
+			return Vector3(double(array[0]), double(array[1]), double(array[2]));
+		}
+	}
+	return p_default;
+}
+
+void StudioScene3D::set_vec3(Dictionary &r_dict, const String &p_key, const Vector3 &p_value) {
+	Array array;
+	array.push_back(Math::snapped(p_value.x, 0.0001));
+	array.push_back(Math::snapped(p_value.y, 0.0001));
+	array.push_back(Math::snapped(p_value.z, 0.0001));
+	r_dict[p_key] = array;
+}
+
+static Array _vec_array(const Vector3 &p_value) {
+	Array array;
+	array.push_back(p_value.x);
+	array.push_back(p_value.y);
+	array.push_back(p_value.z);
+	return array;
+}
+
+static Basis _euler_basis(const Vector3 &p_degrees) {
+	return Basis::from_euler(Vector3(Math::deg_to_rad(p_degrees.x), Math::deg_to_rad(p_degrees.y), Math::deg_to_rad(p_degrees.z)));
+}
+
+bool StudioScene3D::is_box_kind(const String &p_kind) {
+	return p_kind == "trigger_3d" || p_kind == "crowd_zone_3d";
+}
+
+bool StudioScene3D::has_inline_prop(const Dictionary &p_object) {
+	if (!String(p_object.get("prop_id", "")).is_empty()) {
+		return false;
+	}
+	const Variant prop = p_object.get("prop", Variant());
+	return prop.get_type() == Variant::DICTIONARY && Dictionary(prop).get("parts", Variant()).get_type() == Variant::ARRAY;
+}
+
+bool StudioScene3D::is_3d(const Dictionary &p_scene) {
+	return String(p_scene.get("world", "")) == "3d";
+}
+
+Transform3D StudioScene3D::item_transform(const Dictionary &p_item) {
+	return Transform3D(_euler_basis(get_vec3(p_item, "rotation_deg")), get_vec3(p_item, "position"));
+}
+
+static bool _is_sprite_kind(const String &p_kind) {
+	return p_kind == "sprite_2d" || p_kind == "npc" || p_kind == "player_spawn";
+}
+
+Transform3D StudioScene3D::object_transform(const Dictionary &p_object) {
+	Transform3D xf = item_transform(p_object);
+	if (!is_box_kind(String(p_object.get("kind", "")))) {
+		xf.basis = xf.basis * Basis::from_scale(get_vec3(p_object, "scale", Vector3(1, 1, 1)));
+	}
+	return xf;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Defaults and normalizing.
+
+Dictionary StudioScene3D::default_object(const String &p_kind) {
+	Dictionary object;
+	object["id"] = "";
+	object["kind"] = p_kind;
+	if (p_kind == "prop_3d") {
+		object["name"] = "Prop";
+		object["prop_id"] = "";
+	} else if (p_kind == "trigger_3d") {
+		object["name"] = "Trigger";
+		object["trigger_type"] = "event";
+		object["activation"] = "touch"; // Milestone 3: "touch" or "action" (the interact key).
+		object["once"] = true; // Milestone 3: event triggers run once per playtest unless this is off.
+		object["event_id"] = "";
+		object["target_scene"] = "";
+		object["door_id"] = "";
+		object["target_door"] = "";
+		object["target_position"] = _vec_array(Vector3()); // Exits into a 3D area with no target_door.
+		object["attach_to"] = ""; // Milestone 3 QoL: an object ID (or "player") the volume moves with in Play.
+		object["display_name"] = ""; // Phase 2: the 3D hover nameplate.
+		object["locked"] = false; // Phase 2, exits: shows locked_message instead of leaving.
+		object["locked_message"] = "";
+		object["transition_video"] = ""; // Phase 2, exits: an .ogv played before the area changes.
+	} else if (p_kind == "crowd_zone_3d") {
+		object["name"] = "Crowd Zone";
+		object["pool"] = ""; // An NPC preset pool.
+		object["density"] = 6; // 0-20 walkers.
+		object["behavior"] = "pass_through"; // Or "stroll_pause".
+	} else {
+		object["name"] = p_kind == "npc" ? "NPC" : (p_kind == "player_spawn" ? "Player" : "Sprite");
+		if (p_kind == "npc") {
+			object["character_id"] = "";
+			// Milestone 3 QoL: talking to the NPC (the interact key within interact_radius metres) runs event_id,
+			// wherever it has walked. once: only the first time.
+			object["event_id"] = "";
+			object["interact_radius"] = 1.2;
+			object["once"] = false;
+			object["display_name"] = ""; // Phase 2: the hover nameplate (else the character's Display Name).
+			object["facing"] = "down"; // Phase 2: down / up / left / right (side sheets only use left / right).
+			object["passable"] = true; // Phase 2: false blocks the player.
+		} else if (p_kind == "player_spawn") {
+			object["character_id"] = ""; // Phase 2: the player's character (empty: the first in characters.json).
+		}
+		object["texture_path"] = "";
+		object["billboard_mode"] = "fixed_y";
+		object["filter_nearest"] = true;
+		object["pixel_size"] = SPRITE_PIXEL_SIZE;
+	}
+	object["position"] = _vec_array(Vector3());
+	object["rotation_deg"] = _vec_array(Vector3());
+	if (p_kind == "trigger_3d") {
+		object["size"] = _vec_array(Vector3(1, 2, 1));
+	} else if (p_kind == "crowd_zone_3d") {
+		object["size"] = _vec_array(Vector3(6, 2, 3));
+	} else {
+		object["scale"] = _vec_array(Vector3(1, 1, 1));
+	}
+	return object;
+}
+
+Dictionary StudioScene3D::default_light(const String &p_type) {
+	Dictionary light;
+	light["name"] = p_type == "directional" ? "Sun" : (p_type == "spot" ? "Spot Light" : "Light");
+	light["type"] = p_type;
+	light["position"] = _vec_array(p_type == "directional" ? Vector3(0, 5, 0) : Vector3(0, 3, 0));
+	light["rotation_deg"] = _vec_array(p_type == "omni" ? Vector3() : Vector3(-50, -30, 0));
+	light["color"] = "#ffffff";
+	light["energy"] = 1.0;
+	light["range"] = 8.0;
+	light["spot_angle"] = 45.0;
+	light["shadow_enabled"] = p_type == "directional";
+	light["id"] = ""; // Phase 2: set_light targets lights by ID.
+	if (p_type == "spot") {
+		light["god_ray"] = false; // Phase 2: a translucent cone along the beam.
+		light["ray_opacity"] = 0.25;
+	}
+	return light;
+}
+
+Dictionary StudioScene3D::default_marker(const String &p_id, const Transform3D &p_from, real_t p_fov) {
+	Dictionary marker;
+	marker["id"] = p_id;
+	marker["name"] = p_id;
+	set_vec3(marker, "position", p_from.origin);
+	const Vector3 euler = p_from.basis.orthonormalized().get_euler();
+	set_vec3(marker, "rotation_deg", Vector3(Math::rad_to_deg(euler.x), Math::rad_to_deg(euler.y), Math::rad_to_deg(euler.z)));
+	marker["fov"] = p_fov;
+	return marker;
+}
+
+// Adds every key of p_defaults that p_target doesn't have.
+static void _fill_defaults(Dictionary &r_target, const Dictionary &p_defaults) {
+	const Array keys = p_defaults.keys();
+	for (const Variant &key : keys) {
+		if (!r_target.has(key)) {
+			r_target[key] = p_defaults[key];
+		}
+	}
+}
+
+static Dictionary _default_camera() {
+	Dictionary camera;
+	camera["position"] = _vec_array(Vector3(0, 1.6, 9));
+	camera["rotation_deg"] = _vec_array(Vector3(-4, 0, 0));
+	camera["fov"] = 30.0;
+	camera["markers"] = Array();
+	return camera;
+}
+
+static Dictionary _default_environment() {
+	Dictionary fog;
+	fog["enabled"] = false;
+	fog["mode"] = "exponential";
+	fog["color"] = "#8a8f9a";
+	fog["density"] = 0.02;
+	fog["start"] = 8.0;
+	fog["end"] = 40.0;
+	Dictionary environment;
+	environment["background_color"] = "#2a2f3d";
+	environment["ambient_color"] = "#a0a8c0";
+	environment["ambient_energy"] = 0.6;
+	environment["fog"] = fog;
+	return environment;
+}
+
+Dictionary StudioScene3D::default_scene(const String &p_id, const String &p_title) {
+	Dictionary scene;
+	scene["schema_version"] = 2;
+	scene["world"] = "3d";
+	scene["id"] = p_id;
+	scene["title"] = p_title;
+	scene["chapter"] = 1;
+	scene["music"] = "";
+	scene["movement"] = "side";
+	scene["sprite_sheet"] = "auto";
+	scene["walk_speed"] = 4.2;
+	scene["floor_height"] = 0.0;
+	scene["weather_preset"] = "none";
+	scene["weather_intensity"] = 1.0;
+	scene["camera_follow_player"] = true;
+	scene["use_bounds"] = false;
+	scene["bounds_min"] = _vec_array(Vector3(-10, -1, -10));
+	scene["bounds_max"] = _vec_array(Vector3(10, 10, 10));
+	scene["camera"] = _default_camera();
+	scene["environment"] = _default_environment();
+	Array lights;
+	lights.push_back(default_light("directional"));
+	scene["lights"] = lights;
+	scene["objects"] = Array();
+	return scene;
+}
+
+Dictionary StudioScene3D::default_map(const String &p_id, const String &p_title) {
+	Dictionary map = default_scene(p_id, p_title);
+	map["movement"] = "free";
+	Dictionary camera = map["camera"];
+	camera["position"] = _vec_array(Vector3(0, 12, 10));
+	camera["rotation_deg"] = _vec_array(Vector3(-50, 0, 0));
+	camera["fov"] = 40.0;
+	map["camera"] = camera;
+	return map;
+}
+
+Dictionary StudioScene3D::normalize(const Dictionary &p_scene) {
+	Dictionary scene = p_scene;
+	scene["world"] = "3d";
+	if (!scene.has("schema_version") || int(scene["schema_version"]) < 2) {
+		scene["schema_version"] = 2;
+	}
+	if (!scene.has("id")) {
+		scene["id"] = "";
+	}
+	if (!scene.has("title")) {
+		scene["title"] = "";
+	}
+	if (!scene.has("chapter")) {
+		scene["chapter"] = 1;
+	}
+	if (!scene.has("music")) {
+		scene["music"] = "";
+	}
+	// Milestone 3: "side" moves the player along X only, "free" on X and Z (3D maps default to free).
+	const String movement = String(scene.get("movement", "side"));
+	scene["movement"] = movement == "free" ? "free" : "side";
+	// Milestone 3 QoL: which character sheet the player and NPCs use, and the player's walking speed (m/s).
+	const String sprite_sheet = String(scene.get("sprite_sheet", "auto"));
+	scene["sprite_sheet"] = (sprite_sheet == "side" || sprite_sheet == "rpg") ? sprite_sheet : String("auto");
+	const Variant walk_speed = scene.get("walk_speed", Variant());
+	scene["walk_speed"] = (walk_speed.get_type() == Variant::INT || walk_speed.get_type() == Variant::FLOAT) ? CLAMP(double(walk_speed), 0.1, 50.0) : 4.2;
+	// The baseline floor, and the weather the area starts with.
+	const Variant floor_height = scene.get("floor_height", Variant());
+	scene["floor_height"] = (floor_height.get_type() == Variant::INT || floor_height.get_type() == Variant::FLOAT) ? CLAMP(double(floor_height), -10000.0, 10000.0) : 0.0;
+	const String weather_preset = String(scene.get("weather_preset", "none"));
+	scene["weather_preset"] = StudioWeather3D::is_preset(weather_preset) ? weather_preset : String("none");
+	const Variant weather_intensity = scene.get("weather_intensity", Variant());
+	scene["weather_intensity"] = (weather_intensity.get_type() == Variant::INT || weather_intensity.get_type() == Variant::FLOAT) ? CLAMP(double(weather_intensity), 0.0, 3.0) : 1.0;
+	// Milestone 3 Part 2: the Play camera keeps its offset from the player; walk bounds are used only when
+	// use_bounds is on (else Play limits walking to the objects' box plus 1 m).
+	if (!scene.has("camera_follow_player")) {
+		scene["camera_follow_player"] = true;
+	}
+	if (!scene.has("use_bounds")) {
+		scene["use_bounds"] = false;
+	}
+	if (!scene.has("bounds_min")) {
+		scene["bounds_min"] = _vec_array(Vector3(-10, -1, -10));
+	}
+	if (!scene.has("bounds_max")) {
+		scene["bounds_max"] = _vec_array(Vector3(10, 10, 10));
+	}
+	Dictionary camera = scene.get("camera", Dictionary());
+	_fill_defaults(camera, _default_camera());
+	scene["camera"] = camera;
+	Dictionary environment = scene.get("environment", Dictionary());
+	_fill_defaults(environment, _default_environment());
+	Dictionary fog = environment.get("fog", Dictionary());
+	_fill_defaults(fog, Dictionary(_default_environment()["fog"]));
+	environment["fog"] = fog;
+	scene["environment"] = environment;
+
+	Array lights = scene.get("lights", Array());
+	for (int i = 0; i < lights.size(); i++) {
+		Dictionary light = lights[i];
+		String type = String(light.get("type", "omni"));
+		if (type != "directional" && type != "omni" && type != "spot") {
+			type = "omni";
+		}
+		light["type"] = type;
+		_fill_defaults(light, default_light(type));
+		lights[i] = light;
+	}
+	scene["lights"] = lights;
+
+	Array objects = scene.get("objects", Array());
+	PackedStringArray used;
+	for (int i = 0; i < objects.size(); i++) {
+		const Dictionary object = objects[i];
+		used.push_back(String(object.get("id", "")));
+	}
+	for (int i = 0; i < objects.size(); i++) {
+		Dictionary object = objects[i];
+		const String kind = String(object.get("kind", "prop_3d"));
+		object["kind"] = kind;
+		_fill_defaults(object, default_object(kind));
+		if (String(object["id"]).is_empty()) {
+			int n = 1;
+			while (used.has(vformat("obj_%d", n))) {
+				n++;
+			}
+			object["id"] = vformat("obj_%d", n);
+			used.push_back(String(object["id"]));
+		}
+		objects[i] = object;
+	}
+	scene["objects"] = objects;
+	return scene;
+}
+
+Dictionary StudioScene3D::convert_from_2d(const Dictionary &p_scene_2d, const String &p_new_id) {
+	Dictionary scene = default_scene(p_new_id, String(p_scene_2d.get("title", p_new_id)));
+	scene["chapter"] = int(p_scene_2d.get("chapter", 1));
+	scene["music"] = String(p_scene_2d.get("music", ""));
+	const double width = double(p_scene_2d.get("width", 1920));
+	const double floor_y = double(p_scene_2d.get("floor_y", 860));
+	auto to_world = [&](double p_x, double p_y) {
+		return Vector3((p_x - width * 0.5) / 100.0, (floor_y - p_y) / 100.0, 0.0);
+	};
+
+	Array objects;
+	int counter = 1;
+	auto add = [&](Dictionary p_object) {
+		p_object["id"] = vformat("obj_%d", counter++);
+		objects.push_back(p_object);
+	};
+	const Array props = p_scene_2d.get("props", Array());
+	for (int i = 0; i < props.size(); i++) {
+		const Dictionary prop = props[i];
+		Dictionary object = default_object("sprite_2d");
+		object["name"] = String(prop.get("id", "Prop"));
+		object["texture_path"] = String(prop.get("texture", ""));
+		set_vec3(object, "position", to_world(double(prop.get("x", 0)), double(prop.get("y", 0))));
+		const double scale = double(prop.get("scale", 1.0));
+		set_vec3(object, "scale", Vector3(scale, scale, scale));
+		add(object);
+	}
+	const Array cast = p_scene_2d.get("characters", Array());
+	for (int i = 0; i < cast.size(); i++) {
+		const Dictionary member = cast[i];
+		Dictionary object = default_object("npc");
+		object["name"] = String(member.get("character_id", "NPC"));
+		object["character_id"] = String(member.get("character_id", ""));
+		set_vec3(object, "position", to_world(double(member.get("x", 0)), double(member.get("y", 0))));
+		const double scale = double(member.get("scale", 1.0));
+		set_vec3(object, "scale", Vector3(scale, scale, scale));
+		add(object);
+	}
+	const Dictionary start = p_scene_2d.get("start", Dictionary());
+	if (!start.is_empty()) {
+		Dictionary object = default_object("player_spawn");
+		set_vec3(object, "position", to_world(double(start.get("x", 0)), double(start.get("y", 0))));
+		add(object);
+	}
+	for (int pass = 0; pass < 2; pass++) {
+		const Array volumes = p_scene_2d.get(pass == 0 ? "exits" : "triggers", Array());
+		for (int i = 0; i < volumes.size(); i++) {
+			const Dictionary volume = volumes[i];
+			Dictionary object = default_object("trigger_3d");
+			object["name"] = String(volume.get("id", "Trigger"));
+			object["trigger_type"] = pass == 0 ? "exit" : "event";
+			object["event_id"] = String(volume.get("event_id", ""));
+			if (pass == 0) {
+				object["door_id"] = String(volume.get("id", ""));
+				object["target_door"] = String(volume.get("target_door", ""));
+			}
+			const double w = double(volume.get("width", 100)) / 100.0;
+			const double h = double(volume.get("height", 200)) / 100.0;
+			Vector3 position = to_world(double(volume.get("x", 0)), double(volume.get("y", 0)));
+			position.y += h * 0.5;
+			set_vec3(object, "position", position);
+			set_vec3(object, "size", Vector3(w, h, 1.0));
+			add(object);
+		}
+	}
+	scene["objects"] = objects;
+	if (!start.is_empty()) {
+		Dictionary start_copy;
+		const Vector3 spawn = to_world(double(start.get("x", 0)), 0);
+		start_copy["x"] = spawn.x;
+		start_copy["z"] = 0.0;
+		scene["start"] = start_copy;
+	}
+	return normalize(scene);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sprites, bounds.
+
+static Ref<Texture2D> _object_texture(const Dictionary &p_object, bool &r_placeholder) {
+	r_placeholder = false;
+	const String path = String(p_object.get("texture_path", ""));
+	if (!path.is_empty() && ResourceLoader::exists(path)) {
+		Ref<Texture2D> texture = ResourceLoader::load(path);
+		if (texture.is_valid()) {
+			return texture;
+		}
+	}
+	r_placeholder = true;
+	const String kind = String(p_object.get("kind", ""));
+	const Color color = kind == "npc" ? Color(0.35, 0.55, 0.95) : (kind == "player_spawn" ? Color(0.4, 0.85, 0.45) : Color(0.7, 0.7, 0.7));
+	Ref<Image> image = Image::create_empty(PLACEHOLDER_WIDTH, PLACEHOLDER_HEIGHT, false, Image::FORMAT_RGBA8);
+	image->fill(color);
+	return ImageTexture::create_from_image(image);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Character sheets (Milestone 3 QoL).
+
+static constexpr const char *SHEET_FACING_ROWS[] = { "down", "left", "right", "up" }; // RPG Maker MZ row order.
+static constexpr const char *CHARACTERS_JSON = "res://data/characters.json";
+
+static int _sheet_int(const Dictionary &p_dict, const String &p_key, int p_default) {
+	const Variant value = p_dict.get(p_key, Variant());
+	return (value.get_type() == Variant::INT || value.get_type() == Variant::FLOAT) ? int(value) : p_default;
+}
+
+static String _sheet_string(const Dictionary &p_dict, const String &p_key) {
+	const Variant value = p_dict.get(p_key, Variant());
+	return value.get_type() == Variant::STRING ? String(value) : String();
+}
+
+static Array _sheet_array(const Dictionary &p_dict, const String &p_key) {
+	const Variant value = p_dict.get(p_key, Variant());
+	return value.get_type() == Variant::ARRAY ? Array(value) : Array();
+}
+
+Vector<int> StudioScene3D::animation_cells(const Dictionary &p_animation, int p_columns) {
+	Vector<int> cells;
+	const Array frames = _sheet_array(p_animation, "frames");
+	if (!frames.is_empty()) {
+		for (int i = 0; i < frames.size(); i++) {
+			cells.push_back(frames[i]);
+		}
+		return cells;
+	}
+	const int first = _sheet_int(p_animation, "row", 0) * p_columns + _sheet_int(p_animation, "start_frame", 0);
+	for (int i = 0; i < MAX(1, _sheet_int(p_animation, "frame_count", 1)); i++) {
+		cells.push_back(first + i);
+	}
+	return cells;
+}
+
+bool StudioScene3D::character_frame(const Dictionary &p_record, const Ref<Texture2D> &p_sheet, bool p_rpg, const String &p_facing, bool p_moving, const String &p_animation, real_t p_time, Rect2 &r_region, bool &r_mirror) {
+	r_mirror = false;
+	if (p_sheet.is_null()) {
+		return false;
+	}
+	if (p_rpg) {
+		const int columns = CLAMP(_sheet_int(p_record, "rpg_columns", 3), 1, 64);
+		const int rows = CLAMP(_sheet_int(p_record, "rpg_rows", 4), 1, 64);
+		const Size2 frame(p_sheet->get_width() / columns, p_sheet->get_height() / rows);
+		int row = 0;
+		for (int r = 0; r < int(std_size(SHEET_FACING_ROWS)); r++) {
+			if (p_facing == SHEET_FACING_ROWS[r]) {
+				row = MIN(r, rows - 1);
+			}
+		}
+		// The character's own RPG animations first: walk_<facing> while moving, idle_<facing> (or idle) while
+		// standing. Without them, the standard rows play a 0-1-2-1 walk and stand on the middle frame.
+		const Array rpg_animations = _sheet_array(p_record, "rpg_animations");
+		const String wanted[] = { (p_moving ? String("walk_") : String("idle_")) + p_facing, p_moving ? String() : String("idle") };
+		Dictionary animation;
+		for (const String &animation_name : wanted) {
+			for (int i = 0; i < rpg_animations.size() && animation.is_empty() && !animation_name.is_empty(); i++) {
+				if (rpg_animations[i].get_type() == Variant::DICTIONARY && _sheet_string(rpg_animations[i], "name") == animation_name) {
+					animation = rpg_animations[i];
+				}
+			}
+		}
+		int cell = -1;
+		if (!animation.is_empty()) {
+			const Vector<int> cells = animation_cells(animation, columns);
+			const int fps = MAX(1, _sheet_int(animation, "fps", _sheet_int(p_record, "rpg_fps", 6)));
+			cell = cells.is_empty() ? -1 : cells[int(p_time * fps) % cells.size()];
+		}
+		if (cell < 0 || cell >= columns * rows) {
+			static constexpr int WALK_CYCLE[] = { 0, 1, 2, 1 };
+			const int column = p_moving ? MIN(WALK_CYCLE[int(p_time * 6.0) % 4], columns - 1) : (columns >= 3 ? 1 : 0);
+			cell = row * columns + column;
+		}
+		r_region = Rect2(Vector2(cell % columns, cell / columns) * frame, frame);
+		return true;
+	}
+	const int columns = MAX(1, _sheet_int(p_record, "columns", 13));
+	const int rows = MAX(1, _sheet_int(p_record, "rows", 4));
+	const Size2 frame(p_sheet->get_width() / columns, p_sheet->get_height() / rows);
+	r_mirror = p_facing == "left"; // Sprites face right; facing left mirrors the frame.
+	const Array animations = _sheet_array(p_record, "animations");
+	const String wanted = !p_animation.is_empty() ? p_animation : (p_moving ? "walk" : "idle");
+	Dictionary animation;
+	for (int i = 0; i < animations.size(); i++) {
+		if (animations[i].get_type() == Variant::DICTIONARY && _sheet_string(animations[i], "name") == wanted) {
+			animation = animations[i];
+			break;
+		}
+	}
+	if (animation.is_empty() && !animations.is_empty() && animations[0].get_type() == Variant::DICTIONARY) {
+		animation = animations[0];
+	}
+	const Vector<int> cells = animation_cells(animation, columns);
+	const int fps = MAX(1, _sheet_int(animation, "fps", _sheet_int(p_record, "fps", 8)));
+	const int index = cells.is_empty() ? 0 : cells[int(p_time * fps) % cells.size()];
+	r_region = Rect2(Vector2(index % columns, index / columns) * frame, frame);
+	return true;
+}
+
+bool StudioScene3D::uses_rpg_sheet(const Dictionary &p_scene) {
+	const String sheet = String(p_scene.get("sprite_sheet", "auto"));
+	if (sheet == "rpg") {
+		return true;
+	}
+	if (sheet == "side") {
+		return false;
+	}
+	return String(p_scene.get("movement", "side")) == "free";
+}
+
+Dictionary StudioScene3D::load_characters() {
+	static Dictionary cache;
+	static uint64_t cache_time = 0;
+	static bool cached = false;
+	if (!FileAccess::exists(CHARACTERS_JSON)) {
+		return Dictionary();
+	}
+	const uint64_t modified = FileAccess::get_modified_time(CHARACTERS_JSON);
+	if (cached && modified == cache_time) {
+		return cache;
+	}
+	cache = Dictionary();
+	const Variant parsed = JSON::parse_string(FileAccess::get_file_as_string(CHARACTERS_JSON));
+	if (parsed.get_type() == Variant::DICTIONARY) {
+		const Array list = _sheet_array(parsed, "characters");
+		for (int i = 0; i < list.size(); i++) {
+			if (list[i].get_type() == Variant::DICTIONARY) {
+				const Dictionary record = list[i];
+				const String id = _sheet_string(record, "id");
+				if (!id.is_empty()) {
+					cache[id] = record;
+				}
+			}
+		}
+	}
+	cache_time = modified;
+	cached = true;
+	return cache;
+}
+
+static Ref<Texture2D> _sheet_texture(const String &p_path) {
+	if (p_path.is_empty() || !ResourceLoader::exists(p_path, "Texture2D")) {
+		return Ref<Texture2D>();
+	}
+	return ResourceLoader::load(p_path, "Texture2D");
+}
+
+Ref<Texture2D> StudioScene3D::character_sheet(const Dictionary &p_record, bool p_rpg, bool &r_rpg) {
+	if (p_rpg) {
+		const Ref<Texture2D> rpg = _sheet_texture(_sheet_string(p_record, "rpg_sprite_sheet"));
+		if (rpg.is_valid()) {
+			r_rpg = true;
+			return rpg;
+		}
+	}
+	r_rpg = false;
+	return _sheet_texture(_sheet_string(p_record, "sprite_sheet"));
+}
+
+// An NPC or Player Spawn without a texture_path shows its character's idle frame (the sheet p_scene's
+// sprite_sheet picks), an NPC turned to its facing.
+static bool _npc_frame(const Dictionary &p_object, const Dictionary &p_scene, Ref<Texture2D> &r_sheet, Rect2 &r_region, bool &r_mirror) {
+	const String kind = String(p_object.get("kind", ""));
+	if ((kind != "npc" && kind != "player_spawn") || !String(p_object.get("texture_path", "")).is_empty()) {
+		return false;
+	}
+	const String character_id = String(p_object.get("character_id", ""));
+	const Dictionary characters = StudioScene3D::load_characters();
+	if (character_id.is_empty() || !characters.has(character_id)) {
+		return false;
+	}
+	const Dictionary record = characters[character_id];
+	bool rpg = false;
+	r_sheet = StudioScene3D::character_sheet(record, StudioScene3D::uses_rpg_sheet(p_scene), rpg);
+	return StudioScene3D::character_frame(record, r_sheet, rpg, StudioScene3D::sheet_facing(p_object, rpg), false, String(), 0, r_region, r_mirror);
+}
+
+String StudioScene3D::sheet_facing(const Dictionary &p_object, bool p_rpg) {
+	const String facing = String(p_object.get("facing", ""));
+	if (p_rpg) {
+		return (facing == "up" || facing == "left" || facing == "right") ? facing : String("down");
+	}
+	return facing == "left" ? String("left") : String("right");
+}
+
+AABB StudioScene3D::object_local_bounds(const Dictionary &p_object, const Dictionary &p_scene) {
+	const String kind = String(p_object.get("kind", ""));
+	if (is_box_kind(kind)) {
+		const Vector3 size = get_vec3(p_object, "size", Vector3(1, 2, 1)).maxf(0.05);
+		return AABB(-size * 0.5, size);
+	}
+	if (_is_sprite_kind(kind)) {
+		const double pixel = MAX(double(p_object.get("pixel_size", SPRITE_PIXEL_SIZE)), 0.0001);
+		Ref<Texture2D> sheet;
+		Rect2 region;
+		bool mirror = false;
+		if (_npc_frame(p_object, p_scene, sheet, region, mirror)) {
+			return AABB(Vector3(-region.size.x * pixel * 0.5, 0, -0.02), Vector3(region.size.x * pixel, region.size.y * pixel, 0.04));
+		}
+		bool placeholder = false;
+		const Ref<Texture2D> texture = _object_texture(p_object, placeholder);
+		const Vector2 size = texture.is_valid() ? Vector2(texture->get_width(), texture->get_height()) * pixel : Vector2(1, 1.8);
+		return AABB(Vector3(-size.x * 0.5, 0, -0.02), Vector3(size.x, size.y, 0.04)); // Anchored at the feet.
+	}
+	AABB bounds;
+	if (has_inline_prop(p_object)) {
+		const Dictionary prop = StudioPropBuilder::normalize(p_object["prop"]);
+		bounds = StudioPropBuilder::prop_bounds(prop);
+		bounds.position -= StudioPropBuilder::pivot_point(prop);
+	} else {
+		bounds = StudioPropBuilder::bounds_by_id(String(p_object.get("prop_id", "")));
+	}
+	if (bounds.size == Vector3()) {
+		return AABB(Vector3(-0.25, 0, -0.25), Vector3(0.5, 0.5, 0.5));
+	}
+	return bounds;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Walkable surfaces. runtime/core/scene3d_builder.gd is the same math.
+
+static constexpr int WALK_CYLINDER_SIDES = 12;
+
+// A world-space convex solid from faces given in p_xf's space.
+static void _add_walk_solid(const Vector<Vector<Vector3>> &p_faces, const Transform3D &p_xf, bool p_standable, Vector<StudioScene3D::WalkSolid> &r_solids) {
+	StudioScene3D::WalkSolid solid;
+	solid.standable = p_standable;
+	Vector3 centre;
+	int count = 0;
+	for (const Vector<Vector3> &face : p_faces) {
+		StudioScene3D::WalkFace out;
+		for (const Vector3 &point : face) {
+			const Vector3 world = p_xf.xform(point);
+			if (count == 0) {
+				solid.bounds = AABB(world, Vector3());
+			} else {
+				solid.bounds.expand_to(world);
+			}
+			out.points.push_back(world);
+			centre += world;
+			count++;
+		}
+		solid.faces.push_back(out);
+	}
+	if (count == 0) {
+		return;
+	}
+	centre /= real_t(count);
+	for (int f = solid.faces.size() - 1; f >= 0; f--) {
+		StudioScene3D::WalkFace &face = solid.faces.write[f];
+		// Newell's method, then turned to face away from the solid (mirrored scales flip the winding).
+		Vector3 normal;
+		Vector3 middle;
+		for (int i = 0; i < face.points.size(); i++) {
+			const Vector3 a = face.points[i];
+			const Vector3 b = face.points[(i + 1) % face.points.size()];
+			normal.x += (a.y - b.y) * (a.z + b.z);
+			normal.y += (a.z - b.z) * (a.x + b.x);
+			normal.z += (a.x - b.x) * (a.y + b.y);
+			middle += a;
+		}
+		middle /= real_t(face.points.size());
+		if (normal.length() < 0.000001) {
+			solid.faces.remove_at(f); // Flattened to nothing.
+			continue;
+		}
+		normal.normalize();
+		face.normal = normal.dot(middle - centre) < 0 ? -normal : normal;
+	}
+	r_solids.push_back(solid);
+}
+
+static Vector<Vector<Vector3>> _box_faces(const AABB &p_box) {
+	const Vector3 a = p_box.position;
+	const Vector3 b = p_box.get_end();
+	Vector<Vector<Vector3>> faces;
+	faces.push_back({ Vector3(a.x, b.y, a.z), Vector3(b.x, b.y, a.z), Vector3(b.x, b.y, b.z), Vector3(a.x, b.y, b.z) });
+	faces.push_back({ Vector3(a.x, a.y, a.z), Vector3(b.x, a.y, a.z), Vector3(b.x, a.y, b.z), Vector3(a.x, a.y, b.z) });
+	faces.push_back({ Vector3(a.x, a.y, a.z), Vector3(b.x, a.y, a.z), Vector3(b.x, b.y, a.z), Vector3(a.x, b.y, a.z) });
+	faces.push_back({ Vector3(a.x, a.y, b.z), Vector3(b.x, a.y, b.z), Vector3(b.x, b.y, b.z), Vector3(a.x, b.y, b.z) });
+	faces.push_back({ Vector3(a.x, a.y, a.z), Vector3(a.x, a.y, b.z), Vector3(a.x, b.y, b.z), Vector3(a.x, b.y, a.z) });
+	faces.push_back({ Vector3(b.x, a.y, a.z), Vector3(b.x, a.y, b.z), Vector3(b.x, b.y, b.z), Vector3(b.x, b.y, a.z) });
+	return faces;
+}
+
+// A wedge rising toward +Z (like StudioPropBuilder's mesh).
+static Vector<Vector<Vector3>> _wedge_faces(const Vector3 &p_half) {
+	const Vector3 h = p_half;
+	Vector<Vector<Vector3>> faces;
+	faces.push_back({ Vector3(-h.x, -h.y, -h.z), Vector3(h.x, -h.y, -h.z), Vector3(h.x, h.y, h.z), Vector3(-h.x, h.y, h.z) });
+	faces.push_back({ Vector3(-h.x, -h.y, -h.z), Vector3(h.x, -h.y, -h.z), Vector3(h.x, -h.y, h.z), Vector3(-h.x, -h.y, h.z) });
+	faces.push_back({ Vector3(-h.x, -h.y, h.z), Vector3(h.x, -h.y, h.z), Vector3(h.x, h.y, h.z), Vector3(-h.x, h.y, h.z) });
+	faces.push_back({ Vector3(-h.x, -h.y, -h.z), Vector3(-h.x, -h.y, h.z), Vector3(-h.x, h.y, h.z) });
+	faces.push_back({ Vector3(h.x, -h.y, -h.z), Vector3(h.x, -h.y, h.z), Vector3(h.x, h.y, h.z) });
+	return faces;
+}
+
+static Vector<Vector<Vector3>> _cylinder_faces(const Vector3 &p_half) {
+	Vector<Vector<Vector3>> faces;
+	Vector<Vector3> top;
+	Vector<Vector3> bottom;
+	for (int i = 0; i < WALK_CYLINDER_SIDES; i++) {
+		const real_t a = Math::TAU * i / WALK_CYLINDER_SIDES;
+		const real_t b = Math::TAU * (i + 1) / WALK_CYLINDER_SIDES;
+		const Vector3 from(Math::cos(a) * p_half.x, 0, Math::sin(a) * p_half.x);
+		const Vector3 to(Math::cos(b) * p_half.x, 0, Math::sin(b) * p_half.x);
+		const Vector3 up(0, p_half.y, 0);
+		top.push_back(from + up);
+		bottom.push_back(from - up);
+		faces.push_back({ from - up, to - up, to + up, from + up });
+	}
+	faces.push_back(top);
+	faces.push_back(bottom);
+	return faces;
+}
+
+void StudioScene3D::append_walk_solids(const Dictionary &p_object, Vector<WalkSolid> &r_solids) {
+	if (String(p_object.get("kind", "")) != "prop_3d") {
+		return;
+	}
+	const Transform3D xf = object_transform(p_object);
+	Dictionary prop;
+	if (has_inline_prop(p_object)) {
+		prop = StudioPropBuilder::normalize(p_object["prop"]);
+	} else {
+		const String path = StudioPropBuilder::resolve_prop_id(String(p_object.get("prop_id", "")));
+		if (!path.is_empty() && path.get_extension().to_lower() != "glb") {
+			prop = StudioPropBuilder::read_prop(path);
+		}
+	}
+	if (!prop.is_empty() && !bool(prop.get("has_collision", true))) {
+		return;
+	}
+	const Array parts = prop.get("parts", Array());
+	if (parts.is_empty()) {
+		_add_walk_solid(_box_faces(object_local_bounds(p_object)), xf, true, r_solids); // .glb and stand-ins.
+		return;
+	}
+	const Transform3D to_object = xf * Transform3D(Basis(), -StudioPropBuilder::pivot_point(prop));
+	for (int i = 0; i < parts.size(); i++) {
+		const Dictionary part = parts[i];
+		const String shape = String(part.get("shape", "box"));
+		const Vector3 half = StudioPropBuilder::part_size(part) * 0.5;
+		const Transform3D part_xf = to_object * StudioPropBuilder::part_transform(part);
+		if (shape == "wedge") {
+			_add_walk_solid(_wedge_faces(half), part_xf, true, r_solids);
+		} else if (shape == "cylinder") {
+			_add_walk_solid(_cylinder_faces(half), part_xf, true, r_solids);
+		} else {
+			_add_walk_solid(_box_faces(AABB(-half, half * 2)), part_xf, shape != "sphere" && shape != "cone", r_solids);
+		}
+	}
+}
+
+// The part of a polygon on one side of the plane axis = p_limit.
+static Vector<Vector3> _clip_polygon(const Vector<Vector3> &p_points, int p_axis, real_t p_limit, bool p_keep_greater) {
+	Vector<Vector3> out;
+	for (int i = 0; i < p_points.size(); i++) {
+		const Vector3 a = p_points[i];
+		const Vector3 b = p_points[(i + 1) % p_points.size()];
+		const real_t da = p_keep_greater ? a[p_axis] - p_limit : p_limit - a[p_axis];
+		const real_t db = p_keep_greater ? b[p_axis] - p_limit : p_limit - b[p_axis];
+		if (da >= 0) {
+			out.push_back(a);
+		}
+		if ((da >= 0) != (db >= 0)) {
+			out.push_back(a.lerp(b, da / (da - db)));
+		}
+	}
+	return out;
+}
+
+static bool _point_over_face(const Vector<Vector3> &p_points, real_t p_x, real_t p_z) {
+	bool positive = false;
+	bool negative = false;
+	for (int i = 0; i < p_points.size(); i++) {
+		const Vector3 a = p_points[i];
+		const Vector3 b = p_points[(i + 1) % p_points.size()];
+		const real_t side = (b.x - a.x) * (p_z - a.z) - (b.z - a.z) * (p_x - a.x);
+		positive = positive || side > 0.00001;
+		negative = negative || side < -0.00001;
+	}
+	return !(positive && negative);
+}
+
+struct StudioWalkTouch {
+	real_t bottom = 0;
+	real_t top = 0;
+	bool standing = false; // The feet's centre is on this solid's slope.
+};
+
+StudioScene3D::WalkProbe StudioScene3D::probe_walk(const Vector<WalkSolid> &p_solids, const Vector3 &p_feet, real_t p_floor) {
+	const real_t reach = WALK_FOOT_RADIUS - real_t(0.0001); // Touching edges don't count.
+	const real_t step_limit = p_feet.y + WALK_STEP_HEIGHT + real_t(0.001);
+	const real_t walkable = Math::cos(Math::deg_to_rad(WALK_MAX_SLOPE_DEGREES)) - real_t(0.0001);
+	WalkProbe probe;
+	const auto add_ground = [&](real_t p_surface) {
+		if (p_surface <= step_limit && (!probe.has_ground || p_surface > probe.ground)) {
+			probe.has_ground = true;
+			probe.ground = p_surface;
+		}
+	};
+	add_ground(p_floor);
+	bool has_edge = false;
+	real_t edge = 0; // The highest walkable surface anywhere under the footprint.
+	Vector<StudioWalkTouch> touches;
+	for (const WalkSolid &solid : p_solids) {
+		const Vector3 low = solid.bounds.position;
+		const Vector3 high = solid.bounds.get_end();
+		if (low.x >= p_feet.x + reach || high.x <= p_feet.x - reach || low.z >= p_feet.z + reach || high.z <= p_feet.z - reach) {
+			continue;
+		}
+		StudioWalkTouch touch;
+		bool any = false;
+		for (const WalkFace &face : solid.faces) {
+			Vector<Vector3> clipped = _clip_polygon(face.points, 0, p_feet.x - reach, true);
+			clipped = _clip_polygon(clipped, 0, p_feet.x + reach, false);
+			clipped = _clip_polygon(clipped, 2, p_feet.z - reach, true);
+			clipped = _clip_polygon(clipped, 2, p_feet.z + reach, false);
+			if (clipped.size() < 3) {
+				continue;
+			}
+			real_t face_top = clipped[0].y;
+			for (const Vector3 &point : clipped) {
+				touch.bottom = any ? MIN(touch.bottom, point.y) : point.y;
+				touch.top = any ? MAX(touch.top, point.y) : point.y;
+				face_top = MAX(face_top, point.y);
+				any = true;
+			}
+			if (!solid.standable || face.normal.y < walkable) {
+				continue;
+			}
+			if (face_top <= step_limit && (!has_edge || face_top > edge)) {
+				has_edge = true;
+				edge = face_top;
+			}
+			if (face.normal.y >= real_t(0.999)) {
+				add_ground(face_top); // A flat top: the highest point under the footprint.
+			} else if (_point_over_face(face.points, p_feet.x, p_feet.z)) {
+				const Vector3 on = face.points[0];
+				const real_t height = on.y - (face.normal.x * (p_feet.x - on.x) + face.normal.z * (p_feet.z - on.z)) / face.normal.y;
+				if (height <= step_limit) {
+					touch.standing = true;
+					add_ground(height);
+				}
+			}
+		}
+		if (any) {
+			touches.push_back(touch);
+		}
+	}
+	// Stepping off the side of a slope: no fall until the whole footprint has cleared it.
+	const real_t drop = p_feet.y - WALK_STEP_HEIGHT - real_t(0.001);
+	if (has_edge && edge >= drop && (!probe.has_ground || probe.ground < drop)) {
+		probe.has_ground = true;
+		probe.ground = MIN(edge, p_feet.y);
+	}
+	// The height the body would stand at: the ground when it's within a step, else (falling) where it is.
+	const real_t stand = probe.has_ground && probe.ground >= p_feet.y - WALK_STEP_HEIGHT ? probe.ground : p_feet.y;
+	for (const StudioWalkTouch &touch : touches) {
+		if (!touch.standing && touch.top > step_limit && touch.bottom < stand + WALK_BODY_HEIGHT - real_t(0.001)) {
+			probe.blocked = true;
+			break;
+		}
+	}
+	return probe;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Environment and building.
+
+Ref<Environment> StudioScene3D::make_environment(const Dictionary &p_scene) {
+	const Dictionary settings = p_scene.get("environment", Dictionary());
+	const Dictionary fog = settings.get("fog", Dictionary());
+	Ref<Environment> environment;
+	environment.instantiate();
+	environment->set_background(Environment::BG_COLOR);
+	environment->set_bg_color(Color::html(String(settings.get("background_color", "#2a2f3d"))));
+	environment->set_ambient_source(Environment::AMBIENT_SOURCE_COLOR);
+	environment->set_ambient_light_color(Color::html(String(settings.get("ambient_color", "#a0a8c0"))));
+	environment->set_ambient_light_energy(double(settings.get("ambient_energy", 0.6)));
+	const bool fog_on = bool(fog.get("enabled", false));
+	environment->set_fog_enabled(fog_on);
+	if (fog_on) {
+		const bool linear = String(fog.get("mode", "exponential")) == "linear";
+		environment->set_fog_mode(linear ? Environment::FOG_MODE_DEPTH : Environment::FOG_MODE_EXPONENTIAL);
+		environment->set_fog_light_color(Color::html(String(fog.get("color", "#8a8f9a"))));
+		environment->set_fog_density(double(fog.get("density", 0.02)));
+		environment->set_fog_depth_begin(double(fog.get("start", 8.0)));
+		environment->set_fog_depth_end(double(fog.get("end", 40.0)));
+	}
+	return environment;
+}
+
+static Ref<StandardMaterial3D> _line_material() {
+	Ref<StandardMaterial3D> mat;
+	mat.instantiate();
+	mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+	mat->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
+	mat->set_flag(BaseMaterial3D::FLAG_DISABLE_DEPTH_TEST, true);
+	mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+	mat->set_render_priority(50);
+	return mat;
+}
+
+static void _line(const Ref<ImmediateMesh> &p_mesh, const Vector3 &p_from, const Vector3 &p_to, const Color &p_color) {
+	p_mesh->surface_set_color(p_color);
+	p_mesh->surface_add_vertex(p_from);
+	p_mesh->surface_set_color(p_color);
+	p_mesh->surface_add_vertex(p_to);
+}
+
+static void _line_box(const Ref<ImmediateMesh> &p_mesh, const AABB &p_box, const Color &p_color) {
+	for (int i = 0; i < 8; i++) {
+		for (int bit = 1; bit <= 4; bit <<= 1) {
+			const int j = i ^ bit;
+			if (j > i) {
+				_line(p_mesh, p_box.get_endpoint(i), p_box.get_endpoint(j), p_color);
+			}
+		}
+	}
+}
+
+// A small camera body and its 16:9 view frustum, in the camera's own space (it looks down -Z).
+static void _camera_lines(const Ref<ImmediateMesh> &p_mesh, real_t p_fov, const Color &p_color, real_t p_depth, real_t p_body) {
+	_line_box(p_mesh, AABB(Vector3(-0.5, -0.35, 0) * p_body, Vector3(1, 0.7, 1.0) * p_body), p_color);
+	const real_t half_h = Math::tan(Math::deg_to_rad(p_fov * 0.5)) * p_depth;
+	const real_t half_w = half_h * 16.0 / 9.0;
+	const Vector3 corners[4] = { Vector3(-half_w, -half_h, -p_depth), Vector3(half_w, -half_h, -p_depth), Vector3(half_w, half_h, -p_depth), Vector3(-half_w, half_h, -p_depth) };
+	for (int i = 0; i < 4; i++) {
+		_line(p_mesh, Vector3(), corners[i], p_color);
+		_line(p_mesh, corners[i], corners[(i + 1) % 4], p_color);
+	}
+}
+
+static MeshInstance3D *_make_lines(const Transform3D &p_xf, const Ref<ImmediateMesh> &p_mesh) {
+	MeshInstance3D *instance = memnew(MeshInstance3D);
+	instance->set_mesh(p_mesh);
+	instance->set_material_override(_line_material());
+	instance->set_transform(p_xf);
+	instance->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+	return instance;
+}
+
+static Color _trigger_color(const String &p_type) {
+	if (p_type == "exit") {
+		return Color(0.2, 0.9, 1.0);
+	}
+	if (p_type == "event") {
+		return Color(1.0, 0.6, 0.15);
+	}
+	return Color(1.0, 1.0, 0.3);
+}
+
+// A spotlight's god ray (Phase 2): an additive, unshaded, double-sided cone from the light along -Z,
+// fading to nothing at its range. The light's color is the material's albedo, the fade is in the vertices.
+static MeshInstance3D *_god_ray_cone(real_t p_angle, real_t p_range, const Color &p_color, real_t p_opacity) {
+	static constexpr int SEGMENTS = 48;
+	static constexpr int RINGS = 10;
+	const real_t spread = Math::tan(Math::deg_to_rad(CLAMP(p_angle, real_t(1), real_t(80))));
+	Ref<ImmediateMesh> mesh;
+	mesh.instantiate();
+	mesh->surface_begin(Mesh::PRIMITIVE_TRIANGLES);
+	const auto vertex = [&](int p_ring, int p_segment) {
+		const real_t t = real_t(p_ring) / RINGS;
+		const real_t around = real_t(Math::TAU) * (p_segment % SEGMENTS) / SEGMENTS;
+		const real_t radius = p_range * t * spread;
+		mesh->surface_set_color(Color(1, 1, 1, p_opacity * Math::pow(real_t(1) - t, real_t(1.5))));
+		mesh->surface_add_vertex(Vector3(Math::cos(around) * radius, Math::sin(around) * radius, -p_range * t));
+	};
+	for (int ring = 0; ring < RINGS; ring++) {
+		for (int segment = 0; segment < SEGMENTS; segment++) {
+			vertex(ring, segment);
+			vertex(ring + 1, segment);
+			vertex(ring + 1, segment + 1);
+			if (ring > 0) {
+				vertex(ring, segment);
+				vertex(ring + 1, segment + 1);
+				vertex(ring, segment + 1);
+			}
+		}
+	}
+	mesh->surface_end();
+
+	Ref<StandardMaterial3D> mat;
+	mat.instantiate();
+	mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+	mat->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
+	mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+	mat->set_blend_mode(BaseMaterial3D::BLEND_MODE_ADD);
+	mat->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+	mat->set_depth_draw_mode(BaseMaterial3D::DEPTH_DRAW_DISABLED);
+	mat->set_albedo(Color(p_color.r, p_color.g, p_color.b, 1));
+
+	MeshInstance3D *instance = memnew(MeshInstance3D);
+	instance->set_name("GodRay");
+	instance->set_mesh(mesh);
+	instance->set_material_override(mat);
+	instance->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+	return instance;
+}
+
+void StudioScene3D::set_god_ray_color(Node3D *p_light, const Color &p_color) {
+	if (!p_light) {
+		return;
+	}
+	MeshInstance3D *ray = Object::cast_to<MeshInstance3D>(p_light->get_node_or_null(NodePath("GodRay")));
+	if (!ray) {
+		return;
+	}
+	const Ref<StandardMaterial3D> mat = ray->get_material_override();
+	if (mat.is_valid()) {
+		mat->set_albedo(Color(p_color.r, p_color.g, p_color.b, 1));
+	}
+}
+
+static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Dictionary &p_scene) {
+	const String kind = String(p_object.get("kind", "prop_3d"));
+	Node3D *holder = memnew(Node3D);
+	const String object_name = String(p_object.get("name", ""));
+	holder->set_name(object_name.is_empty() ? kind : object_name);
+	holder->set_meta(SNAME("studio_object_id"), String(p_object.get("id", "")));
+	holder->set_transform(StudioScene3D::object_transform(p_object));
+
+	if (kind == "prop_3d") {
+		Node3D *prop = nullptr;
+		if (!StudioScene3D::has_inline_prop(p_object)) {
+			prop = StudioPropBuilder::build_by_id(String(p_object.get("prop_id", "")));
+		} else if (!Array(Dictionary(p_object["prop"])["parts"]).is_empty()) {
+			prop = StudioPropBuilder::build(p_object["prop"]); // Phase 2: parts stored on the object.
+		}
+		if (prop) {
+			holder->add_child(prop);
+		} else {
+			Ref<BoxMesh> box; // Missing prop: a magenta stand-in.
+			box.instantiate();
+			box->set_size(Vector3(0.5, 0.5, 0.5));
+			Ref<StandardMaterial3D> mat;
+			mat.instantiate();
+			mat->set_albedo(Color(1, 0, 1));
+			mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+			MeshInstance3D *stand_in = memnew(MeshInstance3D);
+			stand_in->set_mesh(box);
+			stand_in->set_material_override(mat);
+			stand_in->set_position(Vector3(0, 0.25, 0));
+			holder->add_child(stand_in);
+		}
+	} else if (kind == "trigger_3d") {
+		const Vector3 size = StudioScene3D::get_vec3(p_object, "size", Vector3(1, 2, 1)).maxf(0.05);
+		Area3D *area = memnew(Area3D);
+		area->set_name("Area");
+		CollisionShape3D *collision = memnew(CollisionShape3D);
+		Ref<BoxShape3D> shape;
+		shape.instantiate();
+		shape->set_size(size);
+		collision->set_shape(shape);
+		area->add_child(collision);
+		holder->add_child(area);
+		if (p_editor) {
+			Ref<ImmediateMesh> lines;
+			lines.instantiate();
+			lines->surface_begin(Mesh::PRIMITIVE_LINES);
+			_line_box(lines, AABB(-size * 0.5, size), _trigger_color(String(p_object.get("trigger_type", "event"))));
+			lines->surface_end();
+			holder->add_child(_make_lines(Transform3D(), lines));
+		}
+	} else if (kind == "crowd_zone_3d") {
+		if (p_editor) {
+			const Vector3 size = StudioScene3D::get_vec3(p_object, "size", Vector3(6, 2, 3)).maxf(0.05);
+			Ref<ImmediateMesh> lines;
+			lines.instantiate();
+			lines->surface_begin(Mesh::PRIMITIVE_LINES);
+			_line_box(lines, AABB(-size * 0.5, size), Color(0.45, 1.0, 0.55));
+			// The walking axis (X), along the floor of the box.
+			_line(lines, Vector3(-size.x * 0.5, -size.y * 0.5, 0), Vector3(size.x * 0.5, -size.y * 0.5, 0), Color(0.45, 1.0, 0.55));
+			lines->surface_end();
+			holder->add_child(_make_lines(Transform3D(), lines));
+		}
+	} else {
+		bool placeholder = false;
+		const Ref<Texture2D> texture = _object_texture(p_object, placeholder);
+		const double pixel = MAX(double(p_object.get("pixel_size", SPRITE_PIXEL_SIZE)), 0.0001);
+		Sprite3D *sprite = memnew(Sprite3D);
+		sprite->set_name("Sprite");
+		sprite->set_texture(texture);
+		sprite->set_pixel_size(pixel);
+		const String billboard = String(p_object.get("billboard_mode", "fixed_y"));
+		sprite->set_billboard_mode(billboard == "enabled" ? StandardMaterial3D::BILLBOARD_ENABLED : (billboard == "fixed_y" ? StandardMaterial3D::BILLBOARD_FIXED_Y : StandardMaterial3D::BILLBOARD_DISABLED));
+		sprite->set_texture_filter(bool(p_object.get("filter_nearest", true)) ? StandardMaterial3D::TEXTURE_FILTER_NEAREST : StandardMaterial3D::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS);
+		sprite->set_draw_flag(SpriteBase3D::FLAG_SHADED, true);
+		sprite->set_centered(true);
+		sprite->set_position(Vector3(0, texture->get_height() * pixel * 0.5, 0)); // Feet at the object's origin.
+		// Milestone 3 QoL: an NPC without a texture shows its character's idle frame.
+		Ref<Texture2D> sheet;
+		Rect2 region;
+		bool mirror = false;
+		if (_npc_frame(p_object, p_scene, sheet, region, mirror)) {
+			sprite->set_texture(sheet);
+			sprite->set_region_enabled(true);
+			sprite->set_region_rect(region);
+			sprite->set_flip_h(mirror);
+			sprite->set_position(Vector3(0, region.size.y * pixel * 0.5, 0));
+		}
+		holder->add_child(sprite);
+	}
+	return holder;
+}
+
+Dictionary StudioScene3D::find_marker(const Dictionary &p_scene, const String &p_marker_id) {
+	const Variant camera = p_scene.get("camera", Variant());
+	if (p_marker_id.is_empty() || camera.get_type() != Variant::DICTIONARY) {
+		return Dictionary();
+	}
+	const Variant list = Dictionary(camera).get("markers", Variant());
+	if (list.get_type() != Variant::ARRAY) {
+		return Dictionary();
+	}
+	const Array markers = list;
+	for (int i = 0; i < markers.size(); i++) {
+		if (markers[i].get_type() == Variant::DICTIONARY && String(Dictionary(markers[i]).get("id", "")) == p_marker_id) {
+			return markers[i];
+		}
+	}
+	return Dictionary();
+}
+
+Node3D *StudioScene3D::find_object_node(Node3D *p_root, const String &p_object_id) {
+	if (!p_root || p_object_id.is_empty()) {
+		return nullptr;
+	}
+	for (int i = 0; i < p_root->get_child_count(); i++) {
+		Node3D *child = Object::cast_to<Node3D>(p_root->get_child(i));
+		if (child && String(child->get_meta(SNAME("studio_object_id"), String())) == p_object_id) {
+			return child;
+		}
+	}
+	return nullptr;
+}
+
+Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p_options) {
+	const Dictionary scene = normalize(p_scene_in);
+	Node3D *root = memnew(Node3D);
+	root->set_name("Scene");
+
+	WorldEnvironment *world_environment = memnew(WorldEnvironment);
+	world_environment->set_name("WorldEnvironment");
+	world_environment->set_environment(make_environment(scene));
+	root->add_child(world_environment);
+
+	const Dictionary camera_data = scene["camera"];
+	if (!p_options.editor) {
+		Camera3D *camera = memnew(Camera3D);
+		camera->set_name("SceneCamera");
+		camera->set_transform(item_transform(camera_data));
+		camera->set_fov(double(camera_data.get("fov", 30.0)));
+		root->add_child(camera);
+	}
+
+	const Array lights = scene["lights"];
+	for (int i = 0; i < lights.size(); i++) {
+		const Dictionary data = lights[i];
+		const String type = String(data["type"]);
+		Light3D *light = nullptr;
+		if (type == "directional") {
+			light = memnew(DirectionalLight3D);
+		} else if (type == "spot") {
+			light = memnew(SpotLight3D);
+			light->set_param(Light3D::PARAM_RANGE, double(data["range"]));
+			light->set_param(Light3D::PARAM_SPOT_ANGLE, double(data["spot_angle"]));
+		} else {
+			light = memnew(OmniLight3D);
+			light->set_param(Light3D::PARAM_RANGE, double(data["range"]));
+		}
+		const String light_name = String(data["name"]);
+		light->set_name(light_name.is_empty() ? type : light_name);
+		light->set_meta(SNAME("studio_light_id"), String(data.get("id", "")));
+		light->set_transform(item_transform(data));
+		light->set_color(Color::html(String(data["color"])));
+		light->set_param(Light3D::PARAM_ENERGY, double(data["energy"]));
+		light->set_shadow(bool(data["shadow_enabled"]));
+		if (type == "spot" && bool(data.get("god_ray", false))) {
+			light->add_child(_god_ray_cone(double(data["spot_angle"]), double(data["range"]), Color::html(String(data["color"])), CLAMP(double(data.get("ray_opacity", 0.25)), 0.0, 1.0)));
+		}
+		root->add_child(light);
+
+		if (p_options.editor) {
+			const Color icon = Color::html(String(data["color"]));
+			Ref<ImmediateMesh> lines;
+			lines.instantiate();
+			lines->surface_begin(Mesh::PRIMITIVE_LINES);
+			_line_box(lines, AABB(Vector3(-0.12, -0.12, -0.12), Vector3(0.24, 0.24, 0.24)), icon);
+			if (type != "omni") {
+				_line(lines, Vector3(), Vector3(0, 0, -1.2), icon); // Pointing direction (-Z).
+			}
+			lines->surface_end();
+			root->add_child(_make_lines(item_transform(data), lines));
+		}
+	}
+
+	const Array objects = scene["objects"];
+	for (int i = 0; i < objects.size(); i++) {
+		root->add_child(_build_object(objects[i], p_options.editor, scene));
+	}
+
+	if (p_options.editor) {
+		const Array markers = camera_data["markers"];
+		for (int i = 0; i < markers.size(); i++) {
+			const Dictionary marker = markers[i];
+			Ref<ImmediateMesh> lines;
+			lines.instantiate();
+			lines->surface_begin(Mesh::PRIMITIVE_LINES);
+			_camera_lines(lines, double(marker.get("fov", 30.0)), Color(1.0, 0.8, 0.2), 1.2, 0.25);
+			lines->surface_end();
+			root->add_child(_make_lines(item_transform(marker), lines));
+		}
+		if (p_options.show_camera) {
+			Ref<ImmediateMesh> lines;
+			lines.instantiate();
+			lines->surface_begin(Mesh::PRIMITIVE_LINES);
+			_camera_lines(lines, double(camera_data.get("fov", 30.0)), Color(0.3, 0.9, 1.0), 3.0, 0.4);
+			lines->surface_end();
+			root->add_child(_make_lines(item_transform(camera_data), lines));
+		}
+	}
+	return root;
+}

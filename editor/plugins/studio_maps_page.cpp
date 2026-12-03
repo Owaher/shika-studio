@@ -48,6 +48,8 @@
 #include "editor/plugins/studio_canvas_fx.h"
 #include "scene/gui/color_picker.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioDoors, StudioDoorPicker, StudioAreas.
+#include "editor/plugins/studio_scene3d_builder.h"
+#include "editor/plugins/studio_scene3d_editor.h"
 #include "editor/plugins/studio_folder_tree.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/base_button.h"
@@ -821,16 +823,40 @@ void StudioMapsPage::_set_dirty(bool p_dirty) {
 
 void StudioMapsPage::set_dirty_callback(const Callable &p_callback) {
 	dirty_callback = p_callback;
+	editor_3d->set_dirty_callback(p_callback);
+}
+
+bool StudioMapsPage::has_unsaved_changes() const {
+	return dirty || editor_3d->has_unsaved_changes();
+}
+
+bool StudioMapsPage::has_unsaved_edits_to(const String &p_path) const {
+	return (map_open && dirty && loaded_path == p_path) || editor_3d->has_unsaved_edits_to(p_path);
+}
+
+void StudioMapsPage::_world_changed(int p_index) {
+	tile_columns->set_visible(p_index == 0);
+	editor_3d->set_visible(p_index == 1);
 }
 
 bool StudioMapsPage::save_if_dirty(String &r_summary) {
-	if (!dirty) {
-		return true;
+	if (dirty) {
+		if (!_save_map()) {
+			world_option->select(0);
+			_world_changed(0);
+			return false;
+		}
+		r_summary = status_label->get_text();
 	}
-	if (!_save_map()) {
-		return false;
+	if (editor_3d->has_unsaved_changes()) {
+		String summary_3d;
+		if (!editor_3d->save_if_dirty(summary_3d)) {
+			world_option->select(1);
+			_world_changed(1);
+			return false;
+		}
+		r_summary = r_summary.is_empty() ? summary_3d : r_summary + " " + summary_3d;
 	}
-	r_summary = status_label->get_text();
 	return true;
 }
 
@@ -898,8 +924,11 @@ void StudioMapsPage::_refresh_map_list() {
 				continue;
 			}
 			const String path = String(MAPS_DIR).path_join(file);
-			map_files.push_back(path);
 			const Dictionary data = StudioAreas::read(path);
+			if (StudioScene3D::is_3d(data)) {
+				continue; // 3D maps are listed in the 3D Map view.
+			}
+			map_files.push_back(path);
 			Dictionary entry;
 			entry["label"] = file.get_basename();
 			entry["key"] = path;
@@ -3036,6 +3065,14 @@ void StudioMapsPage::_notification(int p_what) {
 
 // Problem Checker: show a file and, when given, select one of its entities.
 void StudioMapsPage::reveal(const String &p_path, const String &p_kind_key, const String &p_entity_id) {
+	if (StudioScene3D::is_3d(StudioAreas::read(p_path))) {
+		world_option->select(1);
+		_world_changed(1);
+		editor_3d->reveal(p_path, p_kind_key, p_entity_id); // Selects the object or marker (Milestone 3).
+		return;
+	}
+	world_option->select(0);
+	_world_changed(0);
 	if (!(map_open && loaded_path == p_path)) {
 		if (dirty) {
 			_set_status(vformat(TTR("Save or discard this tab's unsaved edits, then show %s again."), p_path.get_file()));
@@ -3064,13 +3101,19 @@ void StudioMapsPage::set_installment_id(const String &p_installment_id) {
 		return;
 	}
 	installment_id = p_installment_id;
+	editor_3d->set_installment_id(p_installment_id);
 	if (is_visible_in_tree()) {
 		_refresh_map_list(); // For example, right after "Initialize Installment" creates res://maps.
 	}
 }
 
+void StudioMapsPage::set_open_prop_callback(const Callable &p_callback) {
+	editor_3d->set_open_prop_callback(p_callback);
+}
+
 void StudioMapsPage::set_edit_event_callback(const Callable &p_callback) {
 	edit_event_callback = p_callback;
+	editor_3d->set_edit_event_callback(p_callback); // The 3D event picker's Open in Events.
 }
 
 void StudioMapsPage::set_area_unsaved_callback(const Callable &p_callback) {
@@ -3078,9 +3121,32 @@ void StudioMapsPage::set_area_unsaved_callback(const Callable &p_callback) {
 }
 
 StudioMapsPage::StudioMapsPage() {
+	// Milestone 3 Part 2: the 2D Tile Map / 3D Map switch, over either the tile editor or the 3D map editor.
+	page_box = memnew(VBoxContainer);
+	page_box->set_h_size_flags(SIZE_EXPAND_FILL);
+	page_box->set_v_size_flags(SIZE_EXPAND_FILL);
+	add_child(page_box);
+	HBoxContainer *world_bar = memnew(HBoxContainer);
+	page_box->add_child(world_bar);
+	Label *world_label = memnew(Label);
+	world_label->set_text(TTRC("Maps"));
+	world_bar->add_child(world_label);
+	world_option = memnew(OptionButton);
+	world_option->add_item(TTRC("2D Tile Map"));
+	world_option->add_item(TTRC("3D Map"));
+	world_option->set_tooltip_text(TTRC("2D maps use the tile editor. 3D maps (\"world\": \"3d\") are Node3D maps with 3D props, trigger volumes and a placeable camera."));
+	world_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioMapsPage::_world_changed));
+	world_bar->add_child(world_option);
+
 	// Three framed columns with draggable splits, so the side panels can be narrowed for the map.
 	HSplitContainer *columns = StudioUI::make_columns();
-	add_child(columns);
+	page_box->add_child(columns);
+	tile_columns = columns;
+	editor_3d = memnew(StudioScene3DEditor);
+	editor_3d->set_v_size_flags(SIZE_EXPAND_FILL);
+	editor_3d->hide();
+	page_box->add_child(editor_3d);
+	editor_3d->set_area_folder(MAPS_DIR, "map");
 
 	// Left column: map browser and tileset palette.
 	VBoxContainer *left = memnew(VBoxContainer);

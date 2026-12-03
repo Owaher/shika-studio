@@ -1,72 +1,294 @@
-/**************************************************************************/
-/*  studio_assets_page.h                                                  */
-/**************************************************************************/
-/*                         This file is part of:                          */
-/*                             GODOT ENGINE                               */
-/*                        https://godotengine.org                         */
-/**************************************************************************/
-/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
-/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
-/*                                                                        */
-/* Permission is hereby granted, free of charge, to any person obtaining  */
-/* a copy of this software and associated documentation files (the        */
-/* "Software"), to deal in the Software without restriction, including    */
-/* without limitation the rights to use, copy, modify, merge, publish,    */
-/* distribute, sublicense, and/or sell copies of the Software, and to     */
-/* permit persons to whom the Software is furnished to do so, subject to  */
-/* the following conditions:                                              */
-/*                                                                        */
-/* The above copyright notice and this permission notice shall be         */
-/* included in all copies or substantial portions of the Software.        */
-/*                                                                        */
-/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
-/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
-/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
-/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
-/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
-/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
-/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
-/**************************************************************************/
-
 
 #pragma once
 
+#include "core/math/aabb.h"
+#include "core/math/basis.h"
+#include "core/math/vector2.h"
+#include "editor/plugins/studio_gizmo_3d.h"
 #include "scene/gui/box_container.h"
+#include "scene/gui/button.h"
+#include "scene/main/window.h"
+#include "scene/resources/material.h"
 
-class Button;
 class CheckBox;
+class ColorPickerButton;
+class ConfirmationDialog;
 class EditorFileDialog;
+class GridContainer;
+class HFlowContainer;
 class Label;
+class LineEdit;
+class MenuButton;
+class MeshInstance3D;
+class Node3D;
 class OptionButton;
+class PopupMenu;
+class SpinBox;
+class StudioPropViewport;
 class Tree;
 
-// Studio > Assets (Stage 4D Part 2, see STUDIO_SPEC.md, "Assets tab"): imports files from disk into the
-// installment's asset folders by preset (characters/, backgrounds/, props/, music/, sfx/, cutscenes/, or
-// Auto by file type and name), and Scan Unused Assets lists files in those folders that no scene, map,
-// event, dialogue or Database file mentions.
-class StudioAssetsPage : public VBoxContainer {
+// Studio > Assets: the 3D Prop Maker (Milestone 1, see STUDIO_SPEC.md, "3D props"). Parts (box, wedge,
+// cylinder, sphere, cone, quad) are placed in a 3D viewport, moved, scaled and rotated with gizmos,
+// given materials, and saved as res://props/<id>.json. The Node3D comes from StudioPropBuilder, the
+// same builder the Database's Prop Library uses. The file importer that used to live here is now
+// Database > Raw Assets (StudioRawAssetsPage).
+class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 	GDCLASS(StudioAssetsPage, VBoxContainer);
 
-	OptionButton *preset_option = nullptr;
-	CheckBox *overwrite_check = nullptr;
-	Button *import_button = nullptr;
-	Button *scan_button = nullptr;
-	Label *status_label = nullptr;
-	Tree *report_tree = nullptr; // Imported files, or the unused-assets report.
-	EditorFileDialog *import_dialog = nullptr;
+	enum Group {
+		GROUP_POSITION,
+		GROUP_ROTATION,
+		GROUP_SCALE,
+	};
 
-	static String _auto_folder(const String &p_file);
-	void _import_pressed();
-	void _files_selected(const PackedStringArray &p_paths);
-	void _scan_pressed();
+	// Right-click and "+ Add" menu item IDs. The Add IDs follow StudioPropBuilder::get_shapes().
+	enum MenuId {
+		MENU_ADD_BOX,
+		MENU_ADD_WEDGE,
+		MENU_ADD_CYLINDER,
+		MENU_ADD_SPHERE,
+		MENU_ADD_CONE,
+		MENU_ADD_QUAD,
+		MENU_MIRROR_X,
+		MENU_MIRROR_Y,
+		MENU_MIRROR_Z,
+		MENU_FOCUS,
+		MENU_SNAP,
+		MENU_DUPLICATE,
+		MENU_COPY,
+		MENU_PASTE,
+		MENU_DELETE,
+	};
+
+	// Data. prop is a normalized StudioPropBuilder dictionary; undo snapshots are deep copies of it.
+	Dictionary prop;
+	String loaded_path; // The file prop came from, "" for a new prop.
+	bool dirty = false;
+	Callable dirty_callback;
+	// The selection: part indices. selected is the primary part (the last one picked), which the gizmo
+	// sits on and the inspector edits.
+	Vector<int> selection;
+	int selected = -1;
+	bool updating = false;
+	bool updating_tree = false;
+	Vector<Dictionary> undo_stack;
+	Vector<Dictionary> redo_stack;
+	String last_undo_key;
+	uint64_t last_undo_ticks = 0;
+	String pending_open_path; // Waiting on the discard confirmation.
+	bool pending_new = false;
+	// Phase 2, inline edit mode (edit_inline()): the parts belong to a 3D object, so Apply / Cancel replace
+	// New / Save and there is no ID.
+	bool inline_mode = false;
+	bool pending_cancel = false;
+	Callable apply_callback;
+	Callable cancel_callback;
+	Button *new_button = nullptr;
+	Button *save_button = nullptr;
+	Button *apply_button = nullptr;
+	Button *cancel_button = nullptr;
+	Label *id_label = nullptr;
+
+	// Viewport interaction: the shared gizmo.
+	StudioGizmo3D gizmo;
+	// Group gizmo drags: the selection as it was when the drag began (parallel to selection).
+	Vector<Dictionary> group_start_parts;
+	StudioGizmo3D::State group_start_state;
+
+	// Box select.
+	bool marquee_pending = false;
+	bool marquee_active = false;
+	bool marquee_additive = false;
+	Point2 marquee_from;
+	Point2 marquee_to;
+	Control *marquee_overlay = nullptr;
+
+	// Where the next added part goes (the right-clicked surface point), else the prop origin.
+	bool has_place_point = false;
+	Vector3 place_point;
+
+	// Toolbar.
+	MenuButton *add_menu_button = nullptr;
+	Button *mode_buttons[4] = {}; // By StudioGizmo3D::Mode: Move, Scale, Rotate, Select.
+	Array part_clipboard; // Copied parts.
+	OptionButton *grid_snap_option = nullptr;
+	OptionButton *rotation_snap_option = nullptr;
+	OptionButton *pivot_option = nullptr;
+	Button *undo_button = nullptr;
+	Button *redo_button = nullptr;
+	Label *status_label = nullptr;
+
+	// Viewport and its overlays.
+	StudioPropViewport *viewport = nullptr;
+	MeshInstance3D *selection_box = nullptr;
+	MeshInstance3D *pivot_marker = nullptr;
+	PopupMenu *context_menu = nullptr;
+
+	// Inspector: the prop.
+	LineEdit *name_edit = nullptr;
+	LineEdit *id_edit = nullptr;
+	LineEdit *tags_edit = nullptr;
+	CheckBox *collision_check = nullptr;
+	Tree *parts_tree = nullptr;
+
+	// Inspector: the selected part.
+	Control *part_box = nullptr;
+	LineEdit *part_name_edit = nullptr;
+	Label *shape_label = nullptr;
+	SpinBox *vec_spins[3][3] = {};
+	LineEdit *texture_edit = nullptr;
+	CheckBox *triplanar_check = nullptr;
+	ColorPickerButton *tint_picker = nullptr;
+	SpinBox *uv_spin = nullptr;
+	SpinBox *roughness_spin = nullptr;
+	ColorPickerButton *emission_picker = nullptr;
+	SpinBox *emission_energy_spin = nullptr;
+	OptionButton *filter_option = nullptr;
+	Control *faces_box = nullptr;
+	struct FaceRow {
+		String face;
+		Control *row = nullptr;
+		LineEdit *edit = nullptr;
+	};
+	Vector<FaceRow> face_rows;
+
+	EditorFileDialog *texture_dialog = nullptr;
+	int texture_dialog_face = -1; // -1: the part's texture; otherwise an index into face_rows.
+	ConfirmationDialog *discard_dialog = nullptr;
+
+	// Data helpers.
+	Array _parts() const;
+	Dictionary _part(int p_index) const;
+	bool _has_selection() const;
+	String _unique_part_name(const String &p_base) const;
+	real_t _grid_snap() const;
+	real_t _rotation_snap() const;
+	void _set_dirty(bool p_dirty);
+	void _set_status(const String &p_text);
+
+	// Undo and redo.
+	void _push_undo(const String &p_key = String());
+	void _undo();
+	void _redo();
+	void _restore(const Dictionary &p_prop);
+	void _update_undo_buttons();
+
+	// Loading and saving.
+	void _new_prop();
+	bool _load_prop(const String &p_path);
+	bool _save();
+	void _save_pressed();
+	void _discard_confirmed();
+	void _new_pressed();
+	void _refresh_all();
+	void _apply_pressed();
+
+	// Part operations.
+	void _add_part(const String &p_shape);
+	void _append_copies(const Array &p_sources, const String &p_suffix, const Vector3 &p_offset);
+	Array _selected_parts() const;
+	void _duplicate_selected();
+	void _mirror_selected(int p_axis);
+	void _delete_selected();
+	void _copy_selected();
+	void _paste();
+	void _snap_to_floor();
+	void _part_edited(const String &p_undo_key);
+
+	// Selection.
+	void _select(int p_index);
+	void _set_selection(const Vector<int> &p_parts);
+	void _toggle_selected(int p_index);
+	bool _is_selected(int p_index) const;
+	void _validate_selection();
+	void _sync_tree_selection();
+	void _tree_multi_selected(Object *p_item, int p_column, bool p_selected);
+	AABB _part_world_aabb(int p_index) const;
+	void _box_select();
+	void _draw_marquee();
+
+	// Menus.
+	void _fill_add_items(PopupMenu *p_menu);
+	void _clear_place_point();
+	void _context_menu_requested(const Vector2 &p_position);
+	void _menu_id_pressed(int p_id);
+
+	// Preview, overlays and gizmos.
+	void _rebuild_preview();
+	void _update_overlays();
+	void _set_mode(int p_mode);
+	int _pick_part(const Point2 &p_pos) const;
+	Vector3 _surface_point_at(const Point2 &p_pos) const;
+	void _frame_selection();
+	void _viewport_input(const Ref<InputEvent> &p_event);
+
+	// Inspector.
+	void _rebuild_tree();
+	void _fill_part_fields();
+	void _name_changed(const String &p_text);
+	void _id_changed(const String &p_text);
+	void _tags_changed(const String &p_text);
+	void _collision_toggled(bool p_pressed);
+	void _pivot_selected(int p_index);
+	void _part_name_changed(const String &p_text);
+	void _vec_changed(double p_value, int p_group, int p_axis);
+	void _texture_text_changed(const String &p_text);
+	void _triplanar_toggled(bool p_pressed);
+	void _tint_changed(const Color &p_color);
+	void _uv_changed(double p_value);
+	void _roughness_changed(double p_value);
+	void _emission_color_changed(const Color &p_color);
+	void _emission_energy_changed(double p_value);
+	void _filter_selected(int p_index);
+	void _face_text_changed(const String &p_text, int p_row);
+	void _texture_browse(int p_face);
+	void _texture_clear(int p_face);
+	void _texture_selected(const String &p_path);
+	void _set_material_value(const String &p_key, const Variant &p_value, const String &p_undo_key);
+
+protected:
+	void _notification(int p_what);
+	// Studio hotkeys (see STUDIO_SPEC.md, "Viewport keys"): Select V / Esc, Move M, Scale E, Rotate R, F,
+	// End, Ctrl+D / C / V / Z / Y, Delete / Backspace. Quiet while flying or typing in a field.
+	virtual void shortcut_input(const Ref<InputEvent> &p_event) override;
+
+	// StudioGizmo3D::Host.
+	virtual StudioGizmo3D::State gizmo_get_state() const override;
+	virtual void gizmo_set_state(const StudioGizmo3D::State &p_state) override;
+	virtual void gizmo_drag_begin() override;
 
 public:
-	// The asset folders the presets route to, and that Scan Unused Assets checks.
-	static PackedStringArray get_asset_folders();
-	// Every file under the asset folders (and res://shaders) with an asset extension, sorted.
-	static PackedStringArray list_asset_files();
-	// The files list_asset_files() returns that no project JSON mentions (by res:// path or file name).
-	static PackedStringArray find_unused_assets();
+	// Opens the prop file p_path in the Maker (an empty path starts a new prop), asking before
+	// discarding unsaved edits.
+	void request_open(const String &p_path);
+
+	// Edits p_prop ({name, pivot_preset, has_collision, parts}) without a file. Apply calls p_on_apply with
+	// the edited Dictionary; Cancel (asking first when there are edits) calls p_on_cancel.
+	void edit_inline(const Dictionary &p_prop, const Callable &p_on_apply, const Callable &p_on_cancel);
+	void request_cancel();
+
+	// Studio > Save All (Ctrl+S), and the Assets tab's " *" marker.
+	bool save_if_dirty(String &r_summary);
+	bool has_unsaved_changes() const { return dirty; }
+	void set_dirty_callback(const Callable &p_callback) { dirty_callback = p_callback; }
 
 	StudioAssetsPage();
+};
+
+// The Prop Maker in a window, editing a 3D object's inline parts (Phase 2, "Edit Parts...").
+class StudioInlinePropDialog : public Window {
+	GDCLASS(StudioInlinePropDialog, Window);
+
+	StudioAssetsPage *page = nullptr;
+	Callable done_callback;
+
+	void _applied(const Dictionary &p_prop);
+	void _cancelled();
+	void _close_pressed();
+
+public:
+	// p_on_apply gets the edited Dictionary; nothing is called on Cancel.
+	void edit(const Dictionary &p_prop, const Callable &p_on_apply);
+
+	StudioInlinePropDialog();
 };

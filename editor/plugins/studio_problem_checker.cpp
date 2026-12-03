@@ -30,6 +30,8 @@
 
 #include "studio_problem_checker.h"
 
+#include "editor/plugins/studio_scene3d_builder.h"
+
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/json.h"
@@ -38,7 +40,10 @@
 #include "editor/plugins/studio_database_page.h"
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioDoors.
+#include "editor/plugins/studio_camera_director.h" // BASE_MARKER.
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc::list_pools().
+#include "editor/plugins/studio_prop_builder.h"
+#include "editor/plugins/studio_weather_3d.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/box_container.h"
 #include "scene/gui/label.h"
@@ -124,8 +129,210 @@ static Dictionary _pc_at(const String &p_key, int p_value) {
 }
 
 // ---------------------------------------------------------------------------
+// Milestone 3: 3D scenes and maps.
 
-static void _scan_areas(Array &r_problems, const PackedStringArray &p_switches, const PackedStringArray &p_library, const PackedStringArray &p_pools) {
+static Dictionary _pc_find_character(const Array &p_characters, const String &p_name);
+
+static bool _pc_area_exists(const String &p_id) {
+	return FileAccess::exists(String("res://scenes").path_join(p_id + ".json")) || FileAccess::exists(String("res://maps").path_join(p_id + ".json"));
+}
+
+// The Camera Angle Marker IDs of a 3D area.
+static PackedStringArray _pc_marker_ids(const Dictionary &p_area) {
+	PackedStringArray ids;
+	const Array markers = _pc_array(_pc_dict(p_area, "camera"), "markers");
+	for (int i = 0; i < markers.size(); i++) {
+		if (markers[i].get_type() == Variant::DICTIONARY) {
+			ids.push_back(_pc_string(markers[i], "id"));
+		}
+	}
+	return ids;
+}
+
+// Every door_id on a 3D exit trigger, and every marker ID, across res://scenes and res://maps.
+static void _pc_collect_3d(PackedStringArray &r_doors, PackedStringArray &r_markers) {
+	const char *dirs[] = { "res://scenes", "res://maps" };
+	for (const char *dir : dirs) {
+		for (const String &path : _pc_files(dir, "json")) {
+			Dictionary area;
+			String error;
+			if (!_pc_read(path, area, error) || !StudioScene3D::is_3d(area)) {
+				continue;
+			}
+			const Array objects = _pc_array(area, "objects");
+			for (int i = 0; i < objects.size(); i++) {
+				const Dictionary object = objects[i].get_type() == Variant::DICTIONARY ? Dictionary(objects[i]) : Dictionary();
+				if (_pc_string(object, "kind") == "trigger_3d" && !_pc_string(object, "door_id").is_empty()) {
+					r_doors.push_back(_pc_string(object, "door_id"));
+				}
+			}
+			r_markers.append_array(_pc_marker_ids(area));
+		}
+	}
+}
+
+static void _scan_area_3d(Array &r_problems, const Dictionary &p_data, const String &p_area, const String &p_tab, const String &p_path, const Array &p_characters, const Array &p_areas, const PackedStringArray &p_doors_3d, const PackedStringArray &p_switches, const PackedStringArray &p_pools) {
+	const String movement = _pc_string(p_data, "movement");
+	if (!movement.is_empty() && movement != "side" && movement != "free") {
+		_pc_add(r_problems, false, vformat(TTR("%s: Movement \"%s\" isn't side or free; Play uses side."), p_area, movement), p_tab, p_path);
+	}
+	// Milestone 3 QoL: Sprite Sheet and Walk Speed.
+	const String sprite_sheet = _pc_string(p_data, "sprite_sheet");
+	if (!sprite_sheet.is_empty() && sprite_sheet != "auto" && sprite_sheet != "side" && sprite_sheet != "rpg") {
+		_pc_add(r_problems, false, vformat(TTR("%s: Sprite Sheet \"%s\" isn't auto, side or rpg; Play uses auto."), p_area, sprite_sheet), p_tab, p_path);
+	}
+	const Variant walk_speed = p_data.get("walk_speed", Variant());
+	if (walk_speed.get_type() != Variant::NIL && ((walk_speed.get_type() != Variant::INT && walk_speed.get_type() != Variant::FLOAT) || double(walk_speed) <= 0)) {
+		_pc_add(r_problems, false, vformat(TTR("%s: Walk Speed isn't a positive number; Play uses 4.2 m/s."), p_area), p_tab, p_path);
+	}
+	// 3D elevation and weather.
+	const Variant floor_height = p_data.get("floor_height", Variant());
+	if (floor_height.get_type() != Variant::NIL && floor_height.get_type() != Variant::INT && floor_height.get_type() != Variant::FLOAT) {
+		_pc_add(r_problems, false, vformat(TTR("%s: Floor Height isn't a number; Play uses 0."), p_area), p_tab, p_path);
+	}
+	const String weather_preset = _pc_string(p_data, "weather_preset");
+	if (!weather_preset.is_empty() && !StudioWeather3D::is_preset(weather_preset)) {
+		_pc_add(r_problems, false, vformat(TTR("%s: Weather \"%s\" isn't a preset; Play shows none."), p_area, weather_preset), p_tab, p_path);
+	}
+	const Variant weather_intensity = p_data.get("weather_intensity", Variant());
+	if (weather_intensity.get_type() != Variant::NIL && ((weather_intensity.get_type() != Variant::INT && weather_intensity.get_type() != Variant::FLOAT) || double(weather_intensity) < 0 || double(weather_intensity) > 3)) {
+		_pc_add(r_problems, false, vformat(TTR("%s: Weather Intensity isn't a number from 0 to 3."), p_area), p_tab, p_path);
+	}
+	const Array objects = _pc_array(p_data, "objects");
+	PackedStringArray all_ids; // For attach_to.
+	for (int i = 0; i < objects.size(); i++) {
+		if (objects[i].get_type() == Variant::DICTIONARY) {
+			all_ids.push_back(_pc_string(objects[i], "id"));
+		}
+	}
+	PackedStringArray ids;
+	PackedStringArray always_there; // Characters with an unconditional NPC object (Phase 2).
+	int spawns = 0;
+	for (int i = 0; i < objects.size(); i++) {
+		const Dictionary object = objects[i].get_type() == Variant::DICTIONARY ? Dictionary(objects[i]) : Dictionary();
+		const String kind = _pc_string(object, "kind");
+		const String object_id = _pc_string(object, "id");
+		const String label = _pc_string(object, "name").is_empty() ? object_id : _pc_string(object, "name");
+		const Dictionary object_where = _pc_entity("object", object_id); // Reveal selects this object.
+		if (!object_id.is_empty()) {
+			if (ids.has(object_id)) {
+				_pc_add(r_problems, true, vformat(TTR("%s: two objects have the ID %s."), p_area, object_id), p_tab, p_path, object_where);
+			}
+			ids.push_back(object_id);
+		}
+		const String condition = _pc_string(object, "condition_switch");
+		if ((kind == "npc" || kind == "trigger_3d") && !condition.is_empty() && !p_switches.has(condition)) {
+			_pc_add(r_problems, false, vformat(TTR("%s: %s is there only when switch %s, which isn't in the Database."), p_area, label, condition), p_tab, p_path, object_where);
+		}
+		if (kind == "player_spawn") {
+			spawns++;
+			const String character_id = _pc_string(object, "character_id");
+			if (!character_id.is_empty() && _pc_find_character(p_characters, character_id).is_empty()) {
+				_pc_add(r_problems, false, vformat(TTR("%s: the Player Spawn's character %s isn't in characters.json."), p_area, character_id), p_tab, p_path, object_where);
+			}
+		} else if (kind == "crowd_zone_3d") {
+			const String pool = _pc_string(object, "pool");
+			if (pool.is_empty()) {
+				_pc_add(r_problems, false, vformat(TTR("%s: crowd zone %s has no NPC Pool, so nobody walks in it until Set Ambience Crowd gives one."), p_area, label), p_tab, p_path, object_where);
+			} else if (!p_pools.has(pool)) {
+				_pc_add(r_problems, false, vformat(TTR("%s: crowd zone %s's pool %s has no NPC presets."), p_area, label, pool), p_tab, p_path, object_where);
+			}
+			const String behavior = _pc_string(object, "behavior");
+			if (!behavior.is_empty() && behavior != "pass_through" && behavior != "stroll_pause") {
+				_pc_add(r_problems, false, vformat(TTR("%s: crowd zone %s's Behavior \"%s\" isn't pass_through or stroll_pause."), p_area, label, behavior), p_tab, p_path, object_where);
+			}
+		} else if (kind == "prop_3d") {
+			const String prop_id = _pc_string(object, "prop_id");
+			if (StudioScene3D::has_inline_prop(object)) {
+				if (Array(Dictionary(object["prop"])["parts"]).is_empty()) {
+					_pc_add(r_problems, false, vformat(TTR("%s: prop %s has its own parts list, but it's empty."), p_area, label), p_tab, p_path, object_where);
+				}
+			} else if (prop_id.is_empty() || StudioPropBuilder::resolve_prop_id(prop_id).is_empty()) {
+				_pc_add(r_problems, true, vformat(TTR("%s: prop %s has no prop file in res://props (\"%s\")."), p_area, label, prop_id), p_tab, p_path, object_where);
+			}
+		} else if (kind == "npc") {
+			const String character_id = _pc_string(object, "character_id");
+			if (character_id.is_empty()) {
+				_pc_add(r_problems, false, vformat(TTR("%s: NPC %s has no Character ID."), p_area, label), p_tab, p_path, object_where);
+			} else if (_pc_find_character(p_characters, character_id).is_empty()) {
+				_pc_add(r_problems, false, vformat(TTR("%s: NPC %s's character %s isn't in characters.json."), p_area, label, character_id), p_tab, p_path, object_where);
+			}
+			if (!character_id.is_empty()) {
+				if (always_there.has(character_id)) {
+					_pc_add(r_problems, false, vformat(TTR("%s: NPC %s never appears: an earlier NPC of %s has no Switch condition."), p_area, label, character_id), p_tab, p_path, object_where);
+				} else if (condition.is_empty()) {
+					always_there.push_back(character_id);
+				}
+			}
+			// Milestone 3 QoL: the NPC's own event.
+			const String npc_event = _pc_string(object, "event_id");
+			if (!npc_event.is_empty() && !FileAccess::exists(String("res://events").path_join(npc_event + ".json"))) {
+				_pc_add(r_problems, true, vformat(TTR("%s: NPC %s runs event %s, which doesn't exist."), p_area, label, npc_event), p_tab, p_path, object_where);
+			}
+		} else if (kind == "trigger_3d") {
+			const String type = _pc_string(object, "trigger_type");
+			const String activation = _pc_string(object, "activation");
+			if (!activation.is_empty() && activation != "touch" && activation != "action" && activation != "autorun") {
+				_pc_add(r_problems, false, vformat(TTR("%s: trigger %s's Activation \"%s\" isn't touch, action or autorun."), p_area, label, activation), p_tab, p_path, object_where);
+			}
+			const String attach_to = _pc_string(object, "attach_to");
+			if (!attach_to.is_empty() && attach_to != "player" && (!all_ids.has(attach_to) || attach_to == object_id)) {
+				_pc_add(r_problems, true, vformat(TTR("%s: trigger %s is attached to %s, which isn't an object in this area."), p_area, label, attach_to), p_tab, p_path, object_where);
+			}
+			const String video = _pc_string(object, "transition_video");
+			if (type == "exit" && !video.is_empty() && _pc_missing(video)) {
+				_pc_add(r_problems, true, vformat(TTR("%s: exit %s's transition video %s is missing."), p_area, label, video), p_tab, p_path, object_where);
+			}
+			if (type == "event") {
+				const String event_id = _pc_string(object, "event_id");
+				if (event_id.is_empty()) {
+					_pc_add(r_problems, false, vformat(TTR("%s: event trigger %s has no Event ID."), p_area, label), p_tab, p_path, object_where);
+				} else if (!FileAccess::exists(String("res://events").path_join(event_id + ".json"))) {
+					_pc_add(r_problems, true, vformat(TTR("%s: trigger %s runs event %s, which doesn't exist."), p_area, label, event_id), p_tab, p_path, object_where);
+				}
+			} else if (type == "exit") {
+				const String target_scene = _pc_string(object, "target_scene");
+				const String target_door = _pc_string(object, "target_door");
+				if (target_scene.is_empty() && target_door.is_empty()) {
+					_pc_add(r_problems, true, vformat(TTR("%s: exit %s has no Target Scene or Target Door."), p_area, label), p_tab, p_path, object_where);
+				}
+				if (!target_scene.is_empty() && !_pc_area_exists(target_scene)) {
+					_pc_add(r_problems, true, vformat(TTR("%s: exit %s leads to %s, which isn't in res://scenes or res://maps."), p_area, label, target_scene), p_tab, p_path, object_where);
+				}
+				if (!target_door.is_empty() && !p_doors_3d.has(target_door) && StudioDoors::find_area_of_door(p_areas, target_door) < 0) {
+					_pc_add(r_problems, true, vformat(TTR("%s: exit %s's Target Door %s isn't in any scene or map."), p_area, label, target_door), p_tab, p_path, object_where);
+				}
+			}
+		}
+		if (kind == "sprite_2d" || kind == "npc" || kind == "player_spawn") {
+			const String texture = _pc_string(object, "texture_path");
+			if (!texture.is_empty() && _pc_missing(texture)) {
+				_pc_add(r_problems, true, vformat(TTR("%s: %s's texture %s is missing."), p_area, label, texture), p_tab, p_path, object_where);
+			}
+		}
+	}
+	if (spawns == 0) {
+		_pc_add(r_problems, false, vformat(TTR("%s has no Player Spawn; Play will start the player at the scene's start point."), p_area), p_tab, p_path);
+	} else if (spawns > 1) {
+		_pc_add(r_problems, true, vformat(TTR("%s has %d Player Spawns; a scene has one."), p_area, spawns), p_tab, p_path);
+	}
+	PackedStringArray seen_markers;
+	for (const String &marker_id : _pc_marker_ids(p_data)) {
+		if (marker_id.is_empty()) {
+			_pc_add(r_problems, false, vformat(TTR("%s: a Camera Angle Marker has no ID, so Camera Move can't use it."), p_area), p_tab, p_path);
+		} else if (seen_markers.has(marker_id)) {
+			_pc_add(r_problems, true, vformat(TTR("%s: two Camera Angle Markers have the ID %s."), p_area, marker_id), p_tab, p_path, _pc_entity("marker", marker_id));
+		}
+		seen_markers.push_back(marker_id);
+	}
+}
+
+// ---------------------------------------------------------------------------
+
+static void _scan_areas(Array &r_problems, const PackedStringArray &p_switches, const PackedStringArray &p_library, const PackedStringArray &p_pools, const Array &p_characters) {
+	PackedStringArray doors_3d;
+	PackedStringArray all_markers;
+	_pc_collect_3d(doors_3d, all_markers);
 	const Array areas = StudioDoors::list_areas();
 	// Door ID -> how many areas have it.
 	Dictionary door_count;
@@ -145,6 +352,10 @@ static void _scan_areas(Array &r_problems, const PackedStringArray &p_switches, 
 				continue;
 			}
 			const String area = path.get_file().get_basename();
+			if (StudioScene3D::is_3d(data)) {
+				_scan_area_3d(r_problems, data, area, tab, path, p_characters, areas, doors_3d, p_switches, p_pools);
+				continue;
+			}
 			// Doors.
 			const Array exits = _pc_array(data, "exits");
 			for (int i = 0; i < exits.size(); i++) {
@@ -254,8 +465,11 @@ static void _scan_areas(Array &r_problems, const PackedStringArray &p_switches, 
 	}
 }
 
-static void _scan_events(Array &r_problems, const PackedStringArray &p_switches, const PackedStringArray &p_light_ids) {
+static void _scan_events(Array &r_problems, const PackedStringArray &p_switches, const PackedStringArray &p_light_ids, const Array &p_characters) {
 	const Array areas = StudioDoors::list_areas();
+	PackedStringArray doors_3d;
+	PackedStringArray all_markers; // Milestone 3: every Camera Angle Marker ID in a 3D scene or map.
+	_pc_collect_3d(doors_3d, all_markers);
 	for (const String &path : _pc_files("res://events", "json")) {
 		Dictionary data;
 		String error;
@@ -265,6 +479,22 @@ static void _scan_events(Array &r_problems, const PackedStringArray &p_switches,
 			continue;
 		}
 		const Array commands = _pc_array(data, "commands");
+		// Milestone 3: Camera Move markers are checked against the event's Preview Scene when it has one.
+		const String preview_scene = _pc_string(data, "preview_scene");
+		bool has_preview = false;
+		PackedStringArray preview_markers;
+		if (!preview_scene.is_empty()) {
+			Dictionary preview;
+			String preview_error;
+			const String scene_path = String("res://scenes").path_join(preview_scene + ".json");
+			const String preview_path = FileAccess::exists(scene_path) ? scene_path : String("res://maps").path_join(preview_scene + ".json");
+			if (!_pc_read(preview_path, preview, preview_error) || !StudioScene3D::is_3d(preview)) {
+				_pc_add(r_problems, false, vformat(TTR("Event %s: Preview Scene %s isn't a 3D scene or map."), id, preview_scene), "events", path);
+			} else {
+				has_preview = true;
+				preview_markers = _pc_marker_ids(preview);
+			}
+		}
 		Vector<String> open; // Block heads still waiting for their end.
 		for (int i = 0; i < commands.size(); i++) {
 			const Dictionary command = commands[i].get_type() == Variant::DICTIONARY ? Dictionary(commands[i]) : Dictionary();
@@ -302,8 +532,21 @@ static void _scan_events(Array &r_problems, const PackedStringArray &p_switches,
 				if (total <= 0) {
 					_pc_add(r_problems, true, vformat(TTR("Event %s, row %d: every Random Branch weight is 0, so no branch runs."), id, i + 1), "events", path, at);
 				}
+			} else if (cmd == "weather_3d" && !StudioWeather3D::is_preset(_pc_string(command, "preset"))) {
+				_pc_add(r_problems, false, vformat(TTR("Event %s, row %d: \"%s\" isn't a weather preset; it clears the weather."), id, i + 1, _pc_string(command, "preset")), "events", path, at);
+			} else if (cmd == "weather_3d" && !_pc_string(command, "color").is_empty() && !Color::html_is_valid(_pc_string(command, "color"))) {
+				_pc_add(r_problems, false, vformat(TTR("Event %s, row %d: weather color \"%s\" isn't a hex color; the preset's own is used."), id, i + 1, _pc_string(command, "color")), "events", path, at);
 			} else if (cmd == "set_light" && (_pc_string(command, "target").is_empty() || !p_light_ids.has(_pc_string(command, "target")))) {
 				_pc_add(r_problems, false, vformat(TTR("Event %s, row %d: no scene or map has a light or god ray \"%s\"."), id, i + 1, _pc_string(command, "target")), "events", path, at);
+			} else if (cmd == "set_character" && _pc_find_character(p_characters, _pc_string(command, "character_id")).is_empty()) {
+				_pc_add(r_problems, true, vformat(TTR("Event %s, row %d: character \"%s\" isn't in characters.json."), id, i + 1, _pc_string(command, "character_id")), "events", path, at);
+			} else if (cmd == "camera_move" && !_pc_string(command, "marker_id").is_empty() && _pc_string(command, "marker_id") != StudioCameraDirector::BASE_MARKER) {
+				const String marker_id = _pc_string(command, "marker_id");
+				if (has_preview && !preview_markers.has(marker_id)) {
+					_pc_add(r_problems, false, vformat(TTR("Event %s, row %d: Camera Angle Marker %s isn't in the Preview Scene %s."), id, i + 1, marker_id, preview_scene), "events", path, at);
+				} else if (!has_preview && !all_markers.has(marker_id)) {
+					_pc_add(r_problems, true, vformat(TTR("Event %s, row %d: no 3D scene or map has a Camera Angle Marker %s."), id, i + 1, marker_id), "events", path, at);
+				}
 			} else if ((cmd == "sfx" || cmd == "cutscene" || (cmd == "music" && _pc_string(command, "action") != "fade_out")) && (_pc_string(command, "path").is_empty() || _pc_missing(_pc_string(command, "path")))) {
 				_pc_add(r_problems, true, vformat(TTR("Event %s, row %d: %s file %s is missing."), id, i + 1, cmd, _pc_string(command, "path")), "events", path, at);
 			}
@@ -537,8 +780,8 @@ Array StudioProblemChecker::scan() {
 			}
 		}
 	}
-	_scan_areas(result, switches, library, pools);
-	_scan_events(result, switches, light_ids);
+	_scan_areas(result, switches, library, pools, characters);
+	_scan_events(result, switches, light_ids, characters);
 	_scan_dialogue(result, characters, switches);
 	_scan_data(result, characters);
 	return result;
@@ -801,12 +1044,21 @@ void StudioProblemChecker::_custom_action(const StringName &p_action) {
 	}
 }
 
+// Self-connections wait for the tree: during the constructor this class isn't in ClassDB yet.
+void StudioProblemChecker::_notification(int p_what) {
+	if (p_what == NOTIFICATION_ENTER_TREE) {
+		const Callable action_callback = callable_mp(this, &StudioProblemChecker::_custom_action);
+		if (!is_connected(SNAME("custom_action"), action_callback)) {
+			connect(SNAME("custom_action"), action_callback);
+		}
+	}
+}
+
 StudioProblemChecker::StudioProblemChecker() {
 	set_title(TTRC("Problems"));
 	set_ok_button_text(TTRC("Close"));
 	set_exclusive(false); // The tabs stay usable while fixing problems.
 	add_button(TTRC("Rescan"), true, "rescan");
-	connect("custom_action", callable_mp(this, &StudioProblemChecker::_custom_action));
 
 	tabs = memnew(TabContainer);
 	add_child(tabs);

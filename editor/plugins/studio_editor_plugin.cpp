@@ -45,7 +45,6 @@
 #include "editor/plugins/studio_assets_page.h"
 #include "editor/plugins/studio_characters_page.h"
 #include "editor/plugins/studio_npc_generator.h"
-#include "editor/plugins/studio_cutscenes_page.h"
 #include "editor/plugins/studio_database_page.h"
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_events_page.h"
@@ -144,6 +143,21 @@ static Dictionary _make_area_entry(const String &p_kind, const String &p_path, c
 				if (!door_id.is_empty()) {
 					doors.push_back(door_id);
 				}
+			}
+		}
+	}
+	// Milestone 3 Part 2: 3D scenes and maps keep their doors on exit trigger volumes (door_id).
+	const Variant objects = p_data.get("objects", Variant());
+	if (String(p_data.get("world", "")) == "3d" && objects.get_type() == Variant::ARRAY) {
+		const Array list = objects;
+		for (int i = 0; i < list.size(); i++) {
+			if (list[i].get_type() != Variant::DICTIONARY) {
+				continue;
+			}
+			const Dictionary object = list[i];
+			const String door_id = object.get("door_id", String());
+			if (String(object.get("kind", "")) == "trigger_3d" && String(object.get("trigger_type", "")) == "exit" && !door_id.is_empty() && !doors.has(door_id)) {
+				doors.push_back(door_id);
 			}
 		}
 	}
@@ -809,6 +823,14 @@ static constexpr const char *INSTALLMENT_FOLDERS[] = {
 	"res://data",
 };
 
+PackedStringArray StudioInstallment::get_folders() {
+	PackedStringArray folders;
+	for (const char *folder : INSTALLMENT_FOLDERS) {
+		folders.push_back(folder);
+	}
+	return folders;
+}
+
 // Installment IDs are short lowercase identifiers such as "rm". They prefix readable IDs like rm_ch01_scene_dorm_room.
 static bool _is_valid_installment_id(const String &p_id) {
 	return p_id.is_valid_ascii_identifier() && p_id == p_id.to_lower();
@@ -866,7 +888,8 @@ void StudioEditorPlugin::_reveal_problem(const Dictionary &p_problem) {
 			database_page->reveal(p_problem["registry"], p_problem.get("entry_id", String()));
 		}
 	} else if (tab == "cutscenes") {
-		nav_tabs->set_current_tab(PAGE_CUTSCENES);
+		nav_tabs->set_current_tab(PAGE_DATABASE); // Milestone 3: Cutscene Videos is a Database sub-tab.
+		database_page->reveal_cutscenes();
 	}
 }
 
@@ -885,8 +908,8 @@ bool StudioEditorPlugin::_is_page_unsaved(int p_page) const {
 			return database_page && database_page->has_unsaved_changes();
 		case PAGE_CHARACTERS:
 			return (characters_page && characters_page->has_unsaved_changes()) || (npc_generator && npc_generator->has_unsaved_changes());
-		case PAGE_CUTSCENES:
-			return cutscenes_page && cutscenes_page->has_unsaved_changes();
+		case PAGE_ASSETS:
+			return assets_page && assets_page->has_unsaved_changes();
 		case PAGE_PLAY:
 			return play_page && play_page->has_unsaved_changes(); // Test presets.
 		default:
@@ -910,7 +933,7 @@ void StudioEditorPlugin::_refresh_tab_titles() {
 // Save All (Ctrl+S): saves every tab with unsaved edits, in tab order. A tab that refuses (a duplicate
 // Door ID, an empty Title, ...) has already shown why; Save All stops there and switches to that tab.
 void StudioEditorPlugin::_save_all() {
-	const int order[] = { PAGE_STORY, PAGE_MAPS, PAGE_EVENTS, PAGE_DIALOGUE, PAGE_DATABASE, PAGE_CHARACTERS, PAGE_CUTSCENES, PAGE_PLAY };
+	const int order[] = { PAGE_STORY, PAGE_MAPS, PAGE_EVENTS, PAGE_DIALOGUE, PAGE_DATABASE, PAGE_CHARACTERS, PAGE_ASSETS, PAGE_PLAY };
 	PackedStringArray saved;
 	for (const int page : order) {
 		if (!_is_page_unsaved(page)) {
@@ -928,8 +951,8 @@ void StudioEditorPlugin::_save_all() {
 			ok = dialogue_page->save_if_dirty(summary);
 		} else if (page == PAGE_DATABASE) {
 			ok = database_page->save_if_dirty(summary);
-		} else if (page == PAGE_CUTSCENES) {
-			ok = cutscenes_page->save_if_dirty(summary);
+		} else if (page == PAGE_ASSETS) {
+			ok = assets_page->save_if_dirty(summary);
 		} else if (page == PAGE_PLAY) {
 			ok = play_page->save_if_dirty(summary);
 		} else {
@@ -982,9 +1005,6 @@ void StudioEditorPlugin::_nav_tab_changed(int p_tab) {
 	for (int i = 0; i < pages.size(); i++) {
 		pages[i]->set_visible(i == p_tab);
 	}
-	if (p_tab == PAGE_ASSETS) {
-		_refresh_installment_view();
-	}
 }
 
 void StudioEditorPlugin::_apply_studio_docks() {
@@ -1000,6 +1020,25 @@ void StudioEditorPlugin::_advanced_toggled(bool p_pressed) {
 	_apply_studio_docks();
 }
 
+// The plugin is built inside EditorNode's constructor, before EditorNode is in ClassDB, so its signals
+// can only be connected once the plugin enters the tree.
+void StudioEditorPlugin::_notification(int p_what) {
+	EditorNode *editor = EditorNode::get_singleton();
+	if (!editor) {
+		return;
+	}
+	const Callable callback = callable_mp(this, &StudioEditorPlugin::_distraction_free_mode_changed);
+	if (p_what == NOTIFICATION_ENTER_TREE) {
+		if (!editor->is_connected(SNAME("distraction_free_mode_changed"), callback)) {
+			editor->connect(SNAME("distraction_free_mode_changed"), callback);
+		}
+	} else if (p_what == NOTIFICATION_EXIT_TREE) {
+		if (editor->is_connected(SNAME("distraction_free_mode_changed"), callback)) {
+			editor->disconnect(SNAME("distraction_free_mode_changed"), callback);
+		}
+	}
+}
+
 void StudioEditorPlugin::_distraction_free_mode_changed(bool p_enabled) {
 	// Keep the button in sync if distraction-free mode is toggled another way while in Studio.
 	if (studio_active) {
@@ -1007,42 +1046,7 @@ void StudioEditorPlugin::_distraction_free_mode_changed(bool p_enabled) {
 	}
 }
 
-Control *StudioEditorPlugin::_create_assets_page() {
-	VBoxContainer *assets_page = memnew(VBoxContainer);
-
-	Label *heading = memnew(Label);
-	heading->set_text(TTRC("Installment folders"));
-	assets_page->add_child(heading);
-
-	for (const char *folder : INSTALLMENT_FOLDERS) {
-		Label *folder_label = memnew(Label);
-		folder_label->set_text(folder);
-		assets_page->add_child(folder_label);
-		folder_status_labels.push_back(folder_label);
-	}
-
-	Button *open_folder_button = memnew(Button);
-	open_folder_button->set_text(TTRC("Open Project Folder"));
-	open_folder_button->set_h_size_flags(Control::SIZE_SHRINK_BEGIN);
-	open_folder_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEditorPlugin::_open_project_folder));
-	assets_page->add_child(open_folder_button);
-
-	// Stage 4D Part 2: import presets and Scan Unused Assets.
-	StudioAssetsPage *assets_tools = memnew(StudioAssetsPage);
-	assets_tools->set_v_size_flags(Control::SIZE_EXPAND_FILL);
-	assets_page->add_child(assets_tools);
-
-	return assets_page;
-}
-
 void StudioEditorPlugin::_refresh_installment_view() {
-	// Assets page: show whether each installment folder exists.
-	for (int i = 0; i < folder_status_labels.size(); i++) {
-		const String folder = INSTALLMENT_FOLDERS[i];
-		const bool found = DirAccess::dir_exists_absolute(folder);
-		folder_status_labels[i]->set_text(vformat("%s - %s", folder, found ? TTR("found") : TTR("missing")));
-	}
-
 	// Status bar: show the active installment, or the initialize form if there is none.
 	bool show_form = false;
 	String active_installment_id;
@@ -1195,12 +1199,10 @@ void StudioEditorPlugin::_installment_id_submitted(const String &p_text) {
 	_initialize_installment();
 }
 
-void StudioEditorPlugin::_open_project_folder() {
-	const String path = ProjectSettings::get_singleton()->globalize_path("res://");
-	const Error err = OS::get_singleton()->shell_show_in_file_manager(path, true);
-	if (err != OK) {
-		EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't open %s (error %d)."), path, err));
-	}
+// Database > Prop Library > Open in Prop Maker.
+void StudioEditorPlugin::_open_prop_in_maker(const String &p_path) {
+	nav_tabs->set_current_tab(PAGE_ASSETS);
+	assets_page->request_open(p_path);
 }
 
 // Shows the Dialogue tab with the dialogue p_key names (a Title, or an older dialogue ID), or a new
@@ -1314,14 +1316,13 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	main_vbox->add_child(page_host);
 
 	const char *page_names[PAGE_MAX] = {
-		TTRC("Story"),
+		TTRC("Side Scroll"),
 		TTRC("Maps"),
 		TTRC("Events"),
 		TTRC("Dialogue"),
 		TTRC("Database"),
 		TTRC("Characters"),
 		TTRC("Assets"),
-		TTRC("Cutscenes"),
 		TTRC("Play"),
 	};
 	for (int i = 0; i < PAGE_MAX; i++) {
@@ -1350,7 +1351,8 @@ StudioEditorPlugin::StudioEditorPlugin() {
 			play_page = memnew(StudioPlayPage);
 			page = play_page;
 		} else if (i == PAGE_ASSETS) {
-			page = _create_assets_page();
+			assets_page = memnew(StudioAssetsPage);
+			page = assets_page;
 		} else if (i == PAGE_CHARACTERS) {
 			characters_tabs = memnew(TabContainer);
 			characters_page = memnew(StudioCharactersPage);
@@ -1365,9 +1367,6 @@ StudioEditorPlugin::StudioEditorPlugin() {
 		} else if (i == PAGE_DATABASE) {
 			database_page = memnew(StudioDatabasePage);
 			page = database_page;
-		} else if (i == PAGE_CUTSCENES) {
-			cutscenes_page = memnew(StudioCutscenesPage);
-			page = cutscenes_page;
 		} else {
 			Label *placeholder = memnew(Label);
 			placeholder->set_text(String(page_names[i]) + "\n(placeholder)");
@@ -1389,11 +1388,12 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	characters_page->set_dirty_callback(refresh_titles);
 	npc_generator->set_dirty_callback(refresh_titles);
 	database_page->set_dirty_callback(refresh_titles);
-	cutscenes_page->set_dirty_callback(refresh_titles);
+	database_page->set_open_prop_callback(callable_mp(this, &StudioEditorPlugin::_open_prop_in_maker));
+	story_page->set_open_prop_callback(callable_mp(this, &StudioEditorPlugin::_open_prop_in_maker));
+	maps_page->set_open_prop_callback(callable_mp(this, &StudioEditorPlugin::_open_prop_in_maker));
+	assets_page->set_dirty_callback(refresh_titles);
 	play_page->set_dirty_callback(refresh_titles);
 	_refresh_tab_titles();
 	// Show only page 0 (Story) at launch, matching the TabBar's initial current tab.
 	_nav_tab_changed(nav_tabs->get_current_tab());
-
-	EditorNode::get_singleton()->connect("distraction_free_mode_changed", callable_mp(this, &StudioEditorPlugin::_distraction_free_mode_changed));
 }

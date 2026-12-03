@@ -30,6 +30,8 @@
 
 #include "studio_play_page.h"
 
+#include "editor/plugins/studio_scene3d_builder.h"
+
 #include "core/input/input.h"
 #include "core/input/input_event.h"
 #include "core/io/dir_access.h"
@@ -47,7 +49,13 @@
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioDoors.
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc: presets for ambience walkers and prop NPCs.
 #include "editor/plugins/studio_prop_pages.h"
+#include "editor/plugins/studio_prop_viewport.h"
 #include "editor/plugins/studio_canvas_fx.h"
+#include "scene/3d/camera_3d.h"
+#include "scene/3d/light_3d.h"
+#include "scene/3d/node_3d.h"
+#include "scene/3d/sprite_3d.h"
+#include "scene/resources/material.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/audio/audio_stream_player.h"
 #include "scene/gui/aspect_ratio_container.h"
@@ -85,6 +93,15 @@ static constexpr int MAX_EVENT_DEPTH = 16; // Common events calling common event
 static constexpr int EVENT_COMMANDS_PER_FRAME = 500; // Guards against an event that never waits.
 static constexpr real_t EMOTE_TIME = 1.0;
 static constexpr real_t MOVE_SPEEDS[] = { 0.25, 0.5, 1.0, 1.5, 2.0, 3.0 }; // `move` speed 1-6, times walking speed.
+// Milestone 3, 3D areas: the player's footprint and height (see StudioScene3D::probe_walk for the step and
+// slope limits), the falling acceleration, the longest single walking step, and how fast the follow camera
+// catches up. (The walking speed is the area's walk_speed, 4.2 m/s by default.)
+static constexpr real_t FOOT_RADIUS_3D = StudioScene3D::WALK_FOOT_RADIUS;
+static constexpr real_t BODY_HEIGHT_3D = StudioScene3D::WALK_BODY_HEIGHT;
+static constexpr real_t FALL_GRAVITY_3D = real_t(20.0);
+static constexpr real_t WALK_SUBSTEP_3D = real_t(0.1);
+static constexpr real_t FOLLOW_SMOOTHING_3D = real_t(6.0);
+static constexpr real_t TAG_CAMERA_SECONDS_3D = real_t(0.5); // Dialogue [CAMERA: zoom / reset] in 3D.
 
 // Mood presets, as in the Story tab: amounts for vignette, fog, dust, rain, color_grade and glow.
 static constexpr const char *PLAY_MOOD_EFFECTS[] = { "vignette", "fog", "dust", "rain", "color_grade", "glow" };
@@ -150,7 +167,6 @@ static constexpr int PORTRAIT_CELL = 144;
 static constexpr int SPEED_FRAMES[] = { 8, 4, 2, 1, 1 }; // [TEXT_SPEED1] to [TEXT_SPEED5].
 static constexpr int SPEED_CHARS[] = { 1, 1, 1, 1, 2 };
 static constexpr int DEFAULT_SPEED = 3;
-static constexpr const char *FACING_ROWS[] = { "down", "left", "right", "up" }; // MZ row order.
 
 // Reading values from parsed JSON. The Play tab never writes files, so it reads leniently with defaults.
 static int _get_int(const Dictionary &p_dict, const String &p_key, int p_default) {
@@ -433,23 +449,6 @@ void StudioPlayPage::_load_project_data(bool p_rebuild_ui) {
 		return;
 	}
 
-	// Keep the previous pick; otherwise default to rm_char_nova if it exists, else the first character.
-	const String previous_player = player_option->get_selected() >= 0 ? String(player_option->get_item_metadata(player_option->get_selected())) : String();
-	const String default_player = character_ids.has(previous_player) ? previous_player : String("rm_char_nova");
-	player_option->clear();
-	for (const String &id : character_ids) {
-		const String name = _get_string(characters[id].record, "display_name");
-		player_option->add_item(name.is_empty() ? id : vformat("%s (%s)", name, id));
-		player_option->set_item_metadata(-1, id);
-	}
-	const int default_index = character_ids.find(default_player);
-	if (!character_ids.is_empty()) {
-		player_option->select(default_index >= 0 ? default_index : 0);
-	}
-	if (character_ids.is_empty()) {
-		player_option->add_item(TTR("(no characters: a box is drawn)"));
-		player_option->set_item_metadata(-1, String());
-	}
 	_rebuild_targets();
 	_rebuild_flags();
 }
@@ -508,6 +507,19 @@ void StudioPlayPage::_rebuild_spawns() {
 			spawn_option->set_item_metadata(-1, id);
 		}
 	}
+	// Milestone 3: 3D areas keep their doors on exit triggers (door_id).
+	const Array objects = StudioScene3D::is_3d(data) ? _get_array(data, "objects") : Array();
+	for (int i = 0; i < objects.size(); i++) {
+		if (objects[i].get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		const Dictionary object = objects[i];
+		const String door_id = _get_string(object, "door_id");
+		if (_get_string(object, "kind") == "trigger_3d" && _get_string(object, "trigger_type") == "exit" && !door_id.is_empty()) {
+			spawn_option->add_item(vformat(TTR("Door: %s"), door_id));
+			spawn_option->set_item_metadata(-1, door_id);
+		}
+	}
 }
 
 void StudioPlayPage::_rebuild_flags() {
@@ -564,7 +576,6 @@ void StudioPlayPage::_play_pressed() {
 		return;
 	}
 	const Dictionary target = start_targets[index];
-	const String player = player_option->get_selected() >= 0 ? String(player_option->get_item_metadata(player_option->get_selected())) : String();
 	const String begin_door = spawn_option->get_selected() >= 0 ? String(spawn_option->get_item_metadata(spawn_option->get_selected())) : String();
 
 	// Switches start at their Database defaults, then the overrides ticked in the panel.
@@ -578,15 +589,17 @@ void StudioPlayPage::_play_pressed() {
 		}
 		switches[flags[i]] = value;
 	}
-	_launch(target["kind"], target["id"], begin_door, player, switches, Dictionary(), Dictionary(), changed.is_empty() ? TTR("Started with the default switches.") : vformat(TTR("Switch overrides: %s"), String(", ").join(changed)));
+	_launch(target["kind"], target["id"], begin_door, String(), switches, Dictionary(), Dictionary(), changed.is_empty() ? TTR("Started with the default switches.") : vformat(TTR("Switch overrides: %s"), String(", ").join(changed)));
 }
 
 // Starts a playtest: switches and variables start at their Database defaults with p_switches and
 // p_variables on top, and the player begins at p_door (or the Player start).
-bool StudioPlayPage::_launch(const String &p_kind, const String &p_id, const String &p_door, const String &p_player, const Dictionary &p_switches, const Dictionary &p_variables, const Dictionary &p_items, const String &p_note) {
+bool StudioPlayPage::_launch(const String &p_kind, const String &p_id, const String &p_door, const String &p_player, const Dictionary &p_switches, const Dictionary &p_variables, const Dictionary &p_items, const String &p_note, bool p_player_override) {
 	_stop();
 	_load_project_data(false); // Pick up sprite, portrait and voice edits; keep the launch choices.
-	player_id = p_player;
+	// Phase 2: the player is the first character until a Player Spawn, Swap Character Sprite or a save says otherwise.
+	player_overridden = p_player_override;
+	player_id = !p_player.is_empty() ? p_player : (character_ids.is_empty() ? String() : character_ids[0]);
 	run_flags = flag_defaults.duplicate();
 	run_flags.merge(p_switches, true);
 	run_counters = counter_defaults.duplicate();
@@ -594,11 +607,12 @@ bool StudioPlayPage::_launch(const String &p_kind, const String &p_id, const Str
 	run_items = p_items.duplicate();
 	run_quests = Dictionary();
 	fired_triggers.clear();
+	speed_multipliers.clear(); // Milestone 3 QoL: set_speed lasts for a playtest (and its saves).
 	zones_inside.clear();
 	log_lines.clear();
 	_log(p_note, LOG_STATE);
 
-	playing = true;
+	playing = true; // 3D scenes and maps play too (Milestone 3 Part 2b): _enter_area() builds them.
 	if (!_enter_area(p_kind, p_id, p_door)) {
 		_stop();
 		return false;
@@ -647,6 +661,9 @@ void StudioPlayPage::_stop() {
 	cutscene_player->hide();
 	video_transition = false;
 	_end_dialogue();
+	_clear_world_3d();
+	has_pending_position_3d = false;
+	resume_follow = false;
 	mode = MODE_NONE;
 	area = Dictionary();
 	area_id = String();
@@ -682,6 +699,29 @@ Dictionary StudioPlayPage::_get_area_start() const {
 	return found;
 }
 
+// Door nameplates name the area a door leads into (Stage 4D).
+void StudioPlayPage::_load_door_titles() {
+	door_titles.clear();
+	const Array all_areas = StudioDoors::list_areas();
+	for (int i = 0; i < all_areas.size(); i++) {
+		const Dictionary entry = all_areas[i];
+		const String title = String(entry.get("title", String())).is_empty() ? String(entry.get("id", String())) : String(entry.get("title", String()));
+		const PackedStringArray doors = entry.get("doors", PackedStringArray());
+		for (const String &door : doors) {
+			door_titles[door] = title;
+		}
+	}
+}
+
+// Swap Character Sprite gives an actor another character's look; the actor keeps its ID.
+String StudioPlayPage::_visual_id(const String &p_who_key) const {
+	if (p_who_key == "player") {
+		return player_id;
+	}
+	const Actor *actor = actors.getptr(p_who_key);
+	return actor && !actor->visual_id.is_empty() ? actor->visual_id : p_who_key;
+}
+
 // An (x, y) in the area's units as world pixels at the feet: scene pixels as written, map tiles to
 // the bottom-center of that tile.
 Vector2 StudioPlayPage::_area_point(int p_x, int p_y) const {
@@ -702,9 +742,12 @@ bool StudioPlayPage::_enter_area(const String &p_kind, const String &p_id, const
 		_log(vformat(TTR("Can't open %s."), path), LOG_ERROR);
 		return false;
 	}
-	area = data;
+	_clear_world_3d(); // The previous area's 3D world, if it had one.
+	const bool area_is_3d = StudioScene3D::is_3d(data);
+	area = area_is_3d ? StudioScene3D::normalize(data) : data;
 	area_id = p_id;
-	mode = is_map ? MODE_MAP : MODE_SCENE;
+	area_kind = is_map ? "map" : "scene";
+	mode = area_is_3d ? MODE_SCENE_3D : (is_map ? MODE_MAP : MODE_SCENE);
 	zones_inside.clear();
 	light_blends.clear();
 	// Atmosphere starts at the area's own values; Set Atmosphere fades from there.
@@ -733,6 +776,11 @@ bool StudioPlayPage::_enter_area(const String &p_kind, const String &p_id, const
 	player_visible = true;
 	player_passable = false;
 	_reset_ambience();
+	_load_door_titles();
+	if (area_is_3d) {
+		return _enter_area_3d(p_kind, p_id, p_door);
+	}
+	has_pending_position_3d = false; // target_position only applies to 3D areas.
 
 	// Placed cast become actors that events can move, hide and animate.
 	actors.clear();
@@ -761,17 +809,6 @@ bool StudioPlayPage::_enter_area(const String &p_kind, const String &p_id, const
 	}
 	prop_npc_presets = StudioNpc::load_presets(); // Prop NPCs and their State Pages' presets.
 	npc_sheet_cache.clear();
-	// Door nameplates name the area a door leads into (Stage 4D).
-	door_titles.clear();
-	const Array all_areas = StudioDoors::list_areas();
-	for (int i = 0; i < all_areas.size(); i++) {
-		const Dictionary entry = all_areas[i];
-		const String title = String(entry.get("title", String())).is_empty() ? String(entry.get("id", String())) : String(entry.get("title", String()));
-		const PackedStringArray doors = entry.get("doors", PackedStringArray());
-		for (const String &door : doors) {
-			door_titles[door] = title;
-		}
-	}
 	if (is_map) {
 		tileset = _load_texture(_get_string(area, "tileset"));
 	} else {
@@ -980,15 +1017,25 @@ void StudioPlayPage::_update(double p_delta) {
 	if (can_move) {
 		const Input *in = Input::get_singleton();
 		input.x = (in->is_key_pressed(Key::D) || in->is_key_pressed(Key::RIGHT) ? 1 : 0) - (in->is_key_pressed(Key::A) || in->is_key_pressed(Key::LEFT) ? 1 : 0);
-		if (mode == MODE_MAP) {
+		if (mode == MODE_MAP || (mode == MODE_SCENE_3D && free_movement)) {
 			input.y = (in->is_key_pressed(Key::S) || in->is_key_pressed(Key::DOWN) ? 1 : 0) - (in->is_key_pressed(Key::W) || in->is_key_pressed(Key::UP) ? 1 : 0);
 		}
 	}
-	moving = input != Vector2() || player_scripted;
+	if (click_walk_index >= 0 && (input != Vector2() || fade_state != FADE_NONE || dialogue_active || !event_stack.is_empty() || player_scripted || cutscene_player->is_visible() || video_transition)) {
+		click_walk_index = -1; // Keys, dialogue, events and area changes end a walk to a clicked thing.
+	}
+	moving = input != Vector2() || player_scripted || click_walk_index >= 0;
 	if (mode == MODE_SCENE) {
 		_move_scene_player(input, p_delta);
 	} else if (mode == MODE_MAP) {
 		_move_map_player(input, p_delta);
+	} else if (mode == MODE_SCENE_3D) {
+		if (click_walk_index >= 0) {
+			_update_click_walk_3d(p_delta);
+		} else {
+			_move_player_3d(input, p_delta);
+		}
+		_update_fall_3d(p_delta);
 	}
 	anim_time += p_delta;
 	reach_hint_time = MAX(real_t(0), reach_hint_time - real_t(p_delta));
@@ -1001,6 +1048,16 @@ void StudioPlayPage::_update(double p_delta) {
 		// Walking with a dialogue open: triggers wait until it closes, but a screen-edge exit still
 		// leaves (closing the dialogue first).
 		_check_free_walk_exits();
+	}
+
+	if (mode == MODE_SCENE_3D) {
+		// 3D areas: the camera director (follow, Camera Move slides) and the sprites, then the overlays.
+		_update_camera_3d(p_delta);
+		_sync_sprites_3d();
+		_update_lights_3d(p_delta);
+		weather_fx.update(real_t(p_delta), _weather_focus_3d());
+		_redraw_layers();
+		return;
 	}
 
 	// Camera eases toward its target and stays inside the area (centered if the area is smaller).
@@ -1030,7 +1087,7 @@ void StudioPlayPage::_move_scene_player(const Vector2 &p_input, double p_delta) 
 	}
 	facing = p_input.x < 0 ? "left" : "right";
 	const real_t width = MAX(SCENE_VIEW.x, real_t(_get_int(area, "width", 1920)));
-	const Vector2 next(CLAMP(player_position.x + p_input.x * SCENE_SPEED * real_t(p_delta), real_t(0), width), player_position.y);
+	const Vector2 next(CLAMP(player_position.x + p_input.x * SCENE_SPEED * _speed_multiplier("player") * real_t(p_delta), real_t(0), width), player_position.y);
 	// Solid prop NPCs (Stage 4C.5) stop the player, unless the player already overlaps one.
 	const Vector<int> already = _get_blocking_props(player_position);
 	for (int index : _get_blocking_props(next)) {
@@ -1047,7 +1104,7 @@ void StudioPlayPage::_move_map_player(const Vector2 &p_input, double p_delta) {
 	}
 	facing = Math::abs(p_input.x) > Math::abs(p_input.y) ? (p_input.x < 0 ? "left" : "right") : (p_input.y < 0 ? "up" : "down");
 	const real_t tile = MAX(1, _get_int(area, "tile_size", 48));
-	const Vector2 step = p_input.normalized() * MAP_SPEED_TILES * tile * real_t(p_delta);
+	const Vector2 step = p_input.normalized() * MAP_SPEED_TILES * tile * _speed_multiplier("player") * real_t(p_delta);
 	// Move one axis at a time, so the player slides along walls instead of sticking.
 	const Vector2 along_x = player_position + Vector2(step.x, 0);
 	if (!_is_map_blocked(along_x)) {
@@ -1295,6 +1352,10 @@ bool StudioPlayPage::_player_in_zone(const Dictionary &p_zone) const {
 // Tripwires fire when the player walks in; screen-edge exits are taken by walking into them. The
 // door the player arrived at stays inactive until the player has stepped out of it.
 void StudioPlayPage::_check_zones() {
+	if (mode == MODE_SCENE_3D) {
+		_check_zones_3d();
+		return;
+	}
 	const Array exits = _get_array(area, "exits");
 	if (!arrived_door.is_empty()) {
 		bool inside = false;
@@ -1377,6 +1438,10 @@ bool StudioPlayPage::_check_autorun() {
 // E / Enter / Space: doors and locked exits first, then interact triggers.
 void StudioPlayPage::_interact() {
 	if (fade_state != FADE_NONE || !event_stack.is_empty() || dialogue_active || interact_block_time > 0) {
+		return;
+	}
+	if (mode == MODE_SCENE_3D) {
+		_interact_3d(); // Action-key exits and event triggers the player stands in.
 		return;
 	}
 	const Array exits = _get_array(area, "exits");
@@ -1512,7 +1577,9 @@ bool StudioPlayPage::_play_transition_video(const String &p_path, const String &
 
 void StudioPlayPage::_canvas_draw() {
 	const Size2 size = canvas->get_size();
-	canvas->draw_rect(Rect2(Point2(), size), Color(0, 0, 0));
+	if (mode != MODE_SCENE_3D) {
+		canvas->draw_rect(Rect2(Point2(), size), Color(0, 0, 0)); // 3D areas show world_3d behind the canvas.
+	}
 	const bool live = playing && mode != MODE_NONE;
 	StudioFx::set_atmosphere(atmosphere_overlay, live ? atmo_values[0] : 0, live ? atmo_values[1] : 0, live ? atmo_values[2] : 0);
 	if (!live) {
@@ -1523,7 +1590,11 @@ void StudioPlayPage::_canvas_draw() {
 		const real_t strength = shake_power * 2 * (shake_time / MAX(real_t(0.01), shake_duration));
 		canvas->draw_set_transform(Vector2(Math::sin(anim_time * 90.0), Math::cos(anim_time * 75.0)) * strength * EDSCALE);
 	}
-	if (mode == MODE_SCENE) {
+	if (mode == MODE_SCENE_3D) {
+		canvas->draw_set_transform(Vector2()); // The 3D camera shakes instead.
+		_draw_overheads_3d();
+		_draw_mood(scale);
+	} else if (mode == MODE_SCENE) {
 		_draw_scene(scale);
 	} else {
 		_draw_map(scale);
@@ -1580,7 +1651,7 @@ void StudioPlayPage::_set_shake_transform(CanvasItem *p_layer) const {
 // God rays: per-pixel shader beams (feathered sides, exponential fade, dust and shimmer animated by the
 // shader), add-blended over the world and shaking with it.
 void StudioPlayPage::_draw_ray_layer() {
-	if (!playing || mode == MODE_NONE) {
+	if (!playing || mode == MODE_NONE || mode == MODE_SCENE_3D) { // 2D lights and god rays only.
 		return;
 	}
 	const real_t scale = canvas->get_size().x / _get_view_size().x;
@@ -1602,7 +1673,7 @@ void StudioPlayPage::_draw_ray_layer() {
 
 // Point lights: per-pixel shader glows in their style and softness, flickering, add-blended.
 void StudioPlayPage::_draw_light_layer() {
-	if (!playing || mode == MODE_NONE) {
+	if (!playing || mode == MODE_NONE || mode == MODE_SCENE_3D) { // 2D lights and god rays only.
 		return;
 	}
 	const real_t scale = canvas->get_size().x / _get_view_size().x;
@@ -1673,7 +1744,7 @@ StudioPlayPage::HoverTarget StudioPlayPage::_pick_interactable(const Vector2 &p_
 		if (!actor.visible || !_switch_matches(actor.condition_switch, actor.condition_on)) {
 			continue;
 		}
-		const CharacterVisual *visual = characters.getptr(E.key);
+		const CharacterVisual *visual = characters.getptr(_visual_id(E.key));
 		Size2 box_size = is_map ? Size2(tile, tile * 1.3) : Size2(96, 192) * actor.scale;
 		if (!is_map && visual && visual->sprite.is_valid()) {
 			box_size = Size2(visual->sprite->get_width() / MAX(1, _get_int(visual->record, "columns", 13)), visual->sprite->get_height() / MAX(1, _get_int(visual->record, "rows", 4))) * actor.scale;
@@ -1761,7 +1832,7 @@ void StudioPlayPage::_draw_play_nameplates(real_t p_scale) {
 	if (!Rect2(Point2(), hud_layer->get_size()).has_point(mouse)) {
 		return;
 	}
-	const HoverTarget target = _pick_interactable(mouse / p_scale + camera);
+	const HoverTarget target = mode == MODE_SCENE_3D ? _pick_3d(mouse) : _pick_interactable(mouse / p_scale + camera);
 	if (target.kind >= 0) {
 		StudioFx::draw_nameplate(hud_layer, mouse, target.name, target.reach ? 1.0 : 0.4, Rect2(Point2(), hud_layer->get_size()));
 	}
@@ -1883,7 +1954,7 @@ void StudioPlayPage::_draw_scene(real_t p_scale) {
 	const real_t player_scale = CLAMP(real_t(area.has("player_scale") ? _get_float(area, "player_scale", 1.0) : _get_float(area, "character_scale", 1.0)), real_t(0.25), real_t(4.0));
 	for (const KeyValue<String, Actor> &E : actors) {
 		if (E.value.visible && _switch_matches(E.value.condition_switch, E.value.condition_on)) {
-			_draw_character(E.key, E.value.feet, E.value.facing, E.value.moving, p_scale, E.value.scale, E.value.anim_until > anim_time ? E.value.animation : String(), _light_tint(E.value.feet));
+			_draw_character(_visual_id(E.key), E.value.feet, E.value.facing, E.value.moving, p_scale, E.value.scale, E.value.anim_until > anim_time ? E.value.animation : String(), _light_tint(E.value.feet));
 		}
 	}
 	if (player_visible) {
@@ -1973,7 +2044,7 @@ void StudioPlayPage::_draw_map(real_t p_scale) {
 	_draw_walkers(p_scale); // Ambience walkers stay under the cast and the player.
 	for (const KeyValue<String, Actor> &E : actors) {
 		if (E.value.visible && _switch_matches(E.value.condition_switch, E.value.condition_on)) {
-			_draw_character(E.key, E.value.feet, E.value.facing, E.value.moving, p_scale, 1.0, String(), _light_tint(E.value.feet));
+			_draw_character(_visual_id(E.key), E.value.feet, E.value.facing, E.value.moving, p_scale, 1.0, String(), _light_tint(E.value.feet));
 		}
 	}
 	if (player_visible) {
@@ -2009,89 +2080,49 @@ void StudioPlayPage::_draw_map(real_t p_scale) {
 // Draws a character standing at p_feet (world pixels, bottom-center). Maps use the RPG sheet by
 // facing (walk cycle 0-1-2-1, idle on the middle frame); scenes use the story sheet's walk / idle
 // animation. Characters without a usable sheet are drawn as a box.
-void StudioPlayPage::_draw_character(const String &p_character_id, const Vector2 &p_feet, const String &p_facing, bool p_moving, real_t p_scale, real_t p_character_scale, const String &p_animation, const Color &p_modulate) {
+// Milestone 3 Part 2b: the frame picking that used to live in _draw_character, shared with the 3D sprites.
+// The frame picking is StudioScene3D::character_frame(), shared with the 3D builder (Milestone 3 QoL).
+bool StudioPlayPage::_character_frame(const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg, Ref<Texture2D> &r_texture, Rect2 &r_region, bool &r_mirror) const {
 	const CharacterVisual *visual = characters.getptr(p_character_id);
+	r_mirror = false;
+	if (!visual) {
+		return false;
+	}
+	r_texture = p_rpg ? visual->rpg : visual->sprite;
+	return StudioScene3D::character_frame(visual->record, r_texture, p_rpg, p_facing, p_moving, p_rpg ? String() : p_animation, anim_time, r_region, r_mirror);
+}
+
+void StudioPlayPage::_draw_character(const String &p_character_id, const Vector2 &p_feet, const String &p_facing, bool p_moving, real_t p_scale, real_t p_character_scale, const String &p_animation, const Color &p_modulate) {
 	const Vector2 feet = (p_feet - camera) * p_scale;
 	const Size2 box_size = (mode == MODE_MAP ? Size2(1, 1.3) * _get_int(area, "tile_size", 48) : Size2(96, 192) * p_character_scale) * p_scale;
 	const Rect2 box(feet - Vector2(box_size.x * 0.5, box_size.y), box_size);
 	const Color box_color = p_character_id == player_id ? Color(0.4, 1.0, 0.6, 0.6) : Color(0.35, 0.6, 1.0, 0.6);
+	Ref<Texture2D> sheet;
+	Rect2 region;
+	bool mirror = false;
 
 	if (mode == MODE_MAP) {
-		if (!visual || visual->rpg.is_null()) {
+		if (!_character_frame(p_character_id, p_facing, p_moving, String(), true, sheet, region, mirror)) {
 			canvas->draw_rect(box, box_color);
 			return;
 		}
-		const int columns = CLAMP(_get_int(visual->record, "rpg_columns", 3), 1, 64);
-		const int rows = CLAMP(_get_int(visual->record, "rpg_rows", 4), 1, 64);
-		const Size2 frame(visual->rpg->get_width() / columns, visual->rpg->get_height() / rows);
-		int row = 0;
-		for (int r = 0; r < int(std_size(FACING_ROWS)); r++) {
-			if (p_facing == FACING_ROWS[r]) {
-				row = MIN(r, rows - 1);
-			}
-		}
-		// The character's own RPG animations first: walk_<facing> while moving, idle_<facing> (or idle) while
-		// standing. Without them, the standard rows play a 0-1-2-1 walk and stand on the middle frame.
-		const Array rpg_animations = _get_array(visual->record, "rpg_animations");
-		const String wanted[] = { (p_moving ? String("walk_") : String("idle_")) + p_facing, p_moving ? String() : String("idle") };
-		Dictionary animation;
-		for (const String &name : wanted) {
-			for (int i = 0; i < rpg_animations.size() && animation.is_empty() && !name.is_empty(); i++) {
-				if (rpg_animations[i].get_type() == Variant::DICTIONARY && _get_string(rpg_animations[i], "name") == name) {
-					animation = rpg_animations[i];
-				}
-			}
-		}
-		int cell = -1;
-		if (!animation.is_empty()) {
-			const Vector<int> cells = _get_animation_cells(animation, columns);
-			const int fps = MAX(1, _get_int(animation, "fps", _get_int(visual->record, "rpg_fps", 6)));
-			cell = cells.is_empty() ? -1 : cells[int(anim_time * fps) % cells.size()];
-		}
-		if (cell < 0 || cell >= columns * rows) {
-			static constexpr int WALK_CYCLE[] = { 0, 1, 2, 1 };
-			const int column = p_moving ? MIN(WALK_CYCLE[int(anim_time * 6.0) % 4], columns - 1) : (columns >= 3 ? 1 : 0);
-			cell = row * columns + column;
-		}
-		const Size2 size = frame * p_scale;
-		canvas->draw_texture_rect_region(visual->rpg, Rect2(feet - Vector2(size.x * 0.5, size.y), size), Rect2(Vector2(cell % columns, cell / columns) * frame, frame), p_modulate);
+		const Size2 size = region.size * p_scale;
+		canvas->draw_texture_rect_region(sheet, Rect2(feet - Vector2(size.x * 0.5, size.y), size), region, p_modulate);
 		return;
 	}
 
-	if (!visual || visual->sprite.is_null()) {
+	if (!_character_frame(p_character_id, p_facing, p_moving, p_animation, false, sheet, region, mirror)) {
 		canvas->draw_rect(box, box_color);
 		return;
 	}
-	const int columns = MAX(1, _get_int(visual->record, "columns", 13));
-	const int rows = MAX(1, _get_int(visual->record, "rows", 4));
-	const Size2 frame(visual->sprite->get_width() / columns, visual->sprite->get_height() / rows);
-	// Sprites face right; facing left always mirrors the frame (there's no left-facing setting any more).
-	const bool mirror = p_facing == "left";
-
-	// "walk" / "idle", or an event's `animation`.
-	const Array animations = _get_array(visual->record, "animations");
-	const String wanted = !p_animation.is_empty() ? p_animation : (p_moving ? "walk" : "idle");
-	Dictionary animation;
-	for (int i = 0; i < animations.size(); i++) {
-		if (animations[i].get_type() == Variant::DICTIONARY && _get_string(animations[i], "name") == wanted) {
-			animation = animations[i];
-			break;
-		}
-	}
-	if (animation.is_empty() && !animations.is_empty() && animations[0].get_type() == Variant::DICTIONARY) {
-		animation = animations[0];
-	}
-	const Vector<int> cells = _get_animation_cells(animation, columns);
-	const int fps = MAX(1, _get_int(animation, "fps", _get_int(visual->record, "fps", 8)));
-	const int index = cells.is_empty() ? 0 : cells[int(anim_time * fps) % cells.size()];
-	const Size2 size = frame * p_scale * p_character_scale;
+	const Size2 size = region.size * p_scale * p_character_scale;
 	Rect2 dest(feet - Vector2(size.x * 0.5, size.y), size);
 	if (mirror) {
 		// A negative width draws the frame mirrored. The renderer keeps the position and flips the
 		// width back, so the mirrored frame covers the same [x - w / 2, x + w / 2] as facing right.
 		dest.size.x = -dest.size.x;
 	}
-	canvas->draw_texture_rect_region(visual->sprite, dest, Rect2(Vector2(index % columns, index / columns) * frame, frame), p_modulate);
+	canvas->draw_texture_rect_region(sheet, dest, region, p_modulate);
 }
 
 // A simple stand-in for the area's mood: tint, fog, vignette, glow, and light dust and rain. Starts
@@ -2155,6 +2186,8 @@ void StudioPlayPage::_canvas_gui_input(const Ref<InputEvent> &p_event) {
 			if (!awaiting_choice) {
 				_advance(); // Finishes the typing line, else shows the next one; choices stay buttons.
 			}
+		} else if (mode == MODE_SCENE_3D) {
+			_click_interact_3d(mb->get_position());
 		} else {
 			_click_interact(mb->get_position());
 		}
@@ -2166,6 +2199,7 @@ void StudioPlayPage::_canvas_gui_input(const Ref<InputEvent> &p_event) {
 		return;
 	}
 	const Key code = key->get_keycode();
+	click_walk_index = -1;
 	if (cutscene_player->is_visible() && (code == Key::E || code == Key::ENTER || code == Key::KP_ENTER || code == Key::SPACE)) {
 		if (cutscene_skippable) {
 			cutscene_player->stop(); // _update_event_waits() hides it and resumes the event.
@@ -2341,6 +2375,7 @@ void StudioPlayPage::_run_until_pause() {
 			if (_parse_flag_assignment(line.substr(5), "=", flag, value)) {
 				run_flags[flag] = value;
 				_log(vformat(TTR("Switch %s = %s"), flag, value ? "ON" : "OFF"), LOG_STATE);
+				_refresh_npc_bindings_3d();
 			} else {
 				_log(vformat(TTR("%s line %d: can't read \"%s\"."), run_dialogue_id, line_number, line), LOG_ERROR);
 			}
@@ -2433,6 +2468,7 @@ void StudioPlayPage::_choice_pressed(int p_index) {
 	const String flag = choice["flag"];
 	if (!flag.is_empty()) {
 		run_flags[flag] = choice["value"];
+		_refresh_npc_bindings_3d();
 		_log(vformat(TTR("Choice \"%s\": switch %s = %s"), String(choice["label"]), flag, bool(choice["value"]) ? "ON" : "OFF"), LOG_STATE);
 	}
 	_clear_choices();
@@ -2615,6 +2651,33 @@ void StudioPlayPage::_apply_event(const TextEvent &p_event) {
 void StudioPlayPage::_apply_camera_command(const String &p_command) {
 	const String command = p_command.strip_edges();
 	const String lower = command.to_lower();
+	if (mode == MODE_SCENE_3D) {
+		// Milestone 3: the same tags drive the 3D camera director.
+		if (lower == "shake") {
+			shake_duration = SHAKE_TIME;
+			shake_power = 4;
+			shake_time = SHAKE_TIME;
+		} else if (lower.begins_with("zoom ")) {
+			const String factor = command.substr(5).strip_edges();
+			if (!factor.is_valid_float()) {
+				_log(vformat(TTR("%s line %d: [CAMERA: zoom %s] needs a number."), run_dialogue_id, run_line_number, factor), LOG_ERROR);
+				return;
+			}
+			_camera_zoom_3d(CLAMP(real_t(factor.to_float()), real_t(0.25), real_t(4.0)), TAG_CAMERA_SECONDS_3D);
+		} else if (lower.begins_with("focus ")) {
+			const String who = _who_key(command.substr(6).strip_edges());
+			if (who.is_empty()) {
+				_log(vformat(TTR("%s line %d: %s isn't in %s."), run_dialogue_id, run_line_number, command.substr(6).strip_edges(), area_id), LOG_ERROR);
+				return;
+			}
+			_camera_focus_3d(who);
+		} else if (lower == "reset") {
+			_camera_reset_3d(TAG_CAMERA_SECONDS_3D);
+		} else {
+			_log(vformat(TTR("%s line %d: unknown camera command %s"), run_dialogue_id, run_line_number, command), LOG_ERROR);
+		}
+		return;
+	}
 	if (lower == "shake") {
 		shake_duration = SHAKE_TIME;
 		shake_power = 4;
@@ -2852,17 +2915,35 @@ void StudioPlayPage::_event_finished() {
 	}
 }
 
-// "player", a placed character's ID, or empty (with a log line) if p_who isn't in this area.
-String StudioPlayPage::_who_key(const String &p_who) const {
+// "player" (said as such, or left empty), else the actor of a placed NPC named by object ID, character ID or
+// display name, else empty. A character ID never means the player, even when the player looks like it.
+String StudioPlayPage::_who_key(const String &p_who) {
 	const String who = p_who.strip_edges();
 	if (who.is_empty() || who.to_lower() == "player") {
 		return "player";
 	}
-	const String id = _resolve_character(who);
-	if (id == player_id) {
-		return "player";
+	if (mode == MODE_SCENE_3D) {
+		const String *handle = object_character_3d.getptr(who);
+		if (handle && actors.has(*handle)) {
+			return *handle;
+		}
 	}
-	return actors.has(id) ? id : String();
+	const String id = _resolve_character(who);
+	if (actors.has(id)) {
+		return id;
+	}
+	if (mode == MODE_SCENE_3D) {
+		const Array objects = _get_array(area, "objects");
+		for (const Npc3D &npc : npcs_3d) {
+			if (npc.index < objects.size() && _get_string(objects[npc.index], "display_name").nocasecmp_to(who) == 0) {
+				return npc.handle;
+			}
+		}
+	}
+	if (id == player_id) {
+		_log(vformat(TTR("%s has no NPC here. Use \"player\" to mean the player."), who), LOG_INFO);
+	}
+	return String();
 }
 
 bool StudioPlayPage::_switch_matches(const String &p_switch, bool p_on) const {
@@ -2909,6 +2990,15 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 	const Array commands = event_stack[top].commands;
 	const String cmd = _get_string(p_command, "cmd");
 	const real_t frames_time = MAX(0, _get_int(p_command, "frames", 0)) / real_t(PREVIEW_FPS);
+
+	// Milestone 3: camera and movement commands in 3D areas; Camera Move / Follow only exist there.
+	if (mode == MODE_SCENE_3D && _exec_command_3d(p_command, cmd, frames_time)) {
+		return;
+	}
+	if ((cmd == "camera_move" || cmd == "camera_follow" || cmd == "camera_zoom_3d" || cmd == "weather_3d") && mode != MODE_SCENE_3D) {
+		_log(vformat(TTR("%s only works in 3D scenes and maps; skipped in %s."), cmd, area_id), LOG_INFO);
+		return;
+	}
 
 	// Flow control.
 	if (cmd == "if") {
@@ -3004,6 +3094,7 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 		const String flag = _get_string(p_command, "flag");
 		run_flags[flag] = _get_bool(p_command, "value", true);
 		_log(vformat(TTR("Switch %s = %s"), flag, bool(run_flags[flag]) ? "ON" : "OFF"), LOG_STATE);
+		_refresh_npc_bindings_3d();
 	} else if (cmd == "set_counter") {
 		const String counter = _get_string(p_command, "counter");
 		const String op = _get_string(p_command, "op");
@@ -3174,7 +3265,7 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 		}
 		const int speed_index = CLAMP(_get_int(p_command, "speed", 3), 1, 6) - 1;
 		const real_t walk = mode == MODE_MAP ? MAP_SPEED_TILES * MAX(1, _get_int(area, "tile_size", 48)) : SCENE_SPEED;
-		const real_t speed = walk * MOVE_SPEEDS[speed_index];
+		const real_t speed = walk * MOVE_SPEEDS[speed_index] * _speed_multiplier(who);
 		if (who == "player") {
 			player_target = point;
 			player_speed = speed;
@@ -3189,6 +3280,55 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 			event_wait_who = who;
 			event_wait = WAIT_MOVE;
 		}
+	} else if (cmd == "set_speed") {
+		// Milestone 3 QoL: a multiplier of the area's walking speed for "player" or a character, kept across
+		// areas (and in save slots) until it's set back to 1.
+		const String who_text = _get_string(p_command, "who").strip_edges();
+		String speed_key = "player";
+		if (!who_text.is_empty() && who_text.to_lower() != "player") {
+			const String *handle = mode == MODE_SCENE_3D ? object_character_3d.getptr(who_text) : nullptr;
+			speed_key = handle ? *handle : _resolve_character(who_text);
+		}
+		const real_t multiplier = CLAMP(real_t(_get_float(p_command, "speed", 1.0)), real_t(0.1), real_t(10.0));
+		if (Math::is_equal_approx(multiplier, real_t(1))) {
+			speed_multipliers.erase(speed_key);
+		} else {
+			speed_multipliers[speed_key] = multiplier;
+		}
+		_log(vformat(TTR("Move speed: %s x%s"), speed_key, String::num(multiplier, 2)), LOG_STATE);
+	} else if (cmd == "set_character") {
+		// Swap Character Sprite (Phase 2): the player keeps it across areas and in saves, an NPC until the area changes.
+		const String wanted = _get_string(p_command, "character_id");
+		const String character_id = _resolve_character(wanted);
+		if (!characters.has(character_id)) {
+			_log(vformat(TTR("Swap Character Sprite: no character \"%s\" in characters.json."), wanted), LOG_ERROR);
+			return;
+		}
+		const String who = _who_key(_get_string(p_command, "who"));
+		if (who.is_empty()) {
+			_log(vformat(TTR("Swap Character Sprite: %s isn't in %s."), _get_string(p_command, "who"), area_id), LOG_ERROR);
+			return;
+		}
+		if (who == "player") {
+			player_id = character_id;
+			player_overridden = true;
+			player_animation = String();
+			if (mode == MODE_SCENE_3D) {
+				_build_player_3d();
+			}
+		} else {
+			Actor &actor = actors[who];
+			actor.visual_id = character_id;
+			actor.animation = String();
+			if (mode == MODE_SCENE_3D) {
+				const CharacterVisual *visual = characters.getptr(character_id);
+				actor.sheet_3d = visual && (visual->sprite.is_valid() || visual->rpg.is_valid());
+			}
+		}
+		if (mode == MODE_SCENE_3D) {
+			_sync_sprites_3d();
+		}
+		_log(vformat(TTR("Character sprite: %s is now %s"), who, character_id), LOG_STATE);
 	} else if (cmd == "animation") {
 		const String who = _who_key(_get_string(p_command, "who"));
 		const String name = _get_string(p_command, "animation");
@@ -3201,8 +3341,7 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 			return;
 		}
 		// One pass of the animation: its cell count at its fps.
-		const String character_id = who == "player" ? player_id : who;
-		const CharacterVisual *visual = characters.getptr(character_id);
+		const CharacterVisual *visual = characters.getptr(_visual_id(who));
 		real_t duration = 1.0;
 		if (visual) {
 			const Array animations = _get_array(visual->record, "animations");
@@ -3351,6 +3490,11 @@ void StudioPlayPage::_update_event_waits(double p_delta) {
 		case WAIT_SAVE_SCREEN:
 			if (!save_dialog->is_visible()) {
 				save_from_event = false;
+				event_wait = WAIT_NONE;
+			}
+			break;
+		case WAIT_CAMERA:
+			if (!director.is_moving()) { // A slide or a zoom.
 				event_wait = WAIT_NONE;
 			}
 			break;
@@ -3847,6 +3991,10 @@ bool StudioPlayPage::_step_walker(Walker &r_walker, double p_delta) {
 }
 
 void StudioPlayPage::_update_ambience(double p_delta) {
+	if (mode == MODE_SCENE_3D) {
+		_update_crowd_3d(p_delta); // Phase 2: crowd zones.
+		return;
+	}
 	String pool;
 	const String signature = _get_ambience_signature(pool);
 	int density_min = 0;
@@ -3962,14 +4110,18 @@ void StudioPlayPage::_update_actors(double p_delta) {
 		r_feet = r_feet.move_toward(p_target, p_speed * real_t(p_delta));
 		return r_feet.distance_to(p_target) < 0.5;
 	};
-	if (player_scripted && step_toward(player_position, player_target, player_speed, facing)) {
-		player_position = player_target;
-		player_scripted = false;
-	}
-	for (KeyValue<String, Actor> &E : actors) {
-		if (E.value.moving && step_toward(E.value.feet, E.value.target, E.value.speed, E.value.facing)) {
-			E.value.feet = E.value.target;
-			E.value.moving = false;
+	if (mode == MODE_SCENE_3D) {
+		_update_actors_3d(p_delta); // Scripted moves in metres.
+	} else {
+		if (player_scripted && step_toward(player_position, player_target, player_speed, facing)) {
+			player_position = player_target;
+			player_scripted = false;
+		}
+		for (KeyValue<String, Actor> &E : actors) {
+			if (E.value.moving && step_toward(E.value.feet, E.value.target, E.value.speed, E.value.facing)) {
+				E.value.feet = E.value.target;
+				E.value.moving = false;
+			}
 		}
 	}
 	Vector<String> expired;
@@ -4148,6 +4300,1482 @@ void StudioPlayPage::_draw_screen_effects() {
 }
 
 // ---------------------------------------------------------------------------
+// Milestone 3 Part 2b: 3D scenes and maps (see STUDIO_SPEC.md, "3D Play"). The area is built by
+// StudioScene3D::build into world_3d, behind the canvas; the camera comes from the camera director.
+
+void StudioPlayPage::_clear_world_3d() {
+	weather_fx.detach(); // The emitters go with the world.
+	if (world_3d) {
+		world_3d->set_prop(nullptr); // Frees the area, with the player and NPC nodes in it.
+		world_3d->clear_camera_override();
+		world_3d->clear_environment_override();
+		world_3d->set_default_sun_enabled(true);
+		world_3d->hide();
+	}
+	world_3d_root = nullptr;
+	player_node_3d = nullptr;
+	player_sprite_3d = nullptr;
+	spawn_node_3d = nullptr;
+	walk_solids_3d.clear();
+	player_falling_3d = false;
+	npcs_3d.clear();
+	walkers_3d.clear(); // Their sprites went with the world.
+	crowd_timers.clear();
+	crowd_sheets.clear();
+	crowd_presets = Array();
+	crowd_fill_now = true;
+	light_blends_3d.clear();
+	click_walk_index = -1;
+	for (KeyValue<String, Actor> &E : actors) {
+		E.value.node_3d = nullptr;
+		E.value.sprite_3d = nullptr;
+	}
+}
+
+bool StudioPlayPage::_enter_area_3d(const String &p_kind, const String &p_id, const String &p_door) {
+	actors.clear();
+	layer_textures.clear();
+	prop_textures.clear();
+	tileset.unref();
+	walk_solids_3d.clear();
+	floor_height_3d = real_t(_get_float(area, "floor_height", 0.0));
+	player_falling_3d = false;
+	fall_speed_3d = 0;
+	free_movement = _get_string(area, "movement") == "free";
+	rpg_sheet_3d = StudioScene3D::uses_rpg_sheet(area); // Milestone 3 QoL: the Sprite Sheet setting.
+	walk_speed_3d = CLAMP(real_t(_get_float(area, "walk_speed", 4.2)), real_t(0.1), real_t(50.0));
+	object_start_3d.clear();
+	object_character_3d.clear();
+
+	world_3d_root = StudioScene3D::build(area, StudioScene3D::BuildOptions());
+	world_3d->set_prop(world_3d_root);
+	world_3d->set_environment_override(StudioScene3D::make_environment(area));
+	world_3d->set_default_sun_enabled(_get_array(area, "lights").is_empty());
+	world_3d->show();
+
+	// Objects: the Player Spawn, NPC actors, the solid props and the box around everything.
+	Vector3 spawn;
+	bool has_spawn = false;
+	String spawn_character;
+	player_pixel_size = 0.01;
+	crowd_presets = StudioNpc::load_presets();
+	AABB objects_box;
+	bool has_box = false;
+	const auto grow_box = [&](const AABB &p_box) {
+		if (has_box) {
+			objects_box.merge_with(p_box);
+		} else {
+			objects_box = p_box;
+			has_box = true;
+		}
+	};
+	const Array objects = _get_array(area, "objects");
+	for (int i = 0; i < objects.size(); i++) {
+		if (objects[i].get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		const Dictionary object = objects[i];
+		const String kind = _get_string(object, "kind");
+		const Vector3 position = StudioScene3D::get_vec3(object, "position");
+		Node3D *node = StudioScene3D::find_object_node(world_3d_root, _get_string(object, "id"));
+		const AABB box = StudioScene3D::object_transform(object).xform(StudioScene3D::object_local_bounds(object, area));
+		if (kind != "crowd_zone_3d") {
+			grow_box(box);
+		}
+		object_start_3d[_get_string(object, "id")] = position; // attach_to offsets are measured from here.
+		if (kind == "player_spawn") {
+			if (!has_spawn) {
+				spawn = position;
+				has_spawn = true;
+				spawn_node_3d = node;
+				spawn_character = _get_string(object, "character_id");
+				player_pixel_size = MAX(real_t(_get_float(object, "pixel_size", 0.01)), real_t(0.0001));
+			} else if (node) {
+				node->set_visible(false);
+			}
+		} else if (kind == "npc") {
+			// Phase 2: every npc object is listed; _refresh_npc_bindings_3d() picks which one each actor is.
+			Npc3D npc;
+			npc.index = i;
+			npc.object_id = _get_string(object, "id");
+			const String character_id = _get_string(object, "character_id");
+			npc.handle = character_id.is_empty() ? "object:" + npc.object_id : character_id;
+			if (!actors.has(npc.handle)) {
+				actors.insert(npc.handle, Actor());
+			}
+			npcs_3d.push_back(npc);
+			object_character_3d[npc.object_id] = npc.handle;
+		} else if (kind == "prop_3d") {
+			StudioScene3D::append_walk_solids(object, walk_solids_3d); // Nothing when has_collision is off.
+		}
+	}
+	if (!has_spawn) {
+		const Dictionary start = _get_dict(area, "start");
+		spawn = Vector3(_get_float(start, "x", 0), 0, _get_float(start, "z", 0));
+	}
+
+	// Walking limits: the Walk Bounds when they're on, else the box around every object plus 1 m.
+	if (_get_bool(area, "use_bounds", false)) {
+		const Vector3 corner_a = StudioScene3D::get_vec3(area, "bounds_min", Vector3(-10, -1, -10));
+		const Vector3 corner_b = StudioScene3D::get_vec3(area, "bounds_max", Vector3(10, 10, 10));
+		const Vector3 low(MIN(corner_a.x, corner_b.x), MIN(corner_a.y, corner_b.y), MIN(corner_a.z, corner_b.z));
+		const Vector3 high(MAX(corner_a.x, corner_b.x), MAX(corner_a.y, corner_b.y), MAX(corner_a.z, corner_b.z));
+		walk_bounds_3d = AABB(low, high - low);
+	} else {
+		grow_box(AABB(spawn, Vector3()));
+		walk_bounds_3d = objects_box.grow(1.0);
+	}
+
+	// Arrival: a door (an exit trigger with that door_id), else an exit's target_position, else the spawn.
+	Vector3 arrival = spawn;
+	arrived_door = String();
+	bool found_door = false;
+	for (int i = 0; i < objects.size() && !p_door.is_empty() && !found_door; i++) {
+		if (objects[i].get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		const Dictionary object = objects[i];
+		if (_get_string(object, "kind") == "trigger_3d" && _get_string(object, "trigger_type") == "exit" && _get_string(object, "door_id") == p_door) {
+			const Vector3 door_position = StudioScene3D::get_vec3(object, "position");
+			const Vector3 door_size = StudioScene3D::get_vec3(object, "size", Vector3(1, 2, 1));
+			arrival = Vector3(door_position.x, door_position.y - door_size.y * 0.5, door_position.z); // The box's floor.
+			arrived_door = p_door; // It can't fire until the player steps out of it.
+			found_door = true;
+		}
+	}
+	if (!p_door.is_empty() && !found_door) {
+		_log(vformat(TTR("No door %s in %s; using the Player Spawn."), p_door, p_id), LOG_ERROR);
+	} else if (p_door.is_empty() && has_pending_position_3d) {
+		arrival = pending_position_3d;
+	}
+	has_pending_position_3d = false;
+	// Settle onto a surface within a step of the arrival point; a bigger drop waits for the first step.
+	const StudioScene3D::WalkProbe landing = StudioScene3D::probe_walk(walk_solids_3d, arrival, floor_height_3d);
+	if (landing.has_ground && landing.ground >= arrival.y - StudioScene3D::WALK_STEP_HEIGHT) {
+		arrival.y = landing.ground;
+	}
+	player_position_3d = arrival;
+	player_target_3d = arrival;
+	if (free_movement) {
+		facing = (facing == "left" || facing == "right" || facing == "up" || facing == "down") ? facing : String("down");
+	} else {
+		facing = facing == "left" ? String("left") : String("right");
+	}
+
+	// The player's look (Phase 2): the Player Spawn's Character, else the first character, unless swapped.
+	if (!player_overridden) {
+		const String wanted = spawn_character.is_empty() ? String() : _resolve_character(spawn_character);
+		if (characters.has(wanted)) {
+			player_id = wanted;
+		} else {
+			if (!spawn_character.is_empty()) {
+				_log(vformat(TTR("Player Spawn: no character \"%s\" in characters.json."), spawn_character), LOG_ERROR);
+			}
+			player_id = character_ids.is_empty() ? String() : character_ids[0];
+		}
+	}
+	_build_player_3d();
+	_refresh_npc_bindings_3d();
+
+	// The camera: the scene camera, kept at its offset from the Player Spawn when it follows the player.
+	StudioCameraDirector::Shot shot = StudioCameraDirector::scene_camera_shot(area);
+	camera_follows_player = _get_bool(area, "camera_follow_player", true);
+	camera_follow_offset = shot.position - spawn;
+	resume_follow = false;
+	shake_time = 0;
+	if (camera_follows_player) {
+		shot.position = player_position_3d + camera_follow_offset;
+		director.cut(shot);
+		director.set_follow(true, "player", camera_follow_offset, FOLLOW_SMOOTHING_3D);
+	} else {
+		director.cut(shot);
+	}
+	_sync_sprites_3d();
+	_update_camera_3d(0);
+
+	// Weather: each area starts with its own default; weather_3d lasts until the area changes.
+	weather_fx.attach(world_3d_root);
+	weather_fx.update(0, _weather_focus_3d());
+	weather_fx.set_weather(StudioWeather3D::scene_default(area), 0);
+
+	// Music: an empty "music" keeps the previous area's track playing.
+	const String music = _get_string(area, "music");
+	if (!music.is_empty()) {
+		_play_music(_res_path(music, MUSIC_DIR));
+	}
+	status_label->set_text(vformat(TTR("Playing 3D %s %s. Move: %s. Interact / advance: E, Enter or Space. Esc stops."), p_kind == "map" ? TTR("map") : TTR("scene"), p_id, free_movement ? TTR("WASD or arrows (relative to the camera)") : TTR("A / D or Left / Right")) + " " + TTR("Click a person or an action trigger to walk to it and use it."));
+	// Milestone 3 QoL: autorun triggers are armed on each entry (not when a save slot loads, like 2D autorun)
+	// and fire from _check_zones_3d() once the fade has settled and nothing else runs.
+	auto_armed.clear();
+	for (int i = 0; i < objects.size() && !suppress_on_enter; i++) {
+		if (objects[i].get_type() == Variant::DICTIONARY && _get_string(objects[i], "kind") == "trigger_3d" && _get_string(objects[i], "activation") == "autorun") {
+			auto_armed.insert(area_id + ":" + _get_string(objects[i], "id"));
+		}
+	}
+	_log(vformat(TTR("Entered %s (%s)"), p_id, found_door ? p_door : TTR("Player Spawn")), LOG_WORLD);
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// Milestone 3 QoL: speed multipliers, attached triggers, autorun and NPC interactions.
+
+real_t StudioPlayPage::_speed_multiplier(const String &p_who_key) const {
+	const real_t *found = speed_multipliers.getptr(p_who_key);
+	return found ? *found : real_t(1);
+}
+
+Vector3 StudioPlayPage::_attached_position_3d(const String &p_object_id) const {
+	if (p_object_id == "player") {
+		return player_position_3d;
+	}
+	const String *handle = object_character_3d.getptr(p_object_id);
+	if (handle) {
+		const Actor *actor = actors.getptr(*handle);
+		if (actor && actor->object_id == p_object_id) {
+			return actor->feet_3d;
+		}
+	}
+	const Vector3 *start = object_start_3d.getptr(p_object_id);
+	return start ? *start : Vector3();
+}
+
+// A trigger with attach_to keeps the offset it had from that object (or the Player Spawn, for "player")
+// when the area loaded, and moves with it.
+Transform3D StudioPlayPage::_trigger_transform_3d(const Dictionary &p_trigger) const {
+	Transform3D xform = StudioScene3D::item_transform(p_trigger);
+	const String attach_to = _get_string(p_trigger, "attach_to");
+	if (attach_to.is_empty()) {
+		return xform;
+	}
+	Vector3 start;
+	bool known = false;
+	if (attach_to == "player") {
+		const Array objects = _get_array(area, "objects");
+		for (int i = 0; i < objects.size() && !known; i++) {
+			if (objects[i].get_type() == Variant::DICTIONARY && _get_string(objects[i], "kind") == "player_spawn") {
+				start = StudioScene3D::get_vec3(objects[i], "position");
+				known = true;
+			}
+		}
+	} else {
+		const Vector3 *found = object_start_3d.getptr(attach_to);
+		if (found) {
+			start = *found;
+			known = true;
+		}
+	}
+	if (known) {
+		xform.origin += _attached_position_3d(attach_to) - start;
+	}
+	return xform;
+}
+
+// The first armed autorun trigger runs its event (once unless Once is off). True when something started.
+bool StudioPlayPage::_check_autorun_3d() {
+	if (auto_armed.is_empty()) {
+		return false;
+	}
+	const Array objects = _get_array(area, "objects");
+	for (int i = 0; i < objects.size(); i++) {
+		if (objects[i].get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		const Dictionary trigger = objects[i];
+		const String key = area_id + ":" + _get_string(trigger, "id");
+		if (_get_string(trigger, "kind") != "trigger_3d" || !auto_armed.has(key) || !_condition_met(trigger)) {
+			continue;
+		}
+		auto_armed.erase(key);
+		if (_get_bool(trigger, "once", true) && fired_triggers.has(key)) {
+			continue;
+		}
+		_log(vformat(TTR("Autorun %s"), _get_string(trigger, "name")), LOG_WORLD);
+		_fire_trigger(trigger, false);
+		if (dialogue_active || !event_stack.is_empty()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// The interact key next to an NPC with an event: the nearest one within its interact_radius (on X and Z).
+bool StudioPlayPage::_interact_npc_3d() {
+	const Array objects = _get_array(area, "objects");
+	int best = -1;
+	real_t best_distance = Math::INF;
+	for (const Npc3D &npc : npcs_3d) {
+		if (!_is_npc_active_3d(npc) || _get_string(objects[npc.index], "event_id").is_empty()) {
+			continue;
+		}
+		const Vector3 where = actors[npc.handle].feet_3d;
+		const real_t distance = Vector2(where.x - player_position_3d.x, where.z - player_position_3d.z).length();
+		if (distance <= real_t(_get_float(objects[npc.index], "interact_radius", 1.2)) && distance < best_distance) {
+			best = npc.index;
+			best_distance = distance;
+		}
+	}
+	if (best < 0) {
+		return false;
+	}
+	_fire_trigger(objects[best], false); // id, once (default off for NPCs) and event_id, like a trigger.
+	return true;
+}
+
+// Side: along X only. Free: on X and Z relative to the camera's direction. The player climbs slopes and
+// steps up to 0.45 m and drops off ledges; anything taller blocks the footprint (it slides along it).
+// Walking stays inside the walk bounds.
+void StudioPlayPage::_move_player_3d(const Vector2 &p_input, double p_delta) {
+	if (p_input == Vector2()) {
+		return;
+	}
+	const real_t distance = walk_speed_3d * _speed_multiplier("player") * real_t(p_delta);
+	Vector3 step;
+	if (free_movement) {
+		const Basis basis = director.get_shot().get_transform().basis;
+		Vector3 forward = -basis.get_column(2);
+		forward.y = 0;
+		if (forward.length_squared() < 0.0001) {
+			forward = basis.get_column(1); // Looking straight down: the top of the screen is "forward".
+			forward.y = 0;
+		}
+		Vector3 right = basis.get_column(0);
+		right.y = 0;
+		forward = forward.length_squared() > 0 ? forward.normalized() : Vector3(0, 0, -1);
+		right = right.length_squared() > 0 ? right.normalized() : Vector3(1, 0, 0);
+		const Vector2 direction = p_input.normalized();
+		step = (right * direction.x - forward * direction.y) * distance;
+		facing = Math::abs(p_input.x) > Math::abs(p_input.y) ? (p_input.x < 0 ? "left" : "right") : (p_input.y < 0 ? "up" : "down");
+	} else {
+		step = Vector3(p_input.x * distance, 0, 0);
+		facing = p_input.x < 0 ? "left" : "right";
+	}
+	_try_step_3d(step);
+}
+
+bool StudioPlayPage::_try_step_3d(const Vector3 &p_step) {
+	const Vector3 start = player_position_3d;
+	// Long frames are split up, so a slope is followed and a thin wall can't be skipped.
+	const int count = MAX(1, int(Math::ceil(p_step.length() / WALK_SUBSTEP_3D)));
+	const Vector3 part = p_step / real_t(count);
+	for (int i = 0; i < count; i++) {
+		const Vector3 from = player_position_3d;
+		const bool stuck = _blocked_3d(from); // Started inside a prop: let the player walk out of it.
+		const auto try_move = [&](const Vector3 &p_to) {
+			const Vector3 to = _clamp_to_bounds_3d(p_to);
+			if (to != from && (player_passable || ((stuck || !_blocked_3d(to)) && !_npc_blocks_3d(from, to)))) {
+				player_position_3d = to;
+				return true;
+			}
+			return false;
+		};
+		if (!try_move(from + part) && !try_move(from + Vector3(part.x, 0, 0)) && !try_move(from + Vector3(0, 0, part.z))) {
+			break;
+		}
+		_follow_ground_3d();
+	}
+	return player_position_3d != start;
+}
+
+// Climbs onto (or snaps down to) a surface within a step of the feet; a bigger drop starts a fall.
+void StudioPlayPage::_follow_ground_3d() {
+	const StudioScene3D::WalkProbe probe = StudioScene3D::probe_walk(walk_solids_3d, player_position_3d, floor_height_3d);
+	if (probe.has_ground && probe.ground >= player_position_3d.y - StudioScene3D::WALK_STEP_HEIGHT - real_t(0.001)) {
+		player_position_3d.y = probe.ground;
+		player_falling_3d = false;
+		fall_speed_3d = 0;
+	} else if (probe.has_ground) {
+		player_falling_3d = true;
+	}
+}
+
+void StudioPlayPage::_update_fall_3d(double p_delta) {
+	if (!player_falling_3d || player_scripted) {
+		return;
+	}
+	fall_speed_3d += FALL_GRAVITY_3D * real_t(p_delta);
+	const real_t next = player_position_3d.y - fall_speed_3d * real_t(p_delta);
+	const StudioScene3D::WalkProbe probe = StudioScene3D::probe_walk(walk_solids_3d, player_position_3d, floor_height_3d);
+	if (!probe.has_ground || probe.ground >= next) {
+		player_position_3d.y = probe.has_ground ? probe.ground : player_position_3d.y;
+		player_falling_3d = false;
+		fall_speed_3d = 0;
+	} else {
+		player_position_3d.y = next;
+	}
+}
+
+Vector3 StudioPlayPage::_weather_focus_3d() const {
+	return StudioWeather3D::view_focus(director.get_shot().get_transform(), player_position_3d);
+}
+
+// A solid NPC (Passable off, or Set Collision) blocks a 0.5 m footprint; one the player already overlaps
+// doesn't, so nobody gets trapped.
+bool StudioPlayPage::_npc_blocks_3d(const Vector3 &p_from, const Vector3 &p_to) const {
+	for (const KeyValue<String, Actor> &E : actors) {
+		const Actor &actor = E.value;
+		if (!actor.present || !actor.visible || actor.passable) {
+			continue;
+		}
+		const auto overlaps = [&](const Vector3 &p_feet) {
+			const real_t reach = FOOT_RADIUS_3D + real_t(0.25);
+			return Math::abs(p_feet.x - actor.feet_3d.x) < reach && Math::abs(p_feet.z - actor.feet_3d.z) < reach && Math::abs(p_feet.y - actor.feet_3d.y) < BODY_HEIGHT_3D;
+		};
+		if (overlaps(p_to) && !overlaps(p_from)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool StudioPlayPage::_blocked_3d(const Vector3 &p_feet) const {
+	return StudioScene3D::probe_walk(walk_solids_3d, p_feet, floor_height_3d).blocked;
+}
+
+Vector3 StudioPlayPage::_clamp_to_bounds_3d(const Vector3 &p_feet) const {
+	const Vector3 low = walk_bounds_3d.position;
+	const Vector3 high = walk_bounds_3d.get_end();
+	Vector3 out = p_feet;
+	out.x = CLAMP(out.x, low.x, high.x);
+	if (free_movement) {
+		out.z = CLAMP(out.z, low.z, high.z);
+	}
+	return out;
+}
+
+// The feet (a little above them) inside the trigger's box, with the box's rotation.
+bool StudioPlayPage::_in_trigger_3d(const Dictionary &p_trigger, const Vector3 &p_feet) const {
+	const Vector3 local = _trigger_transform_3d(p_trigger).affine_inverse().xform(p_feet + Vector3(0, 0.1, 0));
+	const Vector3 half = StudioScene3D::get_vec3(p_trigger, "size", Vector3(1, 2, 1)).maxf(0.05) * 0.5;
+	return Math::abs(local.x) <= half.x && Math::abs(local.y) <= half.y && Math::abs(local.z) <= half.z;
+}
+
+// Touch triggers fire as the player walks in: event triggers (once unless Once is off), exits (not the
+// door the player arrived through until they step out of it) and areas (every entry, with their event).
+void StudioPlayPage::_check_zones_3d() {
+	if (_check_autorun_3d()) {
+		return;
+	}
+	const Array objects = _get_array(area, "objects");
+	if (!arrived_door.is_empty()) {
+		bool inside = false;
+		for (int i = 0; i < objects.size() && !inside; i++) {
+			if (objects[i].get_type() == Variant::DICTIONARY) {
+				const Dictionary object = objects[i];
+				inside = _get_string(object, "kind") == "trigger_3d" && _get_string(object, "door_id") == arrived_door && _in_trigger_3d(object, player_position_3d);
+			}
+		}
+		if (!inside) {
+			arrived_door = String();
+		}
+	}
+	for (int i = 0; i < objects.size(); i++) {
+		if (objects[i].get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		const Dictionary trigger = objects[i];
+		if (_get_string(trigger, "kind") != "trigger_3d") {
+			continue;
+		}
+		const String key = area_id + ":" + _get_string(trigger, "id");
+		const String type = _get_string(trigger, "trigger_type");
+		if (!_condition_met(trigger)) {
+			zones_inside.erase(key); // So it fires if its Switch flips while the player stands in it.
+			continue;
+		}
+		if (!_in_trigger_3d(trigger, player_position_3d)) {
+			if (zones_inside.has(key)) {
+				zones_inside.erase(key);
+				if (type == "area") {
+					_log(vformat(TTR("Left area %s"), _get_string(trigger, "name")), LOG_WORLD);
+				}
+			}
+			continue;
+		}
+		if (zones_inside.has(key)) {
+			continue;
+		}
+		zones_inside.insert(key);
+		if (type == "area") {
+			_log(vformat(TTR("Entered area %s"), _get_string(trigger, "name")), LOG_WORLD);
+			if (!_get_string(trigger, "event_id").is_empty()) {
+				_fire_trigger(trigger, true); // Every entry.
+			}
+		} else if (_get_string(trigger, "activation") == "action" || _get_string(trigger, "activation") == "autorun") {
+			continue; // Waits for the interact key, or runs on entry (_check_autorun_3d()).
+		} else if (type == "exit") {
+			const String door_id = _get_string(trigger, "door_id");
+			if (door_id.is_empty() || door_id != arrived_door) {
+				_take_exit_3d(trigger);
+				return;
+			}
+		} else if (type == "event") {
+			_fire_trigger(trigger, false);
+		}
+		if (dialogue_active || !event_stack.is_empty() || fade_state != FADE_NONE) {
+			return;
+		}
+	}
+}
+
+// E / Enter / Space: an action-key exit or event trigger the player stands in.
+bool StudioPlayPage::_interact_3d() {
+	const Array objects = _get_array(area, "objects");
+	for (int i = 0; i < objects.size(); i++) {
+		if (objects[i].get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		const Dictionary trigger = objects[i];
+		if (_get_string(trigger, "kind") != "trigger_3d" || _get_string(trigger, "activation") != "action" || !_condition_met(trigger) || !_in_trigger_3d(trigger, player_position_3d)) {
+			continue;
+		}
+		const String type = _get_string(trigger, "trigger_type");
+		if (type == "exit") {
+			const String door_id = _get_string(trigger, "door_id");
+			if (door_id.is_empty() || door_id != arrived_door) {
+				_take_exit_3d(trigger);
+				return true;
+			}
+		} else if (type == "event") {
+			_fire_trigger(trigger, false);
+			return true;
+		}
+	}
+	return _interact_npc_3d(); // Then an NPC with an event within reach (Milestone 3 QoL).
+}
+
+// A Target Door (in any scene or map, 2D or 3D), else the Target Scene at its target_position (when set and
+// the scene is 3D) or its start.
+void StudioPlayPage::_take_exit_3d(const Dictionary &p_exit) {
+	if (_get_bool(p_exit, "locked", false)) {
+		const String message = _get_string(p_exit, "locked_message");
+		_show_message(message.is_empty() ? TTR("It's locked.") : message);
+		return;
+	}
+	String kind;
+	String id;
+	String door;
+	const String target_door = _get_string(p_exit, "target_door");
+	if (!target_door.is_empty()) {
+		const Array areas = StudioDoors::list_areas();
+		const int index = StudioDoors::find_area_of_door(areas, target_door);
+		if (index >= 0) {
+			kind = Dictionary(areas[index])["kind"];
+			id = Dictionary(areas[index])["id"];
+			door = target_door;
+		} else {
+			_log(vformat(TTR("Exit %s: no area has door %s."), _get_string(p_exit, "name"), target_door), LOG_ERROR);
+		}
+	}
+	if (id.is_empty()) {
+		id = _get_string(p_exit, "target_scene");
+		kind = FileAccess::exists(String(SCENES_DIR).path_join(id + ".json")) ? "scene" : (FileAccess::exists(String(MAPS_DIR).path_join(id + ".json")) ? "map" : "scene");
+		const Vector3 target_position = StudioScene3D::get_vec3(p_exit, "target_position");
+		if (!id.is_empty() && target_position != Vector3()) {
+			has_pending_position_3d = true;
+			pending_position_3d = target_position;
+		}
+	}
+	if (id.is_empty()) {
+		_show_message(TTR("This door isn't linked yet."));
+		return;
+	}
+	_log(vformat(TTR("Exit %s: %s"), _get_string(p_exit, "name"), id), LOG_WORLD);
+	const String video = _get_string(p_exit, "transition_video");
+	if (!video.is_empty()) {
+		if (_play_transition_video(video, kind, id, door)) {
+			return;
+		}
+		_log(vformat(TTR("Exit %s: can't play %s; fading instead."), _get_string(p_exit, "name"), video), LOG_ERROR);
+	}
+	_request_area_change(kind, id, door);
+}
+
+void StudioPlayPage::_update_actors_3d(double p_delta) {
+	const real_t dt = real_t(p_delta);
+	const auto step_toward = [&](Vector3 &r_feet, const Vector3 &p_target, real_t p_speed, String &r_facing) {
+		const Vector3 offset = p_target - r_feet;
+		if (offset.length() > 0.01) {
+			if (free_movement && Math::abs(offset.z) > Math::abs(offset.x)) {
+				r_facing = offset.z < 0 ? "up" : "down";
+			} else if (Math::abs(offset.x) > 0.01) {
+				r_facing = offset.x < 0 ? "left" : "right";
+			}
+		}
+		r_feet = r_feet.move_toward(p_target, p_speed * dt);
+		return r_feet.distance_to(p_target) < 0.01;
+	};
+	if (player_scripted && step_toward(player_position_3d, player_target_3d, player_speed, facing)) {
+		player_position_3d = player_target_3d;
+		player_scripted = false;
+	}
+	for (KeyValue<String, Actor> &E : actors) {
+		if (E.value.moving && step_toward(E.value.feet_3d, E.value.target_3d, E.value.speed, E.value.facing)) {
+			E.value.feet_3d = E.value.target_3d;
+			E.value.moving = false;
+		}
+	}
+}
+
+// The director's shot (with follow and slides), plus the camera shake, onto world_3d.
+void StudioPlayPage::_update_camera_3d(double p_delta) {
+	if (!world_3d_root) {
+		return;
+	}
+	if (resume_follow && !director.is_sliding()) {
+		resume_follow = false;
+		director.set_follow(true, resume_follow_target, resume_follow_offset, resume_follow_smoothing);
+	}
+	const String target = director.get_tracked_target();
+	director.update(real_t(p_delta), director.is_tracking() ? _who_position_3d(target) : Vector3());
+	const StudioCameraDirector::Shot &shot = director.get_shot();
+	Transform3D view = shot.get_transform();
+	if (shake_time > 0) {
+		const real_t strength = shake_power * real_t(0.02) * (shake_time / MAX(real_t(0.01), shake_duration));
+		const Vector3 jitter(real_t(Math::sin(anim_time * 90.0)), real_t(Math::cos(anim_time * 75.0)), 0);
+		view.origin += view.basis.xform(jitter * strength);
+	}
+	world_3d->set_camera_override(view, shot.fov);
+}
+
+void StudioPlayPage::_sync_sprites_3d() {
+	if (player_node_3d) {
+		player_node_3d->set_position(player_position_3d);
+		player_node_3d->set_visible(player_visible);
+		_apply_sprite_frame(player_sprite_3d, player_id, facing, moving, player_anim_until > anim_time ? player_animation : String(), rpg_sheet_3d);
+	}
+	for (KeyValue<String, Actor> &E : actors) {
+		Actor &actor = E.value;
+		if (!actor.node_3d) {
+			continue;
+		}
+		actor.node_3d->set_position(actor.feet_3d);
+		actor.node_3d->set_visible(actor.visible);
+		if (actor.sheet_3d) {
+			_apply_sprite_frame(actor.sprite_3d, _visual_id(E.key), actor.facing, actor.moving, actor.anim_until > anim_time ? actor.animation : String(), rpg_sheet_3d);
+		}
+	}
+}
+
+void StudioPlayPage::_apply_sprite_frame(Sprite3D *p_sprite, const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg) {
+	if (!p_sprite) {
+		return;
+	}
+	Ref<Texture2D> sheet;
+	Rect2 region;
+	bool mirror = false;
+	bool found = _character_frame(p_character_id, p_facing, p_moving, p_animation, p_rpg, sheet, region, mirror);
+	if (!found && p_rpg) {
+		found = _character_frame(p_character_id, p_facing, p_moving, p_animation, false, sheet, region, mirror); // No top-down sheet.
+	}
+	if (!found) {
+		return; // Keeps its own texture (the object's texture_path, or the stand-in).
+	}
+	p_sprite->set_texture(sheet);
+	p_sprite->set_region_enabled(true);
+	p_sprite->set_region_rect(region);
+	p_sprite->set_flip_h(mirror);
+	p_sprite->set_centered(true);
+	p_sprite->set_position(Vector3(0, region.size.y * p_sprite->get_pixel_size() * 0.5, 0)); // Feet at the node's origin.
+}
+
+Vector3 StudioPlayPage::_who_position_3d(const String &p_who_key) const {
+	if (p_who_key != "player") {
+		const Actor *actor = actors.getptr(p_who_key);
+		if (actor) {
+			return actor->feet_3d;
+		}
+	}
+	return player_position_3d;
+}
+
+// Camera Zoom in 3D: the fov slides to the scene camera's fov divided by the factor. A follow resumes.
+void StudioPlayPage::_camera_zoom_3d(real_t p_factor, real_t p_seconds) {
+	// Milestone 3 QoL: an optical zoom on the director's fov track, so a follow keeps going.
+	director.zoom_to(StudioCameraDirector::scene_camera_shot(area).fov / MAX(p_factor, real_t(0.01)), p_seconds, StudioCameraDirector::EASE_IN_OUT);
+	_log(vformat(TTR("Camera zoom x%s"), String::num(p_factor, 2)), LOG_FX);
+}
+
+// Camera Reset in 3D (Milestone 3 QoL): the scene camera's rotation and fov, at its Player Spawn offset from
+// where the player is now; following the player resumes when the scene's Camera Follows Player is on.
+void StudioPlayPage::_camera_reset_3d(real_t p_seconds) {
+	StudioCameraDirector::Shot shot = StudioCameraDirector::scene_camera_shot(area);
+	shot.position = player_position_3d + camera_follow_offset;
+	resume_follow = false;
+	director.slide(shot, p_seconds, StudioCameraDirector::EASE_IN_OUT);
+	if (camera_follows_player) {
+		director.follow_after_move("player", FOLLOW_SMOOTHING_3D);
+	}
+	_log(TTR("Camera reset"), LOG_FX);
+}
+
+void StudioPlayPage::_camera_focus_3d(const String &p_who_key) {
+	resume_follow = false;
+	director.set_follow(true, p_who_key, director.get_shot().position - _who_position_3d(p_who_key), FOLLOW_SMOOTHING_3D);
+	_log(vformat(TTR("Camera focus: %s"), p_who_key), LOG_FX);
+}
+
+bool StudioPlayPage::_exec_command_3d(const Dictionary &p_command, const String &p_cmd, real_t p_frames_time) {
+	if (p_cmd == "camera_move") {
+		String error;
+		const StudioCameraDirector::Shot shot = StudioCameraDirector::resolve_move(area, p_command, director.get_shot(), error);
+		if (!error.is_empty()) {
+			_log(error, LOG_ERROR);
+		}
+		resume_follow = false; // A Camera Move ends following until Camera Reset or Camera Follow.
+		const real_t duration = MAX(real_t(0), real_t(_get_float(p_command, "duration", 1.0)));
+		const bool slide = _get_string(p_command, "mode") == "smooth_slide" && duration > 0;
+		if (slide) {
+			director.slide(shot, duration, StudioCameraDirector::ease_from_string(_get_string(p_command, "ease")));
+			if (_get_bool(p_command, "wait_for_completion", true)) {
+				event_wait = WAIT_CAMERA;
+			}
+		} else {
+			director.cut(shot);
+		}
+		if (_get_bool(p_command, "follow_player", false)) {
+			director.follow_after_move("player", FOLLOW_SMOOTHING_3D); // Keeps this framing as the player walks.
+		}
+		const String marker_id = _get_string(p_command, "marker_id");
+		_log(vformat(TTR("Camera %s to %s"), slide ? TTR("slide") : TTR("cut"), marker_id.is_empty() ? TTR("a position") : marker_id), LOG_FX);
+		return true;
+	}
+	if (p_cmd == "camera_follow") {
+		const bool enabled = _get_bool(p_command, "enabled", true);
+		const String target_text = _get_string(p_command, "target_id");
+		const String who = _who_key(target_text.is_empty() ? String("player") : target_text);
+		if (enabled && who.is_empty()) {
+			_log(vformat(TTR("Camera Follow: %s isn't in %s."), target_text, area_id), LOG_ERROR);
+			return true;
+		}
+		resume_follow = false;
+		director.set_follow(enabled, who, StudioScene3D::get_vec3(p_command, "offset", Vector3(0, 1.8, 7)), real_t(_get_float(p_command, "smoothing", 4.0)));
+		_log(enabled ? vformat(TTR("Camera follows %s"), who) : TTR("Camera follow off"), LOG_FX);
+		return true;
+	}
+	if (p_cmd == "camera_reset") {
+		_camera_reset_3d(p_frames_time);
+		return true;
+	}
+	if (p_cmd == "camera_zoom_3d") {
+		// Milestone 3 QoL: an optical zoom (fov only); fov > 0 sets it, else the scene camera's fov / zoom_factor.
+		const real_t fov_value = real_t(_get_float(p_command, "fov", 0.0));
+		const real_t factor = MAX(real_t(_get_float(p_command, "zoom_factor", 2.0)), real_t(0.01));
+		const real_t target_fov = fov_value > 0 ? fov_value : StudioCameraDirector::scene_camera_shot(area).fov / factor;
+		const real_t duration = MAX(real_t(_get_float(p_command, "duration", 0.5)), real_t(0));
+		director.zoom_to(target_fov, duration, StudioCameraDirector::ease_from_string(_get_string(p_command, "ease")));
+		if (duration > 0 && _get_bool(p_command, "wait_for_completion", true)) {
+			event_wait = WAIT_CAMERA;
+		}
+		_log(vformat(TTR("Camera zoom to fov %s"), String::num(target_fov, 1)), LOG_FX);
+		return true;
+	}
+	if (p_cmd == "camera_zoom") {
+		_camera_zoom_3d(CLAMP(real_t(_get_float(p_command, "factor", 1.0)), real_t(0.25), real_t(4.0)), p_frames_time);
+		return true;
+	}
+	if (p_cmd == "camera_focus") {
+		const String who = _who_key(_get_string(p_command, "who"));
+		if (who.is_empty()) {
+			_log(vformat(TTR("Camera focus: %s isn't in %s."), _get_string(p_command, "who"), area_id), LOG_ERROR);
+		} else {
+			_camera_focus_3d(who);
+		}
+		return true;
+	}
+	if (p_cmd == "move" || p_cmd == "set_position") {
+		const String who = _who_key(_get_string(p_command, "who"));
+		if (who.is_empty()) {
+			_log(vformat(TTR("%s: %s isn't in %s."), p_cmd, _get_string(p_command, "who"), area_id), LOG_ERROR);
+			return true;
+		}
+		if (!p_command.has("position")) {
+			_log(vformat(TTR("%s has no 3D Position; skipped in the 3D area %s."), p_cmd, area_id), LOG_ERROR);
+			return true;
+		}
+		const Vector3 point = StudioScene3D::get_vec3(p_command, "position");
+		if (p_cmd == "set_position") {
+			String new_facing = _get_string(p_command, "facing");
+			if (!free_movement && new_facing != "left" && new_facing != "right") {
+				new_facing = String(); // Side movement only faces left or right; keep the current facing.
+			}
+			if (who == "player") {
+				player_position_3d = point;
+				player_target_3d = point;
+				player_scripted = false;
+				player_falling_3d = false; // Placed by an event: the height is kept until the player walks.
+				fall_speed_3d = 0;
+				facing = new_facing.is_empty() ? facing : new_facing;
+			} else {
+				Actor &actor = actors[who];
+				actor.feet_3d = point;
+				actor.target_3d = point;
+				actor.moving = false;
+				actor.facing = new_facing.is_empty() ? actor.facing : new_facing;
+			}
+			return true;
+		}
+		const int speed_index = CLAMP(_get_int(p_command, "speed", 3), 1, 6) - 1;
+		const real_t speed = walk_speed_3d * MOVE_SPEEDS[speed_index] * _speed_multiplier(who);
+		if (who == "player") {
+			player_target_3d = point;
+			player_speed = speed;
+			player_scripted = true;
+			player_falling_3d = false;
+			fall_speed_3d = 0;
+		} else {
+			Actor &actor = actors[who];
+			actor.target_3d = point;
+			actor.speed = speed;
+			actor.moving = true;
+		}
+		if (_get_bool(p_command, "wait", true)) {
+			event_wait_who = who;
+			event_wait = WAIT_MOVE;
+		}
+		return true;
+	}
+	if (p_cmd == "set_light") {
+		_set_light_3d(p_command, p_frames_time);
+		return true;
+	}
+	if (p_cmd == "weather_3d") {
+		const String preset = _get_string(p_command, "preset");
+		if (!preset.is_empty() && !StudioWeather3D::is_preset(preset)) {
+			_log(vformat(TTR("Set Weather: unknown preset \"%s\"; clearing the weather."), preset), LOG_ERROR);
+		}
+		const StudioWeather3D::State state = StudioWeather3D::state_from_dict(p_command);
+		weather_fx.set_weather(state, MAX(real_t(_get_float(p_command, "transition", 1.0)), real_t(0)));
+		weather_fx.update(0, _weather_focus_3d());
+		_log(state.is_active() ? vformat(TTR("Weather: %s (intensity %s)"), state.preset, String::num(state.intensity, 2)) : String(TTR("Weather cleared")), LOG_FX);
+		return true;
+	}
+	if (p_cmd == "ambience") {
+		bool has_zone = false;
+		const Array objects = _get_array(area, "objects");
+		for (int i = 0; i < objects.size(); i++) {
+			has_zone = has_zone || _get_string(objects[i], "kind") == "crowd_zone_3d";
+		}
+		if (!has_zone) {
+			_log(vformat(TTR("Set Ambience Crowd: the 3D area %s needs a Crowd Zone."), area_id), LOG_ERROR);
+		}
+		return false; // The overrides are set like in 2D; the zones read them.
+	}
+	return false;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2: the 3D player's node, NPC variants, lights, hover and click, and crowd zones.
+
+// The player: an animated Sprite3D from the character's sheet. Without a sheet, the Player Spawn's own
+// sprite walks instead. Called again by Swap Character Sprite.
+void StudioPlayPage::_build_player_3d() {
+	if (!world_3d_root) {
+		return;
+	}
+	if (player_node_3d && player_node_3d != spawn_node_3d) {
+		world_3d_root->remove_child(player_node_3d);
+		player_node_3d->queue_free();
+	}
+	player_node_3d = nullptr;
+	player_sprite_3d = nullptr;
+	Ref<Texture2D> probe_sheet;
+	Rect2 probe_region;
+	bool probe_mirror = false;
+	const bool has_sheet = _character_frame(player_id, facing, false, String(), rpg_sheet_3d, probe_sheet, probe_region, probe_mirror) || _character_frame(player_id, facing, false, String(), false, probe_sheet, probe_region, probe_mirror);
+	if (!has_sheet && spawn_node_3d) {
+		spawn_node_3d->set_visible(true);
+		player_node_3d = spawn_node_3d;
+		player_sprite_3d = Object::cast_to<Sprite3D>(spawn_node_3d->get_node_or_null(NodePath("Sprite")));
+		return;
+	}
+	if (spawn_node_3d) {
+		spawn_node_3d->set_visible(false); // The real player stands here instead.
+	}
+	player_node_3d = memnew(Node3D);
+	player_node_3d->set_name("Player");
+	player_sprite_3d = memnew(Sprite3D);
+	player_sprite_3d->set_name("Sprite");
+	player_sprite_3d->set_pixel_size(player_pixel_size);
+	player_sprite_3d->set_billboard_mode(StandardMaterial3D::BILLBOARD_FIXED_Y);
+	player_sprite_3d->set_texture_filter(StandardMaterial3D::TEXTURE_FILTER_NEAREST);
+	player_sprite_3d->set_draw_flag(SpriteBase3D::FLAG_SHADED, true);
+	player_node_3d->add_child(player_sprite_3d);
+	world_3d_root->add_child(player_node_3d);
+}
+
+// Several npc objects may share a character: its actor is the first whose Switch condition passes. The
+// others are hidden, don't block and can't be used. A newly bound object starts where it was placed.
+void StudioPlayPage::_refresh_npc_bindings_3d() {
+	if (mode != MODE_SCENE_3D || !world_3d_root) {
+		return;
+	}
+	const Array objects = _get_array(area, "objects");
+	HashMap<String, int> chosen; // Handle -> index into npcs_3d.
+	for (int i = 0; i < npcs_3d.size(); i++) {
+		if (!chosen.has(npcs_3d[i].handle) && _condition_met(objects[npcs_3d[i].index])) {
+			chosen.insert(npcs_3d[i].handle, i);
+		}
+	}
+	for (int i = 0; i < npcs_3d.size(); i++) {
+		const int *pick = chosen.getptr(npcs_3d[i].handle);
+		Node3D *node = StudioScene3D::find_object_node(world_3d_root, npcs_3d[i].object_id);
+		if (node && (!pick || *pick != i)) {
+			node->set_visible(false);
+		}
+	}
+	for (KeyValue<String, Actor> &E : actors) {
+		Actor &actor = E.value;
+		const int *pick = chosen.getptr(E.key);
+		if (!pick) {
+			actor.present = false;
+			actor.object_id = String();
+			actor.node_3d = nullptr;
+			actor.sprite_3d = nullptr;
+			actor.moving = false;
+			continue;
+		}
+		const Npc3D &npc = npcs_3d[*pick];
+		actor.present = true;
+		if (actor.object_id == npc.object_id) {
+			continue; // The same object stays where it is.
+		}
+		const Dictionary object = objects[npc.index];
+		actor.object_id = npc.object_id;
+		actor.feet_3d = StudioScene3D::get_vec3(object, "position");
+		actor.target_3d = actor.feet_3d;
+		actor.moving = false;
+		actor.facing = StudioScene3D::sheet_facing(object, rpg_sheet_3d);
+		actor.passable = _get_bool(object, "passable", true);
+		actor.node_3d = StudioScene3D::find_object_node(world_3d_root, npc.object_id);
+		actor.sprite_3d = actor.node_3d ? Object::cast_to<Sprite3D>(actor.node_3d->get_node_or_null(NodePath("Sprite"))) : nullptr;
+		const CharacterVisual *visual = characters.getptr(_visual_id(E.key));
+		actor.sheet_3d = (_get_string(object, "texture_path").is_empty() || !actor.visual_id.is_empty()) && visual && (visual->sprite.is_valid() || visual->rpg.is_valid());
+	}
+}
+
+bool StudioPlayPage::_is_npc_active_3d(const Npc3D &p_npc) const {
+	const Actor *actor = actors.getptr(p_npc.handle);
+	return actor && actor->present && actor->visible && actor->object_id == p_npc.object_id;
+}
+
+// Set Light on the 3D lights with this ID, until the area changes. Intensity is the light's energy
+// (-1 keeps it).
+void StudioPlayPage::_set_light_3d(const Dictionary &p_command, real_t p_seconds) {
+	const String target = _get_string(p_command, "target");
+	Vector<Light3D *> found;
+	if (world_3d_root && !target.is_empty()) {
+		for (int i = 0; i < world_3d_root->get_child_count(); i++) {
+			Light3D *light = Object::cast_to<Light3D>(world_3d_root->get_child(i));
+			if (light && String(light->get_meta(SNAME("studio_light_id"), String())) == target) {
+				found.push_back(light);
+			}
+		}
+	}
+	if (found.is_empty()) {
+		_log(vformat(TTR("Set Light / Ray: no light \"%s\" in %s."), target, area_id), LOG_ERROR);
+		return;
+	}
+	const bool enabled = _get_bool(p_command, "enabled", true);
+	const bool change_color = _get_bool(p_command, "change_color", false);
+	const String color_text = _get_string(p_command, "color");
+	const real_t intensity = _get_float(p_command, "intensity", -1);
+	for (Light3D *light : found) {
+		light->set_visible(enabled);
+		LightBlend3D blend;
+		blend.light = light;
+		blend.from = light->get_color();
+		blend.to = change_color && Color::html_is_valid(color_text) ? Color::html(color_text) : blend.from;
+		blend.from_energy = light->get_param(Light3D::PARAM_ENERGY);
+		blend.to_energy = intensity >= 0 ? CLAMP(intensity, real_t(0), real_t(16)) : blend.from_energy;
+		blend.duration = p_seconds;
+		for (int b = light_blends_3d.size() - 1; b >= 0; b--) {
+			if (light_blends_3d[b].light == light) {
+				light_blends_3d.remove_at(b);
+			}
+		}
+		light_blends_3d.push_back(blend); // A duration of 0 applies right below.
+	}
+	_update_lights_3d(0);
+	_log(vformat(TTR("Light %s: %s"), target, enabled ? "ON" : "OFF"), LOG_FX);
+}
+
+void StudioPlayPage::_update_lights_3d(double p_delta) {
+	for (int b = light_blends_3d.size() - 1; b >= 0; b--) {
+		LightBlend3D &blend = light_blends_3d.write[b];
+		blend.time += real_t(p_delta);
+		const real_t t = blend.duration > 0 ? MIN(real_t(1), blend.time / blend.duration) : real_t(1);
+		const Color color = blend.from.lerp(blend.to, t);
+		blend.light->set_color(color);
+		blend.light->set_param(Light3D::PARAM_ENERGY, Math::lerp(blend.from_energy, blend.to_energy, t));
+		StudioScene3D::set_god_ray_color(blend.light, color);
+		if (t >= 1) {
+			light_blends_3d.remove_at(b);
+		}
+	}
+}
+
+// A nameplate: Display Name; else an NPC's character name, or "To <area>" for a linked exit; else the
+// object's name or ID.
+String StudioPlayPage::_target_name_3d(const Dictionary &p_object) const {
+	const bool is_npc = _get_string(p_object, "kind") == "npc";
+	const bool is_exit = !is_npc && _get_string(p_object, "trigger_type") == "exit";
+	String name = _get_string(p_object, "display_name");
+	if (name.is_empty() && is_npc) {
+		const String *handle = object_character_3d.getptr(_get_string(p_object, "id"));
+		const CharacterVisual *visual = handle ? characters.getptr(_visual_id(*handle)) : nullptr;
+		name = visual ? _get_string(visual->record, "display_name") : String();
+	}
+	if (name.is_empty() && is_exit) {
+		const String title = door_titles.get(_get_string(p_object, "target_door"), String());
+		name = title.is_empty() ? String() : vformat(TTR("To %s"), title);
+	}
+	if (name.is_empty()) {
+		name = _get_string(p_object, "name");
+	}
+	if (name.is_empty()) {
+		name = _get_string(p_object, "id");
+	}
+	if (is_exit && _get_bool(p_object, "locked", false)) {
+		name += TTR(" (locked)");
+	}
+	return name;
+}
+
+// The nearest NPC sprite or action-key trigger box under the mouse. Props don't hide them.
+StudioPlayPage::HoverTarget StudioPlayPage::_pick_3d(const Vector2 &p_canvas_point) const {
+	HoverTarget best;
+	const Size2 canvas_size = canvas->get_size();
+	if (!world_3d_root || canvas_size.x <= 0 || canvas_size.y <= 0) {
+		return best;
+	}
+	const Vector2 point = p_canvas_point * (world_3d->get_size() / canvas_size);
+	const Vector3 origin = world_3d->get_ray_origin(point);
+	const Vector3 direction = world_3d->get_ray_direction(point);
+	Vector3 right = world_3d->get_camera_transform().basis.get_column(0);
+	right.y = 0;
+	right = right.length_squared() > 0 ? right.normalized() : Vector3(1, 0, 0);
+	const Vector3 normal = right.cross(Vector3(0, 1, 0));
+	real_t nearest = Math::INF;
+	const Array objects = _get_array(area, "objects");
+	const auto take = [&](int p_kind, int p_index, real_t p_distance, bool p_reach) {
+		if (p_distance >= nearest) {
+			return;
+		}
+		nearest = p_distance;
+		best.kind = p_kind;
+		best.index = p_index;
+		best.name = _target_name_3d(objects[p_index]);
+		best.reach = p_reach;
+	};
+	for (const Npc3D &npc : npcs_3d) {
+		if (!_is_npc_active_3d(npc)) {
+			continue;
+		}
+		const Actor *actor = actors.getptr(npc.handle);
+		Size2 size(0.8, 1.7);
+		const Sprite3D *sprite = actor->sprite_3d;
+		if (sprite && sprite->get_texture().is_valid()) {
+			const Size2 pixels = sprite->is_region_enabled() ? sprite->get_region_rect().size : sprite->get_texture()->get_size();
+			const Vector3 scale = actor->node_3d->get_scale().abs();
+			size = Size2(pixels.x * scale.x, pixels.y * scale.y) * sprite->get_pixel_size();
+		}
+		const real_t facing_dot = direction.dot(normal);
+		if (Math::abs(facing_dot) < 0.00001) {
+			continue;
+		}
+		const Vector3 center = actor->feet_3d + Vector3(0, size.y * 0.5, 0);
+		const real_t distance = (center - origin).dot(normal) / facing_dot;
+		const Vector3 offset = origin + direction * distance - center;
+		if (distance <= 0 || Math::abs(offset.dot(right)) > size.x * 0.5 || Math::abs(offset.y) > size.y * 0.5) {
+			continue;
+		}
+		const Vector2 apart(actor->feet_3d.x - player_position_3d.x, actor->feet_3d.z - player_position_3d.z);
+		take(HOVER_NPC_3D, npc.index, distance, apart.length() <= real_t(_get_float(objects[npc.index], "interact_radius", 1.2)));
+	}
+	for (int i = 0; i < objects.size(); i++) {
+		const Dictionary trigger = objects[i];
+		const String type = _get_string(trigger, "trigger_type");
+		if (_get_string(trigger, "kind") != "trigger_3d" || _get_string(trigger, "activation") != "action" || (type != "event" && type != "exit") || !_condition_met(trigger)) {
+			continue;
+		}
+		const Transform3D xform = _trigger_transform_3d(trigger);
+		const Transform3D inverse = xform.affine_inverse();
+		const Vector3 box_size = StudioScene3D::get_vec3(trigger, "size", Vector3(1, 2, 1)).maxf(0.05);
+		const AABB box(-box_size * 0.5, box_size);
+		Vector3 hit;
+		bool inside = false;
+		if (box.find_intersects_ray(inverse.xform(origin), inverse.basis.xform(direction), inside, &hit)) {
+			take(HOVER_TRIGGER_3D, i, origin.distance_to(xform.xform(hit)), _in_trigger_3d(trigger, player_position_3d));
+		}
+	}
+	return best;
+}
+
+// In reach: use it now. Else walk straight there and use it on arrival.
+void StudioPlayPage::_click_interact_3d(const Vector2 &p_canvas_point) {
+	click_walk_index = -1;
+	if (!_can_point_and_click() || interact_block_time > 0) {
+		return;
+	}
+	const HoverTarget target = _pick_3d(p_canvas_point);
+	if (target.kind < 0) {
+		return;
+	}
+	if (target.reach) {
+		_use_target_3d(target.index, target.name, p_canvas_point);
+		return;
+	}
+	click_walk_index = target.index;
+	click_walk_name = target.name;
+	click_walk_point = p_canvas_point;
+	click_walk_best = Math::INF;
+	click_walk_stall = 0;
+}
+
+void StudioPlayPage::_use_target_3d(int p_index, const String &p_name, const Vector2 &p_hint_point) {
+	const Array objects = _get_array(area, "objects");
+	if (p_index < 0 || p_index >= objects.size()) {
+		return;
+	}
+	const Dictionary object = objects[p_index];
+	if (_get_string(object, "kind") != "npc") {
+		if (_get_string(object, "trigger_type") == "exit") {
+			_take_exit_3d(object);
+		} else {
+			_fire_trigger(object, false);
+		}
+		return;
+	}
+	if (!_get_string(object, "event_id").is_empty()) {
+		_fire_trigger(object, false);
+		return;
+	}
+	// An NPC without an event runs an action trigger it stands in.
+	const Vector3 feet = _attached_position_3d(_get_string(object, "id"));
+	for (int i = 0; i < objects.size(); i++) {
+		const Dictionary trigger = objects[i];
+		if (_get_string(trigger, "kind") != "trigger_3d" || _get_string(trigger, "activation") != "action" || !_condition_met(trigger) || !_in_trigger_3d(trigger, feet)) {
+			continue;
+		}
+		if (_get_string(trigger, "trigger_type") == "exit") {
+			_take_exit_3d(trigger);
+			return;
+		}
+		if (_get_string(trigger, "trigger_type") == "event") {
+			_fire_trigger(trigger, false);
+			return;
+		}
+	}
+	reach_hint_text = vformat(TTR("%s has nothing to say right now."), p_name);
+	reach_hint_point = p_hint_point;
+	reach_hint_time = 1.6;
+}
+
+void StudioPlayPage::_update_click_walk_3d(double p_delta) {
+	const Array objects = _get_array(area, "objects");
+	const int index = click_walk_index;
+	if (index < 0 || index >= objects.size()) {
+		click_walk_index = -1;
+		return;
+	}
+	const Dictionary object = objects[index];
+	const bool is_npc = _get_string(object, "kind") == "npc";
+	Vector3 destination;
+	if (is_npc) {
+		const String *handle = object_character_3d.getptr(_get_string(object, "id"));
+		const Actor *actor = handle ? actors.getptr(*handle) : nullptr;
+		if (!actor || !actor->present || !actor->visible || actor->object_id != _get_string(object, "id")) {
+			click_walk_index = -1;
+			return;
+		}
+		destination = actor->feet_3d;
+	} else {
+		if (!_condition_met(object)) {
+			click_walk_index = -1;
+			return;
+		}
+		destination = _trigger_transform_3d(object).origin;
+	}
+	const auto in_reach = [&]() {
+		if (!is_npc) {
+			return _in_trigger_3d(object, player_position_3d);
+		}
+		return Vector2(destination.x - player_position_3d.x, destination.z - player_position_3d.z).length() <= real_t(_get_float(object, "interact_radius", 1.2));
+	};
+	const auto offset_left = [&]() {
+		Vector3 offset = destination - player_position_3d;
+		offset.y = 0;
+		if (!free_movement) {
+			offset.z = 0; // Side movement only walks along X.
+		}
+		return offset;
+	};
+	const auto arrive = [&]() {
+		click_walk_index = -1;
+		moving = false;
+		_use_target_3d(index, click_walk_name, click_walk_point);
+	};
+	const auto give_up = [&]() {
+		click_walk_index = -1;
+		moving = false;
+		reach_hint_text = vformat(TTR("%s is out of reach. Walk closer."), click_walk_name);
+		reach_hint_point = click_walk_point;
+		reach_hint_time = 1.6;
+	};
+	if (in_reach()) {
+		arrive();
+		return;
+	}
+	const Vector3 offset = offset_left();
+	const real_t distance = offset.length();
+	if (distance < 0.02) {
+		give_up();
+		return;
+	}
+	if (free_movement) {
+		const Basis basis = director.get_shot().get_transform().basis;
+		const real_t across = offset.dot(basis.get_column(0));
+		const real_t away = offset.dot(-basis.get_column(2));
+		facing = Math::abs(across) > Math::abs(away) ? (across < 0 ? "left" : "right") : (away > 0 ? "up" : "down");
+	} else {
+		facing = offset.x < 0 ? "left" : "right";
+	}
+	_try_step_3d(offset / distance * MIN(distance, walk_speed_3d * _speed_multiplier("player") * real_t(p_delta)));
+	if (in_reach()) {
+		arrive();
+		return;
+	}
+	const real_t left = offset_left().length();
+	if (left < click_walk_best - real_t(0.001)) {
+		click_walk_best = left;
+		click_walk_stall = 0;
+	} else {
+		click_walk_stall += real_t(p_delta);
+		if (click_walk_stall > 0.4) {
+			give_up(); // Something is in the way: there's no path finding.
+		}
+	}
+}
+
+// Each crowd zone keeps up to `density` passersby from its pool inside its box. Set Ambience Crowd
+// overrides every zone until the area changes.
+void StudioPlayPage::_update_crowd_3d(double p_delta) {
+	if (!world_3d_root) {
+		return;
+	}
+	const real_t dt = real_t(p_delta);
+	const Array objects = _get_array(area, "objects");
+	PackedStringArray present; // Characters standing in the area as NPCs: no walker doubles them.
+	for (const Npc3D &npc : npcs_3d) {
+		if (_is_npc_active_3d(npc)) {
+			present.push_back(_visual_id(npc.handle));
+		}
+	}
+	for (int i = 0; i < objects.size(); i++) {
+		const Dictionary object = objects[i];
+		if (_get_string(object, "kind") != "crowd_zone_3d") {
+			continue;
+		}
+		const String pool = ambience_pool_override.is_empty() ? _get_string(object, "pool") : ambience_pool_override;
+		int density = ambience_density_override >= 0 ? ambience_density_override : _get_int(object, "density", 6);
+		density = ambience_visible && !pool.is_empty() ? CLAMP(density, 0, 20) : 0;
+		int walking = 0;
+		for (int w = 0; w < walkers_3d.size(); w++) {
+			Walker3D &walker = walkers_3d.write[w];
+			if (walker.zone != i || walker.leaving) {
+				continue;
+			}
+			if (walker.pool != pool || walking >= density || (!walker.character_id.is_empty() && present.has(walker.character_id))) {
+				walker.leaving = true;
+			} else {
+				walking++;
+			}
+		}
+		real_t wait = crowd_timers.has(i) ? crowd_timers[i] - dt : real_t(0);
+		while (walking < density && (crowd_fill_now || wait <= 0)) {
+			Walker3D walker;
+			if (!_make_walker_3d(walker, i, object, pool, crowd_fill_now, present)) {
+				wait = 2;
+				break;
+			}
+			walkers_3d.push_back(walker);
+			walking++;
+			if (!crowd_fill_now) {
+				wait = real_t(Math::random(0.4, 1.6));
+				break;
+			}
+		}
+		crowd_timers[i] = wait;
+	}
+	crowd_fill_now = false;
+
+	for (int w = walkers_3d.size() - 1; w >= 0; w--) {
+		Walker3D &walker = walkers_3d.write[w];
+		bool walking = false;
+		if (walker.leaving) {
+			walker.alpha -= dt * 2;
+		} else {
+			walker.alpha = MIN(real_t(1), walker.alpha + dt * 2);
+		}
+		if (walker.pause > 0) {
+			walker.pause -= dt;
+		} else if (!walker.path.is_empty()) {
+			const Vector3 next = walker.path[0];
+			const Vector3 offset = next - walker.feet;
+			if (walker.rpg && free_movement && Math::abs(offset.z) > Math::abs(offset.x)) {
+				walker.facing = offset.z < 0 ? "up" : "down";
+			} else if (Math::abs(offset.x) > 0.01) {
+				walker.facing = offset.x < 0 ? "left" : "right";
+			}
+			walker.feet = walker.feet.move_toward(next, walker.speed * dt);
+			walking = true;
+			if (walker.feet.distance_to(next) < 0.01) {
+				walker.path.remove_at(0);
+				walker.pause = walker.pause_after;
+				walker.pause_after = 0;
+			}
+			if (walker.path.size() == 1 && walker.feet.distance_to(walker.path[0]) < walker.speed * real_t(0.5)) {
+				walker.leaving = true; // Fades out as it reaches the far side.
+			}
+		} else {
+			walker.leaving = true;
+		}
+		if (walker.alpha <= 0 || walker.zone >= objects.size()) {
+			world_3d_root->remove_child(walker.sprite);
+			walker.sprite->queue_free();
+			walkers_3d.remove_at(w);
+			continue;
+		}
+		_apply_walker_3d(walker, StudioScene3D::item_transform(objects[walker.zone]), walking);
+	}
+}
+
+// A walker crosses the zone along X (and between depths in free movement). p_in_place starts it anywhere on
+// the way; otherwise it fades in at one end.
+bool StudioPlayPage::_make_walker_3d(Walker3D &r_walker, int p_zone, const Dictionary &p_object, const String &p_pool, bool p_in_place, const PackedStringArray &p_present) {
+	Vector<Dictionary> eligible;
+	for (int i = 0; i < crowd_presets.size(); i++) {
+		const Dictionary preset = crowd_presets[i];
+		const String character_id = _get_string(preset, "character_id");
+		if (_get_string(preset, "pool") == p_pool && (character_id.is_empty() || !p_present.has(character_id)) && (!_get_string(preset, "story_sheet").is_empty() || !_get_string(preset, "rpg_sheet").is_empty())) {
+			eligible.push_back(preset);
+		}
+	}
+	if (eligible.is_empty()) {
+		return false;
+	}
+	const Dictionary preset = eligible[int(Math::rand() % uint32_t(eligible.size()))];
+	r_walker.rpg = rpg_sheet_3d ? !_get_string(preset, "rpg_sheet").is_empty() : _get_string(preset, "story_sheet").is_empty();
+	const String path = _get_string(preset, r_walker.rpg ? "rpg_sheet" : "story_sheet");
+	if (!crowd_sheets.has(path)) {
+		crowd_sheets[path] = StudioNpc::load_sheet(path);
+	}
+	r_walker.sheet = crowd_sheets[path];
+	if (r_walker.sheet.is_null()) {
+		return false;
+	}
+	r_walker.record = preset.duplicate();
+	r_walker.record["columns"] = preset.get("story_columns", 1);
+	r_walker.record["rows"] = preset.get("story_rows", 1);
+	r_walker.record["animations"] = preset.get("story_animations", Array());
+	r_walker.zone = p_zone;
+	r_walker.pool = p_pool;
+	r_walker.character_id = _get_string(preset, "character_id");
+	const Vector<Color> tints = StudioNpc::get_tints(preset);
+	r_walker.tint = tints.is_empty() ? Color(1, 1, 1) : tints[int(Math::rand() % uint32_t(tints.size()))];
+	r_walker.phase = Math::randf() * real_t(10);
+	r_walker.speed = real_t(Math::random(0.8, 1.6));
+
+	const Vector3 half = StudioScene3D::get_vec3(p_object, "size", Vector3(6, 2, 3)).maxf(0.05) * 0.5;
+	const real_t side = Math::randf() < 0.5 ? real_t(-1) : real_t(1);
+	const real_t lane = real_t(Math::random(double(-half.z), double(half.z)));
+	const auto depth = [&]() { return free_movement ? real_t(Math::random(double(-half.z), double(half.z))) : lane; };
+	const Vector3 start(side * half.x, -half.y, lane);
+	const Vector3 end(-side * half.x, -half.y, depth());
+	String behavior = ambience_behavior_override.is_empty() ? _get_string(p_object, "behavior") : ambience_behavior_override;
+	if (behavior == "mixed") {
+		behavior = Math::randf() < 0.5 ? "pass_through" : "stroll_pause";
+	}
+	r_walker.feet = start;
+	if (behavior == "stroll_pause") {
+		const Vector3 stop(real_t(Math::random(double(-half.x * 0.7), double(half.x * 0.7))), -half.y, depth());
+		r_walker.path.push_back(stop);
+		r_walker.pause_after = real_t(Math::random(1.0, 3.0));
+	}
+	r_walker.path.push_back(end);
+	if (p_in_place) {
+		r_walker.feet = start.lerp(r_walker.path[0], real_t(Math::randf()) * real_t(0.9));
+		r_walker.alpha = 1;
+	} else {
+		r_walker.alpha = 0.01;
+	}
+	r_walker.facing = side > 0 ? "left" : "right";
+
+	r_walker.sprite = memnew(Sprite3D);
+	r_walker.sprite->set_pixel_size(real_t(0.01) * real_t(Math::random(_get_float(preset, "scale_min", 1.0), _get_float(preset, "scale_max", 1.0))));
+	r_walker.sprite->set_billboard_mode(StandardMaterial3D::BILLBOARD_FIXED_Y);
+	r_walker.sprite->set_texture_filter(StandardMaterial3D::TEXTURE_FILTER_NEAREST);
+	r_walker.sprite->set_draw_flag(SpriteBase3D::FLAG_SHADED, true);
+	r_walker.sprite->set_texture(r_walker.sheet);
+	r_walker.sprite->set_region_enabled(true);
+	world_3d_root->add_child(r_walker.sprite);
+	_apply_walker_3d(r_walker, StudioScene3D::item_transform(p_object), false);
+	return true;
+}
+
+void StudioPlayPage::_apply_walker_3d(Walker3D &r_walker, const Transform3D &p_zone, bool p_moving) {
+	Rect2 region;
+	bool mirror = false;
+	if (!StudioScene3D::character_frame(r_walker.record, r_walker.sheet, r_walker.rpg, r_walker.facing, p_moving, String(), anim_time + r_walker.phase, region, mirror)) {
+		return;
+	}
+	r_walker.sprite->set_region_rect(region);
+	r_walker.sprite->set_flip_h(mirror);
+	r_walker.sprite->set_modulate(Color(r_walker.tint, CLAMP(r_walker.alpha, real_t(0), real_t(1))));
+	r_walker.sprite->set_position(p_zone.xform(r_walker.feet) + Vector3(0, region.size.y * r_walker.sprite->get_pixel_size() * 0.5, 0));
+}
+
+// Quick Bubbles and Emote Balloons over 3D characters: their head, projected through the 3D camera.
+void StudioPlayPage::_draw_overheads_3d() {
+	if (overheads.is_empty() || !world_3d_root) {
+		return;
+	}
+	const Camera3D *view_camera = world_3d->get_camera();
+	const Ref<Font> font = canvas->get_theme_font(SceneStringName(font), SNAME("Label"));
+	const int font_size = canvas->get_theme_font_size(SceneStringName(font_size), SNAME("Label"));
+	if (!view_camera || font.is_null()) {
+		return;
+	}
+	for (const KeyValue<String, Overhead> &E : overheads) {
+		Vector3 head_3d;
+		if (E.key == "player") {
+			if (!player_visible) {
+				continue;
+			}
+			head_3d = player_position_3d;
+		} else {
+			const Actor *actor = actors.getptr(E.key);
+			if (!actor || !actor->visible || !actor->present) {
+				continue;
+			}
+			head_3d = actor->feet_3d;
+		}
+		head_3d.y += 2.0;
+		if (view_camera->is_position_behind(head_3d)) {
+			continue;
+		}
+		const Vector2 head = view_camera->unproject_position(head_3d);
+		const int size = E.value.balloon ? font_size * 2 : font_size;
+		const Size2 text_size = font->get_multiline_string_size(E.value.text, HORIZONTAL_ALIGNMENT_CENTER, 320 * EDSCALE, size);
+		const Vector2 padding = Vector2(8, 4) * EDSCALE;
+		const Rect2 box(head - Vector2(text_size.x * 0.5 + padding.x, text_size.y + padding.y * 2), text_size + padding * 2);
+		canvas->draw_rect(box, Color(1, 1, 1, 0.92));
+		canvas->draw_rect(box, Color(0.1, 0.1, 0.15), false, 2 * EDSCALE);
+		canvas->draw_multiline_string(font, box.position + padding + Vector2(0, font->get_ascent(size)), E.value.text, HORIZONTAL_ALIGNMENT_CENTER, text_size.x, size, -1, Color(0.1, 0.1, 0.15));
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Save / Load: six testing slots at user://saves/<installment>/slot_<n>.json, outside the project.
 
 static constexpr int SAVE_SCHEMA_VERSION = 1;
@@ -4231,13 +5859,22 @@ void StudioPlayPage::_overwrite_confirmed() {
 // The area, the player, switches, variables, items, quests, mood, screen tint and music.
 void StudioPlayPage::_write_slot(int p_slot) {
 	Dictionary where;
-	where["kind"] = mode == MODE_MAP ? "map" : "scene";
+	where["kind"] = area_kind; // "scene" or "map" (3D areas too).
 	where["id"] = area_id;
 	Dictionary player;
 	player["character_id"] = player_id;
+	player["character_override"] = player_overridden;
 	player["x"] = player_position.x;
 	player["y"] = player_position.y;
 	player["facing"] = facing;
+	if (mode == MODE_SCENE_3D) {
+		// Milestone 3: optional, so 2D saves and older readers are unaffected.
+		Array position_3d;
+		position_3d.push_back(player_position_3d.x);
+		position_3d.push_back(player_position_3d.y);
+		position_3d.push_back(player_position_3d.z);
+		player["position_3d"] = position_3d;
+	}
 	Array mood;
 	for (int i = 0; i < 6; i++) {
 		mood.push_back(mood_amounts[i]);
@@ -4255,6 +5892,15 @@ void StudioPlayPage::_write_slot(int p_slot) {
 	data["mood_tint"] = mood_tint.to_html(false);
 	data["screen_tint"] = screen_tint.to_html(true);
 	data["music"] = current_music;
+	Dictionary speeds; // Milestone 3 QoL: set_speed multipliers.
+	for (const KeyValue<String, real_t> &E : speed_multipliers) {
+		speeds[E.key] = E.value;
+	}
+	data["speed_multipliers"] = speeds;
+	if (mode == MODE_SCENE_3D) {
+		data["camera_3d"] = director.snapshot(); // A slide in progress is saved at its end.
+		data["weather_3d"] = StudioWeather3D::state_to_dict(weather_fx.get_state());
+	}
 
 	const String path = _slot_path(p_slot);
 	DirAccess::make_dir_recursive_absolute(path.get_base_dir());
@@ -4281,16 +5927,50 @@ void StudioPlayPage::_load_slot_pressed(int p_slot) {
 	event_wait = WAIT_NONE; // A loading save_screen command doesn't resume its event.
 	save_from_event = false;
 	suppress_on_enter = true;
-	const bool ok = _launch(_get_string(where, "kind"), _get_string(where, "id"), String(), _get_string(player, "character_id"), _get_dict(data, "switches"), _get_dict(data, "variables"), _get_dict(data, "items"), vformat(TTR("Loaded slot %d."), p_slot + 1));
+	const bool ok = _launch(_get_string(where, "kind"), _get_string(where, "id"), String(), _get_string(player, "character_id"), _get_dict(data, "switches"), _get_dict(data, "variables"), _get_dict(data, "items"), vformat(TTR("Loaded slot %d."), p_slot + 1), _get_bool(player, "character_override", false));
 	suppress_on_enter = false;
 	if (!ok) {
 		return;
 	}
 	run_quests = _get_dict(data, "quests");
+	speed_multipliers.clear();
+	const Dictionary speeds = _get_dict(data, "speed_multipliers");
+	const Array speed_keys = speeds.keys();
+	for (int i = 0; i < speed_keys.size(); i++) {
+		const Variant value = speeds[speed_keys[i]];
+		if (value.get_type() == Variant::INT || value.get_type() == Variant::FLOAT) {
+			speed_multipliers[String(speed_keys[i])] = CLAMP(real_t(double(value)), real_t(0.1), real_t(10.0));
+		}
+	}
 	player_position = Vector2(_get_float(player, "x", player_position.x), _get_float(player, "y", player_position.y));
 	const String saved_facing = _get_string(player, "facing");
 	if (!saved_facing.is_empty()) {
 		facing = saved_facing;
+	}
+	if (mode == MODE_SCENE_3D) {
+		// Milestone 3: a 3D save puts the player and camera back; an older save keeps the spawn.
+		if (player.has("position_3d")) {
+			player_position_3d = StudioScene3D::get_vec3(player, "position_3d", player_position_3d);
+		}
+		const Dictionary camera_3d = _get_dict(data, "camera_3d");
+		if (!camera_3d.is_empty()) {
+			director.restore(camera_3d);
+		} else if (camera_follows_player) {
+			StudioCameraDirector::Shot shot = director.get_shot();
+			shot.position = player_position_3d + camera_follow_offset;
+			director.cut(shot);
+			director.set_follow(true, "player", camera_follow_offset, FOLLOW_SMOOTHING_3D);
+		}
+		player_falling_3d = false;
+		fall_speed_3d = 0;
+		_sync_sprites_3d();
+		_update_camera_3d(0);
+		// The saved weather; an older save keeps the area's default.
+		const Dictionary saved_weather = _get_dict(data, "weather_3d");
+		weather_fx.update(0, _weather_focus_3d());
+		if (!saved_weather.is_empty()) {
+			weather_fx.set_weather(StudioWeather3D::state_from_dict(saved_weather), 0);
+		}
 	}
 	arrived_door = String();
 	snap_camera = true;
@@ -4563,8 +6243,7 @@ void StudioPlayPage::_launch_preset() {
 	if (preset.is_empty()) {
 		return;
 	}
-	const String player = player_option->get_selected() >= 0 ? String(player_option->get_item_metadata(player_option->get_selected())) : String();
-	_launch(preset["kind"], preset["area_id"], preset["door"], player, preset["switches"], preset["variables"], preset["items"], vformat(TTR("Test preset: %s (chapter %d)"), _get_string(preset, "name"), int(preset["chapter"])));
+	_launch(preset["kind"], preset["area_id"], preset["door"], String(), preset["switches"], preset["variables"], preset["items"], vformat(TTR("Test preset: %s (chapter %d)"), _get_string(preset, "name"), int(preset["chapter"])));
 }
 
 void StudioPlayPage::_preset_name_changed(const String &p_text) {
@@ -4674,10 +6353,6 @@ StudioPlayPage::StudioPlayPage() {
 	spawn_option = memnew(OptionButton);
 	spawn_option->set_tooltip_text(TTRC("The Player start, or one of the area's doors (as if arriving through it)."));
 	left->add_child(spawn_option);
-
-	add_label(TTRC("Player Character"));
-	player_option = memnew(OptionButton);
-	left->add_child(player_option);
 
 	HBoxContainer *buttons = memnew(HBoxContainer);
 	left->add_child(buttons);
@@ -4822,6 +6497,16 @@ StudioPlayPage::StudioPlayPage() {
 	frame->set_h_size_flags(SIZE_EXPAND_FILL);
 	frame->set_v_size_flags(SIZE_EXPAND_FILL);
 	columns->add_child(StudioUI::frame(frame)); // Canvas frame.
+
+	// Milestone 3 Part 2b: the 3D world of "world": "3d" areas, behind the canvas in the same 16:9 rect.
+	// No orbit, fly or grid; the camera is set from the camera director every frame.
+	world_3d = memnew(StudioPropViewport);
+	world_3d->set_navigation_enabled(false);
+	world_3d->set_grid_visible(false);
+	world_3d->set_mouse_filter(MOUSE_FILTER_IGNORE);
+	world_3d->set_focus_mode(FOCUS_NONE);
+	world_3d->hide();
+	frame->add_child(world_3d);
 
 	canvas = memnew(Control);
 	canvas->set_custom_minimum_size(Size2(480, 270) * EDSCALE);

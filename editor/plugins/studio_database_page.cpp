@@ -39,7 +39,10 @@
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
+#include "editor/plugins/studio_cutscenes_page.h"
 #include "editor/plugins/studio_folder_tree.h"
+#include "editor/plugins/studio_prop_library.h"
+#include "editor/plugins/studio_raw_assets_page.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/themes/editor_scale.h"
 #include "scene/audio/audio_stream_player.h"
@@ -53,6 +56,7 @@
 #include "scene/gui/line_edit.h"
 #include "scene/gui/panel_container.h"
 #include "scene/gui/scroll_container.h"
+#include "scene/gui/tab_container.h"
 #include "scene/gui/slider.h"
 #include "scene/gui/spin_box.h"
 #include "scene/gui/split_container.h"
@@ -68,7 +72,7 @@ static constexpr int DB_SCHEMA_VERSION = 1;
 static constexpr int COUNTER_LIMIT = 999999;
 
 // RPG Maker MZ names: flags are Switches and counters are Variables (flags.json keeps its keys).
-static constexpr const char *REGISTRY_TITLES[] = { TTRC("Switches"), TTRC("Variables"), TTRC("Items"), TTRC("Quests"), TTRC("Mood Presets"), TTRC("Music"), TTRC("SFX"), TTRC("Custom Shaders"), TTRC("Prop Library") };
+static constexpr const char *REGISTRY_TITLES[] = { TTRC("Switches"), TTRC("Variables"), TTRC("Items"), TTRC("Quests"), TTRC("Mood Presets"), TTRC("Music"), TTRC("SFX"), TTRC("Custom Shaders"), TTRC("Prop Presets (2D)") };
 static constexpr const char *REGISTRY_ID_KINDS[] = { "switch", "variable", "item", "quest", "mood", "music", "sfx", "shader", "prop" };
 
 // Stage 4D Part 2: the fields of the generic list registries, in inspector order. Every row is written
@@ -406,16 +410,37 @@ void StudioDatabasePage::_set_dirty(bool p_dirty) {
 
 void StudioDatabasePage::set_dirty_callback(const Callable &p_callback) {
 	dirty_callback = p_callback;
+	cutscenes_page->set_dirty_callback(p_callback);
+}
+
+bool StudioDatabasePage::has_unsaved_changes() const {
+	return dirty || (cutscenes_page && cutscenes_page->has_unsaved_changes());
+}
+
+void StudioDatabasePage::reveal_cutscenes() {
+	sub_tabs->set_current_tab(sub_tabs->get_tab_idx_from_control(cutscenes_page));
+}
+
+void StudioDatabasePage::set_open_prop_callback(const Callable &p_callback) {
+	prop_library->set_open_callback(p_callback);
 }
 
 bool StudioDatabasePage::save_if_dirty(String &r_summary) {
-	if (!dirty) {
-		return true;
+	if (dirty) {
+		if (!_save_database()) {
+			sub_tabs->set_current_tab(0); // Registries.
+			return false;
+		}
+		r_summary = status_label->get_text();
 	}
-	if (!_save_database()) {
-		return false;
+	if (cutscenes_page->has_unsaved_changes()) {
+		String video_summary;
+		if (!cutscenes_page->save_if_dirty(video_summary)) {
+			reveal_cutscenes();
+			return false;
+		}
+		r_summary = r_summary.is_empty() ? video_summary : r_summary.get_slicec('\n', 0) + " " + video_summary.get_slicec('\n', 0);
 	}
-	r_summary = status_label->get_text();
 	return true;
 }
 
@@ -1312,6 +1337,7 @@ void StudioDatabasePage::reveal(int p_registry, const String &p_entry_id) {
 		_load_all();
 	}
 	const int registry = CLAMP(p_registry, 0, REG_MAX - 1);
+	sub_tabs->set_current_tab(0); // Registries.
 	registry_list->select(registry);
 	_registry_selected(registry);
 	for (int i = 0; i < entries[registry].size(); i++) {
@@ -1350,8 +1376,31 @@ static void _db_add_row(GridContainer *p_grid, const String &p_label, Control *p
 
 StudioDatabasePage::StudioDatabasePage() {
 	// Three framed columns with draggable splits: registries, entries, fields.
+	// Milestone 1: sub-tabs. The registries keep their three columns inside the first one.
+	sub_tabs = memnew(TabContainer);
+	sub_tabs->set_h_size_flags(SIZE_EXPAND_FILL);
+	sub_tabs->set_v_size_flags(SIZE_EXPAND_FILL);
+	add_child(sub_tabs);
+
 	HSplitContainer *columns = StudioUI::make_columns();
-	add_child(columns);
+	sub_tabs->add_child(columns);
+	sub_tabs->set_tab_title(0, TTRC("Registries"));
+
+	StudioRawAssetsPage *raw_assets = memnew(StudioRawAssetsPage);
+	sub_tabs->add_child(raw_assets);
+	sub_tabs->set_tab_title(1, TTRC("Raw Assets"));
+	sub_tabs->set_tab_tooltip(1, TTRC("Import files into the installment folders and find unused ones."));
+
+	prop_library = memnew(StudioPropLibrary);
+	sub_tabs->add_child(prop_library);
+	sub_tabs->set_tab_title(2, TTRC("Prop Library"));
+	sub_tabs->set_tab_tooltip(2, TTRC("The 3D props in res://props (Prop Maker .json files and .glb models), with a 360 degree preview."));
+
+	// Milestone 3: the video list that used to be the top-level Cutscenes tab.
+	cutscenes_page = memnew(StudioCutscenesPage);
+	sub_tabs->add_child(cutscenes_page);
+	sub_tabs->set_tab_title(3, TTRC("Cutscene Videos"));
+	sub_tabs->set_tab_tooltip(3, TTRC("The .ogv videos in res://cutscenes and their settings (res://data/cutscenes.json)."));
 
 	VBoxContainer *left = memnew(VBoxContainer);
 	left->set_custom_minimum_size(Size2(160, 0) * EDSCALE);

@@ -30,8 +30,13 @@
 
 #pragma once
 
+#include "core/math/aabb.h"
+#include "core/math/transform_3d.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
+#include "editor/plugins/studio_camera_director.h"
+#include "editor/plugins/studio_scene3d_builder.h"
+#include "editor/plugins/studio_weather_3d.h"
 #include "scene/gui/box_container.h"
 #include "scene/resources/atlas_texture.h"
 #include "scene/resources/font.h"
@@ -47,7 +52,11 @@ class TextEdit;
 class Button;
 class CheckBox;
 class Label;
+class Light3D;
+class Node3D;
 class OptionButton;
+class Sprite3D;
+class StudioPropViewport;
 class PanelContainer;
 class RichTextLabel;
 class ScrollContainer;
@@ -65,6 +74,7 @@ class StudioPlayPage : public HBoxContainer {
 		MODE_NONE,
 		MODE_SCENE, // Sidescroller, from res://scenes/<id>.json.
 		MODE_MAP, // Top-down RPG, from res://maps/<id>.json.
+		MODE_SCENE_3D, // Milestone 3: a "world": "3d" scene or map, built by StudioScene3D::build.
 	};
 
 	// Playtest log colors (see STUDIO_SPEC.md, "Playtest decisions").
@@ -116,6 +126,7 @@ class StudioPlayPage : public HBoxContainer {
 		WAIT_TRANSFER, // `change_area`, until the new area has faded in.
 		WAIT_CUTSCENE, // `cutscene`.
 		WAIT_SAVE_SCREEN, // `save_screen`, until the Save / Load popup closes.
+		WAIT_CAMERA, // Milestone 3: a `camera_move` Smooth Slide with wait_for_completion.
 	};
 
 	// One running event (or common event) and its next command. Common events stack on top.
@@ -139,6 +150,55 @@ class StudioPlayPage : public HBoxContainer {
 		String condition_switch; // Stage 4C: drawn only while this Switch is condition_on (empty: always).
 		bool condition_on = true;
 		bool passable = false; // Maps: a solid cast member blocks the player (map "passable", or a collision command).
+		// Milestone 3, 3D areas: an `npc` object. feet / target above stay unused there.
+		Vector3 feet_3d;
+		Vector3 target_3d;
+		Node3D *node_3d = nullptr; // The object's node from StudioScene3D::build (owned by world_3d).
+		Sprite3D *sprite_3d = nullptr; // Its Sprite3D.
+		bool sheet_3d = false; // No texture_path: the character's sheet animates the sprite.
+		// Phase 2.
+		String visual_id; // Swap Character Sprite: the character drawn instead (empty: the actor's own ID).
+		String object_id; // 3D: the npc object bound now.
+		bool present = true; // 3D: false while no npc object of this actor passes its condition.
+	};
+
+	// Phase 2, 3D areas: every npc object; the actor with its handle binds to the first whose condition passes.
+	struct Npc3D {
+		int index = -1; // Into area["objects"].
+		String object_id;
+		String handle; // The character ID, or "object:<id>" without one.
+	};
+
+	// Phase 2: a passerby in a 3D crowd zone, never solid and never interactive.
+	struct Walker3D {
+		int zone = -1; // Into area["objects"].
+		String pool;
+		String character_id; // The preset's, for duplicate suppression.
+		Dictionary record; // The preset's sheet in characters.json shape, for StudioScene3D::character_frame.
+		Ref<Texture2D> sheet;
+		bool rpg = false;
+		Sprite3D *sprite = nullptr; // A child of world_3d_root.
+		Color tint = Color(1, 1, 1);
+		Vector3 feet; // Zone-local.
+		Vector<Vector3> path; // Zone-local waypoints still to walk.
+		String facing = "right";
+		real_t speed = 1;
+		real_t pause = 0;
+		real_t pause_after = 0; // Stroll & pause: how long it stands at its first waypoint.
+		real_t alpha = 1;
+		real_t phase = 0;
+		bool leaving = false; // Fading out where it is.
+	};
+
+	// Phase 2: Set Light on a 3D light.
+	struct LightBlend3D {
+		Light3D *light = nullptr; // Owned by world_3d_root.
+		Color from;
+		Color to;
+		real_t from_energy = 1;
+		real_t to_energy = 1;
+		real_t time = 0;
+		real_t duration = 0;
 	};
 
 	// Ambience walker styles (Stage 4D Part 2), rolled per walker from the area's ambience_behavior.
@@ -344,7 +404,6 @@ class StudioPlayPage : public HBoxContainer {
 	// Left column: launch and test bar.
 	OptionButton *target_option = nullptr;
 	OptionButton *spawn_option = nullptr;
-	OptionButton *player_option = nullptr;
 	Button *play_button = nullptr;
 	Button *stop_button = nullptr;
 	CheckBox *debug_check = nullptr;
@@ -418,7 +477,7 @@ class StudioPlayPage : public HBoxContainer {
 
 	// Playtest.
 	void _play_pressed();
-	bool _launch(const String &p_kind, const String &p_id, const String &p_door, const String &p_player, const Dictionary &p_switches, const Dictionary &p_variables, const Dictionary &p_items, const String &p_note);
+	bool _launch(const String &p_kind, const String &p_id, const String &p_door, const String &p_player, const Dictionary &p_switches, const Dictionary &p_variables, const Dictionary &p_items, const String &p_note, bool p_player_override = false);
 
 	// Save / Load.
 	String _slot_path(int p_slot) const;
@@ -499,6 +558,8 @@ class StudioPlayPage : public HBoxContainer {
 		HOVER_PROP,
 		HOVER_EXIT,
 		HOVER_TRIGGER,
+		HOVER_NPC_3D, // Phase 2: index into area["objects"].
+		HOVER_TRIGGER_3D,
 	};
 	struct HoverTarget {
 		int kind = -1;
@@ -575,7 +636,8 @@ class StudioPlayPage : public HBoxContainer {
 	bool _switch_matches(const String &p_switch, bool p_on) const;
 	// A placed cast member's, prop's or trigger's condition_switch / condition_state.
 	bool _condition_met(const Dictionary &p_entity) const;
-	String _who_key(const String &p_who) const;
+	String _who_key(const String &p_who);
+	String _visual_id(const String &p_who_key) const; // The character drawn for "player" or an actor.
 	void _show_event_choice(const Array &p_options, int p_cancel);
 	void _event_choice_picked(int p_index);
 	void _init_mood();
@@ -603,6 +665,105 @@ class StudioPlayPage : public HBoxContainer {
 	void _play_voice(const String &p_tag);
 	void _set_thought_style(bool p_thought);
 	void _clear_choices();
+
+	// Milestone 3 Part 2b: 3D scenes and maps (MODE_SCENE_3D, see STUDIO_SPEC.md, "3D Play"). The world is
+	// a StudioPropViewport behind the canvas; the canvas then draws only mood, bubbles and screen effects,
+	// and the HUD, dialogue, choices and video stay on top.
+	StudioPropViewport *world_3d = nullptr;
+	Node3D *world_3d_root = nullptr; // The built area, owned by world_3d.
+	Node3D *player_node_3d = nullptr; // A child of world_3d_root, with player_sprite_3d under it.
+	Sprite3D *player_sprite_3d = nullptr;
+	String area_kind = "scene"; // "scene" or "map": the folder area_id came from (saves, doors).
+	bool free_movement = false; // The area's "movement": "free" (X and Z), else "side" (X only).
+	Vector3 player_position_3d; // Metres, at the feet.
+	Vector3 player_target_3d; // A scripted `move` of the player.
+	real_t player_pixel_size = 0.01;
+	AABB walk_bounds_3d;
+	Vector<StudioScene3D::WalkSolid> walk_solids_3d; // The solid props' parts, in world space.
+	real_t floor_height_3d = 0; // The area's floor_height.
+	bool player_falling_3d = false; // Walked off a drop higher than a step.
+	real_t fall_speed_3d = 0;
+	StudioWeather3D weather_fx; // The 3D area's weather; its emitters live under world_3d_root.
+	bool has_pending_position_3d = false; // An exit's target_position, for the area being entered.
+	Vector3 pending_position_3d;
+	StudioCameraDirector director;
+	bool camera_follows_player = false; // The area's camera_follow_player.
+	Vector3 camera_follow_offset; // The scene camera's position minus the Player Spawn's.
+	// Follow to turn back on when a slide ends (Camera Reset, and zooms or reset tags while following).
+	bool resume_follow = false;
+	String resume_follow_target;
+	Vector3 resume_follow_offset;
+	real_t resume_follow_smoothing = 0;
+	// Phase 2.
+	bool player_overridden = false; // Swap Character Sprite (or a save of one): Player Spawns don't replace it.
+	Node3D *spawn_node_3d = nullptr; // The Player Spawn's node, which walks when the player has no sheet.
+	Vector<Npc3D> npcs_3d;
+	Vector<Walker3D> walkers_3d;
+	HashMap<int, real_t> crowd_timers; // Crowd zone object index -> seconds to its next walker.
+	HashMap<String, Ref<Texture2D>> crowd_sheets;
+	Array crowd_presets; // npc_presets.json, loaded per area.
+	bool crowd_fill_now = true; // The area just loaded under its fade: the first crowd starts in place.
+	Vector<LightBlend3D> light_blends_3d;
+	int click_walk_index = -1; // Walking to this object of area["objects"] after an out-of-reach click.
+	String click_walk_name;
+	Vector2 click_walk_point; // Where the click was, for the "out of reach" hint.
+	real_t click_walk_best = 0; // The shortest distance so far, and how long it hasn't improved.
+	real_t click_walk_stall = 0;
+
+	void _load_door_titles();
+	void _build_player_3d();
+	void _refresh_npc_bindings_3d(); // After entering an area and after every switch change.
+	bool _is_npc_active_3d(const Npc3D &p_npc) const;
+	bool _npc_blocks_3d(const Vector3 &p_from, const Vector3 &p_to) const;
+	bool _try_step_3d(const Vector3 &p_step); // True when the player moved.
+	String _target_name_3d(const Dictionary &p_object) const;
+	HoverTarget _pick_3d(const Vector2 &p_canvas_point) const;
+	void _click_interact_3d(const Vector2 &p_canvas_point);
+	void _use_target_3d(int p_index, const String &p_name, const Vector2 &p_hint_point);
+	void _update_click_walk_3d(double p_delta);
+	void _update_crowd_3d(double p_delta);
+	bool _make_walker_3d(Walker3D &r_walker, int p_zone, const Dictionary &p_object, const String &p_pool, bool p_in_place, const PackedStringArray &p_present);
+	void _apply_walker_3d(Walker3D &r_walker, const Transform3D &p_zone, bool p_moving);
+	void _set_light_3d(const Dictionary &p_command, real_t p_seconds);
+	void _update_lights_3d(double p_delta);
+	// Milestone 3 QoL.
+	bool rpg_sheet_3d = false; // StudioScene3D::uses_rpg_sheet(area): sprite_sheet, or free movement on Auto.
+	real_t walk_speed_3d = 4.2; // The area's walk_speed (m/s).
+	HashMap<String, real_t> speed_multipliers; // set_speed: "player" or a character ID -> x normal; kept across areas.
+	HashMap<String, Vector3> object_start_3d; // Object ID -> where it stood when the area loaded (attach_to offsets).
+	HashMap<String, String> object_character_3d; // NPC object ID -> its character ID (its actor).
+
+	real_t _speed_multiplier(const String &p_who_key) const;
+	Vector3 _attached_position_3d(const String &p_object_id) const; // Where an object (or "player") is now.
+	Transform3D _trigger_transform_3d(const Dictionary &p_trigger) const; // With attach_to applied.
+	bool _check_autorun_3d();
+	bool _interact_npc_3d();
+
+	void _clear_world_3d();
+	bool _enter_area_3d(const String &p_kind, const String &p_id, const String &p_door);
+	void _move_player_3d(const Vector2 &p_input, double p_delta);
+	bool _blocked_3d(const Vector3 &p_feet) const;
+	void _follow_ground_3d(); // Climbs or drops onto the surface under the player.
+	void _update_fall_3d(double p_delta);
+	Vector3 _weather_focus_3d() const;
+	Vector3 _clamp_to_bounds_3d(const Vector3 &p_feet) const;
+	bool _in_trigger_3d(const Dictionary &p_trigger, const Vector3 &p_feet) const;
+	void _check_zones_3d();
+	bool _interact_3d();
+	void _take_exit_3d(const Dictionary &p_exit);
+	void _update_actors_3d(double p_delta);
+	void _update_camera_3d(double p_delta);
+	void _sync_sprites_3d();
+	Vector3 _who_position_3d(const String &p_who_key) const;
+	void _camera_zoom_3d(real_t p_factor, real_t p_seconds);
+	void _camera_reset_3d(real_t p_seconds);
+	void _camera_focus_3d(const String &p_who_key);
+	bool _exec_command_3d(const Dictionary &p_command, const String &p_cmd, real_t p_frames_time); // True when handled.
+	void _draw_overheads_3d();
+	// The sheet, frame and mirroring for a character now. p_rpg: the top-down sheet (facing rows), else the
+	// sidescroller sheet (faces right; left mirrors). False when the character has no such sheet.
+	bool _character_frame(const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg, Ref<Texture2D> &r_texture, Rect2 &r_region, bool &r_mirror) const;
+	void _apply_sprite_frame(Sprite3D *p_sprite, const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg);
 
 protected:
 	void _notification(int p_what);

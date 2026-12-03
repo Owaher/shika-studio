@@ -52,6 +52,7 @@ class SpinBox;
 class StudioAreaActions;
 class StudioDoorPicker;
 class StudioFolderTree;
+class StudioScene3DEditor;
 class TabContainer;
 
 // Studio > Story: the Scene Builder. Edits res://scenes/<scene_id>.json (scene settings, parallax
@@ -148,6 +149,11 @@ private:
 	ObjectID last_change_source; // The focused control of the last change, for merging typing and drags.
 
 	HSplitContainer *scene_builder = nullptr; // The three columns.
+	// Milestone 2: the tab is "Side Scroll". A 2D / 3D switch above the builder shows either the 2D Scene
+	// Builder or the 3D diorama editor (scenes with "world": "3d").
+	OptionButton *world_option = nullptr;
+	StudioScene3DEditor *editor_3d = nullptr;
+	void _world_changed(int p_index);
 	Callable edit_event_callback; // (event_id, legacy dialogue_id): shows the Events tab.
 	Callable area_unsaved_callback; // (path) -> bool: another tab has unsaved edits to that file.
 
@@ -408,18 +414,19 @@ public:
 	void set_installment_id(const String &p_installment_id);
 	// Called with (event_id, legacy dialogue_id) when a trigger's "Edit Event" is pressed.
 	void set_edit_event_callback(const Callable &p_callback);
+	void set_open_prop_callback(const Callable &p_callback); // The 3D editor's Edit in Prop Maker.
 	// Called with (path); returns true when another tab has unsaved edits to that file.
 	void set_area_unsaved_callback(const Callable &p_callback);
 	// True when this tab has res://scenes/... p_path open with unsaved edits.
 	// Problem Checker: opens p_path (unless another file has unsaved edits here) and selects the entity
 	// whose "id" is p_entity_id in the p_kind_key list ("exits", "triggers", "props"), when given.
 	void reveal(const String &p_path, const String &p_kind_key, const String &p_entity_id);
-	bool has_unsaved_edits_to(const String &p_path) const { return scene_open && dirty && loaded_path == p_path; }
+	bool has_unsaved_edits_to(const String &p_path) const;
 
 	// Studio > Save All (Ctrl+S): saves this tab's open file(s) if they have unsaved edits. Returns false
 	// when saving was refused (the reason is already shown); r_summary gets the status line of what was saved.
 	bool save_if_dirty(String &r_summary);
-	bool has_unsaved_changes() const { return dirty; }
+	bool has_unsaved_changes() const;
 	// Called with no arguments whenever the unsaved state changes.
 	void set_dirty_callback(const Callable &p_callback);
 

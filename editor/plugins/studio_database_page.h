@@ -42,12 +42,16 @@ class Label;
 class LineEdit;
 class SpinBox;
 class StudioFolderTree;
+class StudioCutscenesPage;
+class StudioPropLibrary;
+class TabContainer;
 class TextEdit;
 class TextureRect;
 
-// Studio > Database: the Flags, Counters, Items, Quests and Mood Presets registries in res://data
-// (see STUDIO_SPEC.md, "Database decisions"), plus (Stage 4D Part 2) Music, SFX, Custom Shaders and
-// the Prop Library. The static readers let the Events, Story and Play tabs use the registries straight
+// Studio > Database: three sub-tabs (Milestone 1). Registries: the Flags, Counters, Items, Quests and
+// Mood Presets registries in res://data (see STUDIO_SPEC.md, "Database decisions"), plus (Stage 4D
+// Part 2) Music, SFX, Custom Shaders and the 2D Prop Presets (REG_PROPS, "Prop Presets (2D)"). Raw
+// Assets: the file importer and Scan Unused Assets. Prop Library: the 3D props in res://props. The static readers let the Events, Story and Play tabs use the registries straight
 // from the files.
 class StudioDatabasePage : public HBoxContainer {
 	GDCLASS(StudioDatabasePage, HBoxContainer);
@@ -63,7 +67,7 @@ public:
 		REG_MUSIC, // res://data/music.json "tracks": {id, name, path, volume, loop, loop_start, loop_end}.
 		REG_SFX, // res://data/sfx.json "sounds": {id, name, path, volume}.
 		REG_SHADERS, // res://data/shaders.json "shaders": {id, name, path (.gdshader), params}.
-		REG_PROPS, // res://data/prop_library.json "props": reusable prop presets for Place from Library.
+		REG_PROPS, // res://data/prop_library.json "props": 2D prop presets for Place from Library (shown as "Prop Presets (2D)").
 		REG_MAX,
 	};
 
@@ -117,6 +121,12 @@ private:
 	int current_entry = -1;
 	int current_step = -1;
 	DeleteTarget delete_target = DELETE_ENTRY;
+
+	// Sub-tabs: Registries (everything below), Raw Assets and Prop Library.
+	TabContainer *sub_tabs = nullptr;
+	StudioPropLibrary *prop_library = nullptr;
+	// Milestone 3: the Cutscene Videos sub-tab (formerly the top-level Cutscenes tab).
+	StudioCutscenesPage *cutscenes_page = nullptr;
 
 	// Left column: registries. Center column: entries.
 	ItemList *registry_list = nullptr;
@@ -235,10 +245,15 @@ public:
 
 	// Studio > Save All (Ctrl+S): saves every registry file with unsaved edits. Returns false when
 	// saving was refused (the reason is already shown); r_summary gets the status line of what was saved.
+	// Also saves cutscenes.json when the Cutscene Videos sub-tab has unsaved edits.
 	bool save_if_dirty(String &r_summary);
-	bool has_unsaved_changes() const { return dirty; }
+	bool has_unsaved_changes() const;
+	// Problem Checker (formerly the Cutscenes tab): shows the Cutscene Videos sub-tab.
+	void reveal_cutscenes();
 	// Called with no arguments whenever the unsaved state changes.
 	void set_dirty_callback(const Callable &p_callback);
+	// Prop Library > Open in Prop Maker: called with the prop's res:// path.
+	void set_open_prop_callback(const Callable &p_callback);
 
 	StudioDatabasePage();
 };
