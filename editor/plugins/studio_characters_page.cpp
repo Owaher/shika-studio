@@ -78,7 +78,9 @@ static constexpr int MZ_PORTRAIT_CELL = 144;
 static constexpr int MAX_GRID = 64;
 
 // Offered in order by "+ Animation" until each name is used.
-static constexpr const char *SUGGESTED_STORY_ANIMATIONS[] = { "idle", "walk", "talk", "sit", "react" };
+static constexpr const char *SUGGESTED_STORY_ANIMATIONS[] = { "idle", "walk", "walk_up", "walk_down", "talk", "sit", "react" };
+// Optional on a side sheet: played walking away from (W) and toward (S) the camera in Free movement.
+static constexpr const char *VERTICAL_WALK_ANIMATIONS[] = { "walk_up", "walk_down" };
 static constexpr const char *SUGGESTED_RPG_ANIMATIONS[] = { "walk_down", "walk_left", "walk_right", "walk_up", "idle" };
 // Expression names given to cells 0-3 of a new character.
 static constexpr const char *DEFAULT_EXPRESSIONS[] = { "neutral", "happy", "sad", "confused" };
@@ -803,6 +805,35 @@ void StudioCharactersPage::_add_animation(int p_sheet) {
 	_set_dirty(true);
 	sheets[p_sheet].anim_name_edit->grab_focus();
 	sheets[p_sheet].anim_name_edit->select_all();
+}
+
+// Adds whichever of walk_up and walk_down the sheet doesn't have yet; pick their Row afterwards.
+void StudioCharactersPage::_add_vertical_walks(int p_sheet) {
+	Dictionary character = _get_current_character();
+	if (character.is_empty()) {
+		return;
+	}
+	Array animations = character[_sheet_key(p_sheet, "animations")];
+	int first_added = -1;
+	for (const char *name : VERTICAL_WALK_ANIMATIONS) {
+		bool used = false;
+		for (int a = 0; a < animations.size(); a++) {
+			used = used || String(Dictionary(animations[a]).get("name", "")) == name;
+		}
+		if (used) {
+			continue;
+		}
+		Dictionary animation = _make_animation(name, character[_sheet_key(p_sheet, "fps")], Array());
+		animation["frame_count"] = _get_grid(p_sheet, true);
+		animations.push_back(animation);
+		first_added = first_added < 0 ? animations.size() - 1 : first_added;
+	}
+	if (first_added < 0) {
+		return;
+	}
+	_rebuild_animation_list(p_sheet);
+	_select_animation(p_sheet, first_added);
+	_set_dirty(true);
 }
 
 void StudioCharactersPage::_remove_animation_pressed(int p_sheet) {
@@ -1686,6 +1717,13 @@ StudioCharactersPage::StudioCharactersPage() {
 		add_animation->set_text(TTRC("+ Animation"));
 		add_animation->connect(SceneStringName(pressed), callable_mp(this, &StudioCharactersPage::_add_animation).bind(s));
 		animation_buttons->add_child(add_animation);
+		if (s != SHEET_RPG) {
+			Button *add_vertical = memnew(Button);
+			add_vertical->set_text(TTRC("+ Walk Up / Down"));
+			add_vertical->set_tooltip_text(TTRC("Add walk_up and walk_down rows, played when walking with W / S in Free (X/Z) movement. Without them the sheet walks left or right."));
+			add_vertical->connect(SceneStringName(pressed), callable_mp(this, &StudioCharactersPage::_add_vertical_walks).bind(s));
+			animation_buttons->add_child(add_vertical);
+		}
 		sheet.remove_animation_button = memnew(Button);
 		sheet.remove_animation_button->set_text(TTRC("Remove"));
 		StudioUI::style_delete_button(sheet.remove_animation_button);

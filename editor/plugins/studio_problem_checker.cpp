@@ -311,6 +311,50 @@ static void _scan_area_3d(Array &r_problems, const Dictionary &p_data, const Str
 			}
 		}
 	}
+	// Tiles, the ground texture, hierarchy folders and volumetric rays.
+	PackedStringArray folder_ids;
+	const Array folders = _pc_array(p_data, "folders");
+	for (int i = 0; i < folders.size(); i++) {
+		if (folders[i].get_type() == Variant::DICTIONARY) {
+			folder_ids.push_back(_pc_string(folders[i], "id"));
+		}
+	}
+	for (int i = 0; i < objects.size(); i++) {
+		const Dictionary object = objects[i].get_type() == Variant::DICTIONARY ? Dictionary(objects[i]) : Dictionary();
+		const String object_id = _pc_string(object, "id");
+		const String label = _pc_string(object, "name").is_empty() ? object_id : _pc_string(object, "name");
+		const String folder_id = _pc_string(object, "folder_id");
+		if (!folder_id.is_empty() && !folder_ids.has(folder_id)) {
+			_pc_add(r_problems, false, vformat(TTR("%s: %s is in folder %s, which the area doesn't list; the editor shows it unfoldered."), p_area, label, folder_id), p_tab, p_path, _pc_entity("object", object_id));
+		}
+		if (_pc_string(object, "kind") == "tile_3d") {
+			const String texture = _pc_string(object, "texture_path");
+			if (texture.is_empty() || _pc_missing(texture)) {
+				_pc_add(r_problems, true, vformat(TTR("%s: tile %s's atlas \"%s\" is missing; it shows in magenta."), p_area, label, texture), p_tab, p_path, _pc_entity("object", object_id));
+			}
+		}
+	}
+	const Dictionary ground = _pc_dict(p_data, "floor_texture");
+	if (ground.get("enabled", false).booleanize()) {
+		const String texture = _pc_string(ground, "texture_path");
+		if (texture.is_empty() || _pc_missing(texture)) {
+			_pc_add(r_problems, true, vformat(TTR("%s: the Floor Texture \"%s\" is missing, so no ground shows."), p_area, texture), p_tab, p_path);
+		}
+	}
+	const Array lights = _pc_array(p_data, "lights");
+	for (int i = 0; i < lights.size(); i++) {
+		const Dictionary light = lights[i].get_type() == Variant::DICTIONARY ? Dictionary(lights[i]) : Dictionary();
+		const String light_id = _pc_string(light, "id");
+		const String label = _pc_string(light, "name").is_empty() ? light_id : _pc_string(light, "name");
+		const Dictionary where = _pc_entity("light", light_id);
+		if (light.get("god_ray", false).booleanize() && _pc_string(light, "type") == "directional") {
+			_pc_add(r_problems, false, vformat(TTR("%s: light %s has God Ray on, but only spot and omni lights have rays."), p_area, label), p_tab, p_path, where);
+		}
+		const Variant opacity = light.get("ray_opacity", Variant());
+		if (opacity.get_type() != Variant::NIL && ((opacity.get_type() != Variant::INT && opacity.get_type() != Variant::FLOAT) || double(opacity) < 0 || double(opacity) > 1)) {
+			_pc_add(r_problems, false, vformat(TTR("%s: light %s's Ray Opacity isn't a number from 0 to 1."), p_area, label), p_tab, p_path, where);
+		}
+	}
 	if (spawns == 0) {
 		_pc_add(r_problems, false, vformat(TTR("%s has no Player Spawn; Play will start the player at the scene's start point."), p_area), p_tab, p_path);
 	} else if (spawns > 1) {
@@ -538,6 +582,10 @@ static void _scan_events(Array &r_problems, const PackedStringArray &p_switches,
 				_pc_add(r_problems, false, vformat(TTR("Event %s, row %d: weather color \"%s\" isn't a hex color; the preset's own is used."), id, i + 1, _pc_string(command, "color")), "events", path, at);
 			} else if (cmd == "set_light" && (_pc_string(command, "target").is_empty() || !p_light_ids.has(_pc_string(command, "target")))) {
 				_pc_add(r_problems, false, vformat(TTR("Event %s, row %d: no scene or map has a light or god ray \"%s\"."), id, i + 1, _pc_string(command, "target")), "events", path, at);
+			} else if (cmd == "set_light" && command.get("change_ray", false).booleanize() && double(command.get("ray_opacity", -1)) > 1) {
+				_pc_add(r_problems, false, vformat(TTR("Event %s, row %d: Ray Opacity is above 1; use 0 to 1, or -1 to keep the light's own."), id, i + 1), "events", path, at);
+			} else if (cmd == "set_movement_3d" && _pc_string(command, "movement") != "side" && _pc_string(command, "movement") != "free") {
+				_pc_add(r_problems, false, vformat(TTR("Event %s, row %d: movement \"%s\" isn't side or free; side is used."), id, i + 1, _pc_string(command, "movement")), "events", path, at);
 			} else if (cmd == "set_character" && _pc_find_character(p_characters, _pc_string(command, "character_id")).is_empty()) {
 				_pc_add(r_problems, true, vformat(TTR("Event %s, row %d: character \"%s\" isn't in characters.json."), id, i + 1, _pc_string(command, "character_id")), "events", path, at);
 			} else if (cmd == "camera_move" && !_pc_string(command, "marker_id").is_empty() && _pc_string(command, "marker_id") != StudioCameraDirector::BASE_MARKER) {

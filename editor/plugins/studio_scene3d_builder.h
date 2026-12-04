@@ -30,8 +30,13 @@ bool has_inline_prop(const Dictionary &p_object);
 // The facing a character sheet draws for an object's "facing": the RPG sheet has all four (default down),
 // a side scroll sheet only left (mirrored) and right.
 String sheet_facing(const Dictionary &p_object, bool p_rpg);
-// Tints the god ray under a built spotlight (nothing when it has none).
+// Tints the god rays under a built light (nothing when it has none).
 void set_god_ray_color(Node3D *p_light, const Color &p_color);
+// Hierarchy folders ("folders": [{id, name, collapsed, editor_locked}]; objects and lights name theirs in
+// "folder_id"). The runtime ignores them.
+Dictionary find_folder(const Dictionary &p_scene, const String &p_folder_id);
+// Locked itself ("editor_locked") or in a locked folder.
+bool is_item_locked(const Dictionary &p_scene, const Dictionary &p_item);
 Dictionary default_scene(const String &p_id, const String &p_title);
 // A new 3D map (res://maps, Milestone 3 Part 2): "movement": "free" and a high, tilted camera.
 Dictionary default_map(const String &p_id, const String &p_title);
@@ -70,7 +75,9 @@ Vector<int> animation_cells(const Dictionary &p_animation, int p_columns);
 // The frame of p_sheet now. p_rpg: the top-down sheet (rpg_columns x rpg_rows, a row per facing down /
 // left / right / up, rpg_animations walk_<facing> / idle_<facing> / idle, else a 0-1-2-1 walk). Otherwise
 // the sidescroller sheet (columns x rows, "walk" / "idle" / p_animation; it faces right and left mirrors).
-bool character_frame(const Dictionary &p_record, const Ref<Texture2D> &p_sheet, bool p_rpg, const String &p_facing, bool p_moving, const String &p_animation, real_t p_time, Rect2 &r_region, bool &r_mirror);
+// Facing "up" / "down" on a sidescroller sheet plays walk_up / walk_down (idle_up / idle_down standing);
+// without those frames it plays walk / idle facing p_side_facing, the last "left" or "right".
+bool character_frame(const Dictionary &p_record, const Ref<Texture2D> &p_sheet, bool p_rpg, const String &p_facing, bool p_moving, const String &p_animation, real_t p_time, Rect2 &r_region, bool &r_mirror, const String &p_side_facing = String());
 // Whether characters in p_scene use their RPG sheet: sprite_sheet "rpg", or "auto" with free movement.
 bool uses_rpg_sheet(const Dictionary &p_scene);
 // res://data/characters.json "characters" by ID (cached until the file changes).
@@ -96,6 +103,7 @@ struct WalkSolid {
 	Vector<WalkFace> faces;
 	AABB bounds;
 	bool standable = true; // Spheres and cones block, but can't be stood on.
+	bool occludes = true; // Stops god rays. See-through parts (alpha under 0.5) don't.
 };
 
 struct WalkProbe {
@@ -104,10 +112,12 @@ struct WalkProbe {
 	real_t ground = 0; // The surface to stand on, at most a step above the feet (any distance below).
 };
 
-// The solids of a prop_3d (nothing for other objects, or for a prop whose has_collision is off). Boxes,
-// wedges, quads and cylinders (12 sides) are exact; spheres and cones their box; .glb and missing props
-// the object's box.
+// The solids of a prop_3d (nothing for other objects, or for a prop whose has_collision is off) or of a
+// tile_3d with has_collision. Boxes, wedges, quads and cylinders (12 sides) are exact; spheres and cones
+// their box; .glb and missing props the object's box.
 void append_walk_solids(const Dictionary &p_object, Vector<WalkSolid> &r_solids);
+// append_walk_solids() for every object of p_scene.
+void collect_walk_solids(const Dictionary &p_scene, Vector<WalkSolid> &r_solids);
 // What the footprint at p_feet touches. p_floor: the scene's floor_height, a surface everywhere. On a
 // slope the height under the feet's centre counts; on flat tops, the highest point under the footprint.
 // Where that would be a drop, the player stays up until the whole footprint has cleared the surface.

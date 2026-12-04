@@ -211,6 +211,7 @@ void StudioEventPreviewer::_log(const String &p_text) {
 
 // Puts the world back as it was built and readies a run from p_from.
 void StudioEventPreviewer::_reset_run(int p_from) {
+	preview_movement = String();
 	_build_world();
 	run_commands = commands_callback.is_valid() ? Array(commands_callback.call()) : Array();
 	pc = CLAMP(p_from, 0, run_commands.size());
@@ -616,6 +617,11 @@ void StudioEventPreviewer::_exec(int p_index) {
 		weather_fx.set_weather(StudioWeather3D::state_from_dict(command), transition);
 		return;
 	}
+	if (cmd == "set_movement_3d") {
+		preview_movement = _ep_string(command, "movement") == "free" ? "free" : "side";
+		_log(vformat(TTR("3D movement: %s (until the area changes)."), preview_movement == "free" ? TTR("Free (X/Z)") : TTR("Side (X)")));
+		return;
+	}
 	if (cmd == "wait") {
 		wait_kind = WAIT_TIME;
 		wait_time = real_t(MAX(_ep_number(command, "frames", 60), 1.0)) / PREVIEW_FPS;
@@ -662,7 +668,11 @@ void StudioEventPreviewer::_exec(int p_index) {
 		}
 		const Dictionary record = characters[character_id];
 		bool rpg = false;
-		const Ref<Texture2D> sheet = StudioScene3D::character_sheet(record, StudioScene3D::uses_rpg_sheet(scene), rpg);
+		Dictionary settings = scene.duplicate();
+		if (!preview_movement.is_empty()) {
+			settings["movement"] = preview_movement;
+		}
+		const Ref<Texture2D> sheet = StudioScene3D::character_sheet(record, StudioScene3D::uses_rpg_sheet(settings), rpg);
 		Rect2 region;
 		bool mirror = false;
 		if (!StudioScene3D::character_frame(record, sheet, rpg, rpg ? "down" : "right", false, String(), 0, region, mirror)) {

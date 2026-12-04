@@ -47,6 +47,7 @@
 #include "editor/plugins/studio_database_page.h"
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioDoors.
+#include "editor/plugins/studio_god_rays.h"
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc: presets for ambience walkers and prop NPCs.
 #include "editor/plugins/studio_prop_pages.h"
 #include "editor/plugins/studio_prop_viewport.h"
@@ -2082,14 +2083,14 @@ void StudioPlayPage::_draw_map(real_t p_scale) {
 // animation. Characters without a usable sheet are drawn as a box.
 // Milestone 3 Part 2b: the frame picking that used to live in _draw_character, shared with the 3D sprites.
 // The frame picking is StudioScene3D::character_frame(), shared with the 3D builder (Milestone 3 QoL).
-bool StudioPlayPage::_character_frame(const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg, Ref<Texture2D> &r_texture, Rect2 &r_region, bool &r_mirror) const {
+bool StudioPlayPage::_character_frame(const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg, Ref<Texture2D> &r_texture, Rect2 &r_region, bool &r_mirror, const String &p_side_facing) const {
 	const CharacterVisual *visual = characters.getptr(p_character_id);
 	r_mirror = false;
 	if (!visual) {
 		return false;
 	}
 	r_texture = p_rpg ? visual->rpg : visual->sprite;
-	return StudioScene3D::character_frame(visual->record, r_texture, p_rpg, p_facing, p_moving, p_rpg ? String() : p_animation, anim_time, r_region, r_mirror);
+	return StudioScene3D::character_frame(visual->record, r_texture, p_rpg, p_facing, p_moving, p_rpg ? String() : p_animation, anim_time, r_region, r_mirror, p_side_facing);
 }
 
 void StudioPlayPage::_draw_character(const String &p_character_id, const Vector2 &p_feet, const String &p_facing, bool p_moving, real_t p_scale, real_t p_character_scale, const String &p_animation, const Color &p_modulate) {
@@ -2995,7 +2996,7 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 	if (mode == MODE_SCENE_3D && _exec_command_3d(p_command, cmd, frames_time)) {
 		return;
 	}
-	if ((cmd == "camera_move" || cmd == "camera_follow" || cmd == "camera_zoom_3d" || cmd == "weather_3d") && mode != MODE_SCENE_3D) {
+	if ((cmd == "camera_move" || cmd == "camera_follow" || cmd == "camera_zoom_3d" || cmd == "weather_3d" || cmd == "set_movement_3d") && mode != MODE_SCENE_3D) {
 		_log(vformat(TTR("%s only works in 3D scenes and maps; skipped in %s."), cmd, area_id), LOG_INFO);
 		return;
 	}
@@ -4325,6 +4326,8 @@ void StudioPlayPage::_clear_world_3d() {
 	crowd_presets = Array();
 	crowd_fill_now = true;
 	light_blends_3d.clear();
+	god_rays_3d.clear();
+	movement_override_3d = String();
 	click_walk_index = -1;
 	for (KeyValue<String, Actor> &E : actors) {
 		E.value.node_3d = nullptr;
@@ -4341,6 +4344,7 @@ bool StudioPlayPage::_enter_area_3d(const String &p_kind, const String &p_id, co
 	floor_height_3d = real_t(_get_float(area, "floor_height", 0.0));
 	player_falling_3d = false;
 	fall_speed_3d = 0;
+	movement_override_3d = String(); // Set 3D Movement Mode lasts until the area changes.
 	free_movement = _get_string(area, "movement") == "free";
 	rpg_sheet_3d = StudioScene3D::uses_rpg_sheet(area); // Milestone 3 QoL: the Sprite Sheet setting.
 	walk_speed_3d = CLAMP(real_t(_get_float(area, "walk_speed", 4.2)), real_t(0.1), real_t(50.0));
@@ -4405,7 +4409,7 @@ bool StudioPlayPage::_enter_area_3d(const String &p_kind, const String &p_id, co
 			}
 			npcs_3d.push_back(npc);
 			object_character_3d[npc.object_id] = npc.handle;
-		} else if (kind == "prop_3d") {
+		} else if (kind == "prop_3d" || kind == "tile_3d") {
 			StudioScene3D::append_walk_solids(object, walk_solids_3d); // Nothing when has_collision is off.
 		}
 	}
@@ -4476,6 +4480,8 @@ bool StudioPlayPage::_enter_area_3d(const String &p_kind, const String &p_id, co
 	}
 	_build_player_3d();
 	_refresh_npc_bindings_3d();
+	god_rays_3d.clear();
+	StudioGodRays::collect(world_3d_root, god_rays_3d); // build() already shortened them.
 
 	// The camera: the scene camera, kept at its offset from the Player Spawn when it follows the player.
 	StudioCameraDirector::Shot shot = StudioCameraDirector::scene_camera_shot(area);
@@ -4941,7 +4947,10 @@ void StudioPlayPage::_sync_sprites_3d() {
 	if (player_node_3d) {
 		player_node_3d->set_position(player_position_3d);
 		player_node_3d->set_visible(player_visible);
-		_apply_sprite_frame(player_sprite_3d, player_id, facing, moving, player_anim_until > anim_time ? player_animation : String(), rpg_sheet_3d);
+		if (facing == "left" || facing == "right") {
+			side_facing_3d = facing;
+		}
+		_apply_sprite_frame(player_sprite_3d, player_id, facing, moving, player_anim_until > anim_time ? player_animation : String(), rpg_sheet_3d, side_facing_3d);
 	}
 	for (KeyValue<String, Actor> &E : actors) {
 		Actor &actor = E.value;
@@ -4950,22 +4959,88 @@ void StudioPlayPage::_sync_sprites_3d() {
 		}
 		actor.node_3d->set_position(actor.feet_3d);
 		actor.node_3d->set_visible(actor.visible);
+		if (actor.facing == "left" || actor.facing == "right") {
+			actor.side_facing = actor.facing;
+		}
 		if (actor.sheet_3d) {
-			_apply_sprite_frame(actor.sprite_3d, _visual_id(E.key), actor.facing, actor.moving, actor.anim_until > anim_time ? actor.animation : String(), rpg_sheet_3d);
+			_apply_sprite_frame(actor.sprite_3d, _visual_id(E.key), actor.facing, actor.moving, actor.anim_until > anim_time ? actor.animation : String(), rpg_sheet_3d, actor.side_facing);
 		}
 	}
+	_update_god_ray_boxes_3d();
 }
 
-void StudioPlayPage::_apply_sprite_frame(Sprite3D *p_sprite, const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg) {
+// After Set Light / Ray adds or removes a ray: shorten every ray against the solids again.
+void StudioPlayPage::_refresh_god_rays_3d() {
+	god_rays_3d.clear();
+	if (!world_3d_root) {
+		return;
+	}
+	StudioGodRays::apply_occlusion(world_3d_root, walk_solids_3d, true, floor_height_3d);
+	StudioGodRays::collect(world_3d_root, god_rays_3d);
+}
+
+// The moving characters, as boxes the rays' shader cuts them behind. Their sprites write depth where
+// opaque, so a ray fades against them too (not while a walker is fading, which discard would hide).
+void StudioPlayPage::_update_god_ray_boxes_3d() {
+	if (god_rays_3d.is_empty()) {
+		return;
+	}
+	Vector<AABB> boxes;
+	const auto write_depth = [](Sprite3D *p_sprite, bool p_opaque) {
+		const SpriteBase3D::AlphaCutMode cut = p_opaque ? SpriteBase3D::ALPHA_CUT_DISCARD : SpriteBase3D::ALPHA_CUT_DISABLED;
+		if (p_sprite && p_sprite->get_alpha_cut_mode() != cut) {
+			p_sprite->set_alpha_cut_mode(cut);
+		}
+	};
+	const auto add_box = [&](const Vector3 &p_feet) {
+		boxes.push_back(AABB(p_feet - Vector3(0.25, 0, 0.15), Vector3(0.5, BODY_HEIGHT_3D, 0.3)));
+	};
+	if (player_node_3d && player_visible) {
+		add_box(player_position_3d);
+		write_depth(player_sprite_3d, true);
+	}
+	for (const KeyValue<String, Actor> &E : actors) {
+		if (E.value.node_3d && E.value.present && E.value.visible) {
+			add_box(E.value.feet_3d);
+			write_depth(E.value.sprite_3d, true);
+		}
+	}
+	const Array objects = _get_array(area, "objects");
+	for (const Walker3D &walker : walkers_3d) {
+		if (!walker.sprite || walker.zone < 0 || walker.zone >= objects.size()) {
+			continue;
+		}
+		write_depth(walker.sprite, walker.alpha >= 0.99);
+		if (walker.alpha >= 0.5) {
+			add_box(StudioScene3D::item_transform(objects[walker.zone]).xform(walker.feet));
+		}
+	}
+	StudioGodRays::set_boxes(god_rays_3d, boxes);
+}
+
+// Set 3D Movement Mode: Side (X) or Free (X/Z) from now until the area changes. Switching to Side keeps
+// the player's Z; a player facing up or down turns to the last side it faced.
+void StudioPlayPage::_set_movement_3d(const String &p_movement) {
+	free_movement = p_movement == "free";
+	Dictionary settings = area.duplicate();
+	settings["movement"] = p_movement;
+	rpg_sheet_3d = StudioScene3D::uses_rpg_sheet(settings); // Sprite Sheet Auto follows the movement.
+	if (!free_movement && facing != "left" && facing != "right") {
+		facing = side_facing_3d;
+	}
+	click_walk_index = -1;
+}
+
+void StudioPlayPage::_apply_sprite_frame(Sprite3D *p_sprite, const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg, const String &p_side_facing) {
 	if (!p_sprite) {
 		return;
 	}
 	Ref<Texture2D> sheet;
 	Rect2 region;
 	bool mirror = false;
-	bool found = _character_frame(p_character_id, p_facing, p_moving, p_animation, p_rpg, sheet, region, mirror);
+	bool found = _character_frame(p_character_id, p_facing, p_moving, p_animation, p_rpg, sheet, region, mirror, p_side_facing);
 	if (!found && p_rpg) {
-		found = _character_frame(p_character_id, p_facing, p_moving, p_animation, false, sheet, region, mirror); // No top-down sheet.
+		found = _character_frame(p_character_id, p_facing, p_moving, p_animation, false, sheet, region, mirror, p_side_facing); // No top-down sheet.
 	}
 	if (!found) {
 		return; // Keeps its own texture (the object's texture_path, or the stand-in).
@@ -5138,6 +5213,17 @@ bool StudioPlayPage::_exec_command_3d(const Dictionary &p_command, const String 
 		_set_light_3d(p_command, p_frames_time);
 		return true;
 	}
+	if (p_cmd == "set_movement_3d") {
+		String movement = _get_string(p_command, "movement");
+		if (movement != "side" && movement != "free") {
+			_log(vformat(TTR("Set 3D Movement Mode: \"%s\" isn't side or free; using side."), movement), LOG_ERROR);
+			movement = "side";
+		}
+		movement_override_3d = movement;
+		_set_movement_3d(movement);
+		_log(vformat(TTR("3D movement: %s"), free_movement ? TTR("Free (X/Z)") : TTR("Side (X)")), LOG_WORLD);
+		return true;
+	}
 	if (p_cmd == "weather_3d") {
 		const String preset = _get_string(p_command, "preset");
 		if (!preset.is_empty() && !StudioWeather3D::is_preset(preset)) {
@@ -5279,8 +5365,17 @@ void StudioPlayPage::_set_light_3d(const Dictionary &p_command, real_t p_seconds
 	const bool change_color = _get_bool(p_command, "change_color", false);
 	const String color_text = _get_string(p_command, "color");
 	const real_t intensity = _get_float(p_command, "intensity", -1);
+	const bool change_ray = _get_bool(p_command, "change_ray", false);
+	const bool god_ray = _get_bool(p_command, "god_ray", true);
+	const real_t ray_opacity = _get_float(p_command, "ray_opacity", -1); // -1 keeps the light's own.
 	for (Light3D *light : found) {
 		light->set_visible(enabled);
+		if (change_ray) {
+			if (ray_opacity >= 0) {
+				light->set_meta(SNAME("studio_ray_opacity"), MIN(ray_opacity, real_t(1)));
+			}
+			StudioGodRays::set_ray(light, god_ray, light->get_meta(SNAME("studio_ray_opacity"), 0.25)); // Directional lights are ignored.
+		}
 		LightBlend3D blend;
 		blend.light = light;
 		blend.from = light->get_color();
@@ -5294,6 +5389,9 @@ void StudioPlayPage::_set_light_3d(const Dictionary &p_command, real_t p_seconds
 			}
 		}
 		light_blends_3d.push_back(blend); // A duration of 0 applies right below.
+	}
+	if (change_ray) {
+		_refresh_god_rays_3d();
 	}
 	_update_lights_3d(0);
 	_log(vformat(TTR("Light %s: %s"), target, enabled ? "ON" : "OFF"), LOG_FX);
@@ -5900,6 +5998,9 @@ void StudioPlayPage::_write_slot(int p_slot) {
 	if (mode == MODE_SCENE_3D) {
 		data["camera_3d"] = director.snapshot(); // A slide in progress is saved at its end.
 		data["weather_3d"] = StudioWeather3D::state_to_dict(weather_fx.get_state());
+		if (!movement_override_3d.is_empty()) {
+			data["movement_3d"] = movement_override_3d; // Set 3D Movement Mode, still in effect.
+		}
 	}
 
 	const String path = _slot_path(p_slot);
@@ -5963,6 +6064,11 @@ void StudioPlayPage::_load_slot_pressed(int p_slot) {
 		}
 		player_falling_3d = false;
 		fall_speed_3d = 0;
+		const String saved_movement = _get_string(data, "movement_3d");
+		if (saved_movement == "side" || saved_movement == "free") {
+			movement_override_3d = saved_movement;
+			_set_movement_3d(saved_movement);
+		}
 		_sync_sprites_3d();
 		_update_camera_3d(0);
 		// The saved weather; an older save keeps the area's default.

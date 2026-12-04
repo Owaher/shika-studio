@@ -207,6 +207,7 @@ class StudioCharactersPage : public HBoxContainer {
 	void _select_animation(int p_sheet, int p_index);
 	void _animation_selected(int p_index, int p_sheet);
 	void _add_animation(int p_sheet);
+	void _add_vertical_walks(int p_sheet);
 	void _remove_animation_pressed(int p_sheet);
 	void _anim_name_changed(const String &p_text, int p_sheet);
 	void _anim_value_changed(double p_value, int p_sheet);

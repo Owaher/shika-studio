@@ -21,6 +21,7 @@ public:
 		MODE_SCALE,
 		MODE_ROTATE,
 		MODE_SELECT, // No handles: clicks only select.
+		MODE_FACE, // Six face handles: one face moves (snapped to the grid), the opposite face stays put.
 	};
 
 	struct State {

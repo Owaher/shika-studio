@@ -18,9 +18,12 @@
 #include "editor/plugins/studio_database_page.h"
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc::list_pools().
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioAreas.
+#include "editor/plugins/studio_folder_tree.h"
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_prop_viewport.h"
 #include "editor/plugins/studio_scene3d_builder.h"
+#include "editor/plugins/studio_snap_choice.h"
+#include "editor/plugins/studio_tiles_3d.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
@@ -52,6 +55,7 @@ using namespace StudioScene3D;
 static constexpr double GRID_SNAP_VALUES[] = { 0.05, 0.1, 0.25, 0.5, 1.0 }; // 1 m is the 3D map default.
 static constexpr int GRID_SNAP_COUNT = sizeof(GRID_SNAP_VALUES) / sizeof(GRID_SNAP_VALUES[0]);
 static constexpr double ANGLE_SNAP_VALUES[] = { 15.0, 45.0 };
+static constexpr int ANGLE_SNAP_COUNT = sizeof(ANGLE_SNAP_VALUES) / sizeof(ANGLE_SNAP_VALUES[0]);
 static constexpr int UNDO_LIMIT_3D = 50;
 static constexpr uint64_t UNDO_COALESCE_MSEC_3D = 800;
 
@@ -68,19 +72,21 @@ enum ItemClass {
 	CLS_MARKER,
 	CLS_CAMERA,
 	CLS_CROWD, // Phase 2.
+	CLS_TILE,
 };
 #define CLS_BIT(c) (1 << (c))
 static constexpr int MASK_SPRITES = CLS_BIT(CLS_SPRITE) | CLS_BIT(CLS_NPC) | CLS_BIT(CLS_SPAWN);
-static constexpr int MASK_OBJECTS = CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_CROWD);
+static constexpr int MASK_OBJECTS = CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_CROWD) | CLS_BIT(CLS_TILE);
 static constexpr int MASK_CONDITION = CLS_BIT(CLS_NPC) | CLS_BIT(CLS_TRIGGER);
 static constexpr int MASK_LIGHTS = CLS_BIT(CLS_LIGHT_DIR) | CLS_BIT(CLS_LIGHT_OMNI) | CLS_BIT(CLS_LIGHT_SPOT);
 static constexpr int MASK_NAMED = MASK_OBJECTS | MASK_LIGHTS | CLS_BIT(CLS_MARKER);
 static constexpr int MASK_TRANSFORM = MASK_NAMED | CLS_BIT(CLS_CAMERA);
 
 // The inspector, one row per field. Scene, environment and fog fields always show; item fields show for
-// the item classes in their mask. Target: 0 scene, 1 environment, 2 fog, 3 selected item. Type: 0 text,
-// 1 number, 2 integer, 3 check, 4 color, 5 option ("value:Label,..."), 6 vector, 7 file path ("video" in
-// the options for .ogv), 8 event, 9 project dropdown ("switch", "pool" or "mood").
+// the item classes in their mask. Target: 0 scene, 1 environment, 2 fog, 3 selected item, 4 the floor
+// texture. Type: 0 text, 1 number, 2 integer, 3 check, 4 color, 5 option ("value:Label,..."), 6 vector,
+// 7 file path ("video" in the options for .ogv), 8 event, 9 project dropdown ("switch", "pool" or
+// "mood"), 10 two numbers.
 struct StudioScene3DFieldRow {
 	int target;
 	const char *key;
@@ -111,6 +117,10 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 0, "atmo_blur", TTRC("Atmosphere Blur"), 1, 0, 1, 0.01, "", 0 },
 	{ 0, "atmo_heat", TTRC("Heat Shimmer"), 1, 0, 1, 0.01, "", 0 },
 	{ 0, "atmo_grain", TTRC("Film Grain"), 1, 0, 1, 0.01, "", 0 },
+	{ 4, "enabled", TTRC("Floor Texture"), 3, 0, 0, 0, "", 0 },
+	{ 4, "texture_path", TTRC("Floor Image"), 7, 0, 0, 0, "", 0 },
+	{ 4, "tile_size", TTRC("Floor Tile Size (m)"), 10, 0.05, 500, 0.05, "", 0 },
+	{ 4, "extent", TTRC("Floor Extent (m)"), 10, 1, 2000, 1, "", 0 },
 	{ 1, "background_color", TTRC("Background"), 4, 0, 0, 0, "", 0 },
 	{ 1, "ambient_color", TTRC("Ambient Color"), 4, 0, 0, 0, "", 0 },
 	{ 1, "ambient_energy", TTRC("Ambient Energy"), 1, 0, 8, 0.05, "", 0 },
@@ -123,7 +133,10 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 3, "name", TTRC("Name"), 0, 0, 0, 0, "", MASK_NAMED },
 	{ 3, "id", TTRC("ID"), 0, 0, 0, 0, "", CLS_BIT(CLS_MARKER) | MASK_LIGHTS },
 	{ 3, "prop_id", TTRC("Prop ID"), 0, 0, 0, 0, "", CLS_BIT(CLS_PROP) },
-	{ 3, "texture_path", TTRC("Texture"), 7, 0, 0, 0, "", MASK_SPRITES },
+	{ 3, "texture_path", TTRC("Texture"), 7, 0, 0, 0, "", MASK_SPRITES | CLS_BIT(CLS_TILE) },
+	{ 3, "orientation", TTRC("Orientation"), 5, 0, 0, 0, "floor:Floor (flat),wall:Wall (upright)", CLS_BIT(CLS_TILE) },
+	{ 3, "size", TTRC("Tile Size (m)"), 10, 0.01, 500, 0.01, "", CLS_BIT(CLS_TILE) },
+	{ 3, "has_collision", TTRC("Collision"), 3, 0, 0, 0, "", CLS_BIT(CLS_TILE) },
 	{ 3, "display_name", TTRC("Display Name"), 0, 0, 0, 0, "", MASK_CONDITION },
 	{ 3, "character_id", TTRC("Character ID"), 0, 0, 0, 0, "", CLS_BIT(CLS_NPC) | CLS_BIT(CLS_SPAWN) },
 	{ 3, "facing", TTRC("Facing"), 5, 0, 0, 0, "down:Down,up:Up,left:Left,right:Right", CLS_BIT(CLS_NPC) },
@@ -151,15 +164,15 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 3, "condition_state", TTRC("Switch Is"), 5, 0, 0, 0, "on:On,off:Off", MASK_CONDITION },
 	{ 3, "position", TTRC("Position"), 6, -1000, 1000, 0.01, "", MASK_TRANSFORM },
 	{ 3, "rotation_deg", TTRC("Rotation"), 6, -360, 360, 0.1, "", MASK_TRANSFORM },
-	{ 3, "scale", TTRC("Scale"), 6, 0.01, 100, 0.01, "", CLS_BIT(CLS_PROP) | MASK_SPRITES },
+	{ 3, "scale", TTRC("Scale"), 6, 0.01, 100, 0.01, "", CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TILE) },
 	{ 3, "size", TTRC("Size (m)"), 6, 0.05, 500, 0.01, "", CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_CROWD) },
 	{ 3, "color", TTRC("Light Color"), 4, 0, 0, 0, "", MASK_LIGHTS },
 	{ 3, "energy", TTRC("Energy"), 1, 0, 16, 0.05, "", MASK_LIGHTS },
 	{ 3, "range", TTRC("Range"), 1, 0.1, 200, 0.1, "", CLS_BIT(CLS_LIGHT_OMNI) | CLS_BIT(CLS_LIGHT_SPOT) },
 	{ 3, "spot_angle", TTRC("Spot Angle"), 1, 1, 89, 0.5, "", CLS_BIT(CLS_LIGHT_SPOT) },
 	{ 3, "shadow_enabled", TTRC("Shadows"), 3, 0, 0, 0, "", MASK_LIGHTS },
-	{ 3, "god_ray", TTRC("God Ray"), 3, 0, 0, 0, "", CLS_BIT(CLS_LIGHT_SPOT) },
-	{ 3, "ray_opacity", TTRC("Ray Opacity"), 1, 0, 1, 0.01, "", CLS_BIT(CLS_LIGHT_SPOT) },
+	{ 3, "god_ray", TTRC("God Ray"), 3, 0, 0, 0, "", CLS_BIT(CLS_LIGHT_SPOT) | CLS_BIT(CLS_LIGHT_OMNI) },
+	{ 3, "ray_opacity", TTRC("Ray Opacity"), 1, 0, 1, 0.01, "", CLS_BIT(CLS_LIGHT_SPOT) | CLS_BIT(CLS_LIGHT_OMNI) },
 };
 
 static constexpr int FIELD_COUNT = sizeof(FIELD_ROWS) / sizeof(FIELD_ROWS[0]);
@@ -238,6 +251,9 @@ int StudioScene3DEditor::_selected_class() const {
 	if (kind == "crowd_zone_3d") {
 		return CLS_CROWD;
 	}
+	if (kind == "tile_3d") {
+		return CLS_TILE;
+	}
 	return kind == "trigger_3d" ? CLS_TRIGGER : CLS_PROP;
 }
 
@@ -249,6 +265,8 @@ Dictionary StudioScene3DEditor::_target_dict(Target p_target) const {
 			return scene.get("environment", Dictionary());
 		case T_FOG:
 			return Dictionary(scene.get("environment", Dictionary())).get("fog", Dictionary());
+		case T_FLOOR:
+			return scene.has("floor_texture") ? Dictionary(scene["floor_texture"]) : StudioTiles::default_floor_texture();
 		default:
 			return _selected();
 	}
@@ -269,11 +287,11 @@ void StudioScene3DEditor::_set_status(const String &p_text) {
 }
 
 real_t StudioScene3DEditor::_grid() const {
-	return GRID_SNAP_VALUES[CLAMP(grid_snap_option->get_selected(), 0, GRID_SNAP_COUNT - 1)];
+	return grid_snap->get_value();
 }
 
 real_t StudioScene3DEditor::_angle_snap() const {
-	return ANGLE_SNAP_VALUES[CLAMP(rotation_snap_option->get_selected(), 0, 1)];
+	return rotation_snap->get_value();
 }
 
 String StudioScene3DEditor::_unique_object_id() const {
@@ -360,39 +378,15 @@ void StudioScene3DEditor::_update_undo_buttons() {
 // ---------------------------------------------------------------------------------------------
 // Files.
 
-void StudioScene3DEditor::_refresh_scene_list() {
-	scene_list->clear();
-	PackedStringArray files = DirAccess::get_files_at(area_folder);
-	files.sort();
-	for (const String &file : files) {
-		if (file.get_extension().to_lower() != "json") {
-			continue;
-		}
-		const String path = area_folder.path_join(file);
-		const Dictionary info = StudioAreas::read(path);
-		if (!is_3d(info)) {
-			continue;
-		}
-		const int index = scene_list->add_item(String(info.get("title", "")).is_empty() ? file.get_basename() : vformat("%s (%s)", String(info["title"]), file.get_basename()));
-		scene_list->set_item_metadata(index, path);
-		if (path == loaded_path) {
-			scene_list->select(index);
-		}
-	}
-}
-
 void StudioScene3DEditor::refresh() {
 	_refresh_scene_list();
 	bounds_cache.clear();
 	_load_choice_lists();
+	tile_palette->refresh();
 	if (scene_open) {
 		_fill_fields();
 		_rebuild_world(); // A prop or character edited on another tab shows its new look.
 	}
-}
-
-void StudioScene3DEditor::_scene_list_selected(int p_index) {
-	open_scene(String(scene_list->get_item_metadata(p_index)));
 }
 
 void StudioScene3DEditor::reveal(const String &p_path, const String &p_kind_key, const String &p_id) {
@@ -420,10 +414,11 @@ void StudioScene3DEditor::_apply_pending_reveal() {
 		return;
 	}
 	const bool is_marker = reveal_kind == "marker";
-	const Array items = is_marker ? Array(_camera().get("markers", Array())) : _array("objects");
+	const bool is_light = reveal_kind == "light";
+	const Array items = is_marker ? Array(_camera().get("markers", Array())) : _array(is_light ? "lights" : "objects");
 	for (int i = 0; i < items.size(); i++) {
 		if (items[i].get_type() == Variant::DICTIONARY && String(Dictionary(items[i]).get("id", "")) == reveal_id) {
-			_select(is_marker ? SEL_MARKER : SEL_OBJECT, i);
+			_select(is_marker ? SEL_MARKER : (is_light ? SEL_LIGHT : SEL_OBJECT), i);
 			_frame_selection();
 			return;
 		}
@@ -435,13 +430,14 @@ void StudioScene3DEditor::set_area_folder(const String &p_folder, const String &
 	area_folder = p_folder;
 	area_kind = p_kind;
 	const bool is_map = area_kind == "map";
-	list_heading->set_text(is_map ? TTR("3D Maps") : TTR("3D Scenes"));
+	list_heading->set_text(is_map ? TTR("Maps") : TTR("Scenes"));
 	new_area_button->set_tooltip_text(is_map ? TTR("Make a new 3D map (free movement, a high camera, a 1 m grid).") : TTR("Make a new 3D scene."));
-	delete_area_button->set_tooltip_text(is_map ? TTR("Move the selected 3D map file to the system trash.") : TTR("Move the selected 3D scene file to the system trash."));
 	convert_button->set_visible(!is_map); // Converting works on 2D scenes, not tile maps.
 	new_dialog->set_title(is_map ? TTR("New 3D Map") : TTR("New 3D Scene"));
 	new_id_edit->set_placeholder(is_map ? String("rm_ch01_map_town") : String("rm_ch01_scene_street"));
-	grid_snap_option->select(is_map ? GRID_SNAP_COUNT - 1 : 1);
+	area_tree->set_list_key(is_map ? "maps" : "story"); // The browser folders in studio_folders.json.
+	area_actions->setup(is_map ? TTR("map") : TTR("scene"), callable_mp(this, &StudioScene3DEditor::_is_area_unsaved), callable_mp(this, &StudioScene3DEditor::_area_action_done));
+	grid_snap->load(is_map ? "map_grid" : "scene_grid", is_map ? GRID_SNAP_COUNT - 1 : 1);
 	if (is_visible_in_tree()) {
 		refresh();
 	}
@@ -453,6 +449,7 @@ void StudioScene3DEditor::open_scene(const String &p_path) {
 	pending_open_path = p_path;
 	pending_new = false;
 	if (dirty && p_path != loaded_path) {
+		_select_loaded_area(); // Keep showing the open file until the user decides.
 		discard_dialog->set_text(vformat(TTR("%s has unsaved changes. Discard them?"), loaded_path.get_file()));
 		discard_dialog->popup_centered();
 		return;
@@ -474,7 +471,7 @@ void StudioScene3DEditor::_discard_confirmed() {
 void StudioScene3DEditor::_open_file(const String &p_path) {
 	const Dictionary info = StudioAreas::read(p_path);
 	if (info.is_empty() || !is_3d(info)) {
-		EditorNode::get_singleton()->show_warning(vformat(TTR("%s isn't a 3D scene."), p_path));
+		EditorNode::get_singleton()->show_warning(vformat(TTR("%s isn't a 3D file. 2D files from earlier versions still play, but have no editor."), p_path));
 		_refresh_scene_list();
 		return;
 	}
@@ -487,6 +484,8 @@ void StudioScene3DEditor::_open_file(const String &p_path) {
 	selection.clear();
 	sel_type = SEL_NONE;
 	sel_index = -1;
+	selected_folder = String();
+	stroke_active = false;
 	_set_dirty(false);
 	inspector->set_visible(true);
 	bounds_cache.clear();
@@ -514,6 +513,8 @@ void StudioScene3DEditor::_close_scene() {
 	selection.clear();
 	sel_type = SEL_NONE;
 	sel_index = -1;
+	selected_folder = String();
+	stroke_active = false;
 	inspector->set_visible(false);
 	weather_fx.detach();
 	viewport->set_prop(nullptr);
@@ -588,6 +589,8 @@ void StudioScene3DEditor::_new_confirmed() {
 		return;
 	}
 	scene = area_kind == "map" ? default_map(id, id) : default_scene(id, id);
+	scene["created"] = StudioFolders::now(); // For the Most Recent sort.
+	selected_folder = String();
 	loaded_path = String();
 	scene_open = true;
 	undo_stack.clear();
@@ -641,6 +644,8 @@ void StudioScene3DEditor::_convert_confirmed() {
 		id = vformat("%s_3d_%d", base, n);
 	}
 	scene = convert_from_2d(source, id);
+	scene["created"] = StudioFolders::now();
+	selected_folder = String();
 	loaded_path = String();
 	scene_open = true;
 	undo_stack.clear();
@@ -658,39 +663,6 @@ void StudioScene3DEditor::_convert_confirmed() {
 		viewport->frame_aabb(AABB(Vector3(-8, 0, -3), Vector3(16, 4, 12)));
 		_set_status(vformat(TTR("Converted %s to %s. The 2D scene is unchanged; layers aren't converted."), base, id));
 	}
-}
-
-void StudioScene3DEditor::_delete_pressed() {
-	const PackedInt32Array picked = scene_list->get_selected_items();
-	if (picked.is_empty()) {
-		return;
-	}
-	delete_path = String(scene_list->get_item_metadata(picked[0]));
-	delete_dialog->set_text(vformat(TTR("Delete %s? The file is moved to the system trash."), delete_path));
-	delete_dialog->popup_centered();
-}
-
-void StudioScene3DEditor::_delete_confirmed() {
-	if (delete_path.is_empty()) {
-		return;
-	}
-	const String absolute = ProjectSettings::get_singleton()->globalize_path(delete_path);
-	Error err = OS::get_singleton()->move_to_trash(absolute);
-	if (err != OK) {
-		err = DirAccess::remove_absolute(absolute);
-	}
-	if (err != OK) {
-		EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't delete %s (error %d)."), delete_path, err));
-		return;
-	}
-	if (delete_path == loaded_path) {
-		_close_scene();
-	}
-	delete_path = String();
-	if (EditorFileSystem::get_singleton()) {
-		EditorFileSystem::get_singleton()->scan();
-	}
-	_refresh_scene_list();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -842,99 +814,6 @@ void StudioScene3DEditor::_update_aspect() {
 	aspect->set_ratio(camera_mode ? 16.0 / 9.0 : MAX(size.x / MAX(size.y, 1.0), 0.1));
 }
 
-void StudioScene3DEditor::_rebuild_tree() {
-	updating_tree = true;
-	item_tree->clear();
-	TreeItem *root = item_tree->create_item();
-	if (scene_open) {
-		auto add_group = [&](const String &p_title) {
-			TreeItem *group = item_tree->create_item(root);
-			group->set_text(0, p_title);
-			group->set_selectable(0, false);
-			return group;
-		};
-		auto add_item = [&](TreeItem *p_parent, const String &p_text, SelectionType p_type, int p_index) {
-			TreeItem *item = item_tree->create_item(p_parent);
-			item->set_text(0, p_text);
-			Array meta;
-			meta.push_back(int(p_type));
-			meta.push_back(p_index);
-			item->set_metadata(0, meta);
-		};
-		TreeItem *camera_group = add_group(TTR("Camera"));
-		add_item(camera_group, TTR("Scene Camera"), SEL_CAMERA, 0);
-		const Array markers = _camera().get("markers", Array());
-		for (int i = 0; i < markers.size(); i++) {
-			add_item(camera_group, vformat(TTR("Marker: %s"), String(Dictionary(markers[i]).get("name", ""))), SEL_MARKER, i);
-		}
-		TreeItem *light_group = add_group(TTR("Lights"));
-		const Array lights = _array("lights");
-		for (int i = 0; i < lights.size(); i++) {
-			const Dictionary light = lights[i];
-			add_item(light_group, vformat("%s (%s)", String(light.get("name", "")), String(light.get("type", ""))), SEL_LIGHT, i);
-		}
-		TreeItem *object_group = add_group(TTR("Objects"));
-		const Array objects = _array("objects");
-		for (int i = 0; i < objects.size(); i++) {
-			const Dictionary object = objects[i];
-			add_item(object_group, vformat("%s (%s)", String(object.get("name", "")), String(object.get("kind", ""))), SEL_OBJECT, i);
-		}
-	}
-	updating_tree = false;
-	_sync_tree_selection();
-}
-
-void StudioScene3DEditor::_sync_tree_selection() {
-	updating_tree = true;
-	item_tree->deselect_all();
-	TreeItem *root = item_tree->get_root();
-	if (root) {
-		for (int g = 0; g < root->get_child_count(); g++) {
-			TreeItem *group = root->get_child(g);
-			for (int i = 0; i < group->get_child_count(); i++) {
-				TreeItem *child = group->get_child(i);
-				const Array meta = child->get_metadata(0);
-				if (meta.size() == 2 && _is_selected(SelectionType(int(meta[0])), int(meta[1]))) {
-					child->select(0);
-				}
-			}
-		}
-	}
-	updating_tree = false;
-}
-
-// The hierarchy's own clicks (Ctrl / Shift for several). The clicked item becomes the primary one.
-void StudioScene3DEditor::_tree_multi_selected(Object *p_item, int p_column, bool p_selected) {
-	if (updating_tree) {
-		return;
-	}
-	Vector<Vector2i> items;
-	Vector2i clicked(SEL_NONE, -1);
-	for (TreeItem *item = item_tree->get_next_selected(nullptr); item; item = item_tree->get_next_selected(item)) {
-		const Array meta = item->get_metadata(0);
-		if (meta.size() != 2) {
-			continue;
-		}
-		const Vector2i entry = Vector2i(int(meta[0]), int(meta[1]));
-		if (item == Object::cast_to<TreeItem>(p_item) && p_selected) {
-			clicked = entry;
-		} else {
-			items.push_back(entry);
-		}
-	}
-	if (clicked.x != SEL_NONE) {
-		items.push_back(clicked);
-	}
-	selection = items;
-	sel_type = items.is_empty() ? SEL_NONE : SelectionType(items[items.size() - 1].x);
-	sel_index = items.is_empty() ? -1 : items[items.size() - 1].y;
-	_fill_fields();
-	_update_selection_box();
-	if (camera_mode) {
-		_apply_camera_mode();
-	}
-}
-
 void StudioScene3DEditor::_select(SelectionType p_type, int p_index) {
 	Vector<Vector2i> items;
 	if (p_type != SEL_NONE && !_item(p_type, p_index).is_empty()) {
@@ -945,6 +824,7 @@ void StudioScene3DEditor::_select(SelectionType p_type, int p_index) {
 
 void StudioScene3DEditor::_set_selection(const Vector<Vector2i> &p_items) {
 	selection = p_items;
+	selected_folder = String();
 	sel_type = selection.is_empty() ? SEL_NONE : SelectionType(selection[selection.size() - 1].x);
 	sel_index = selection.is_empty() ? -1 : selection[selection.size() - 1].y;
 	_sync_tree_selection();
@@ -1001,6 +881,9 @@ void StudioScene3DEditor::_box_select() {
 	const Camera3D *cam = viewport->get_camera();
 	Vector<Vector2i> items = marquee_additive ? selection : Vector<Vector2i>();
 	auto consider = [&](SelectionType p_type, int p_index) {
+		if (_is_locked(p_type, p_index)) {
+			return;
+		}
 		const AABB box = _world_bounds(p_type, p_index);
 		bool any = false;
 		Rect2 screen;
@@ -1053,6 +936,9 @@ bool StudioScene3DEditor::_pick(const Point2 &p_pos, SelectionType &r_type, int 
 	real_t best = Math::INF;
 	bool found = false;
 	auto test_box = [&](const Transform3D &p_xf, const AABB &p_box, SelectionType p_type, int p_index) {
+		if (_is_locked(p_type, p_index)) {
+			return; // Clicks go through locked items.
+		}
 		const Transform3D inverse = p_xf.affine_inverse();
 		Vector3 clip;
 		bool inside = false;
@@ -1111,6 +997,10 @@ void StudioScene3DEditor::_viewport_input(const Ref<InputEvent> &p_event) {
 		return;
 	}
 	gizmo.set_snaps(_grid(), _angle_snap());
+	if (tile_stamp_button->is_pressed() && _stamp_input(p_event)) {
+		viewport->accept_event();
+		return;
+	}
 	Ref<InputEventMouseButton> button = p_event;
 	if (button.is_valid()) {
 		if (button->get_button_index() != MouseButton::LEFT) {
@@ -1204,6 +1094,8 @@ void StudioScene3DEditor::shortcut_input(const Ref<InputEvent> &p_event) {
 		}
 	} else if (command && code == Key::Y) {
 		_redo();
+	} else if (command && code == Key::L) {
+		_set_selection_locked(!key->is_shift_pressed());
 	} else if (command) {
 		handled = false;
 	} else if (code == Key::KEY_DELETE || code == Key::BACKSPACE) {
@@ -1211,7 +1103,9 @@ void StudioScene3DEditor::shortcut_input(const Ref<InputEvent> &p_event) {
 	} else if (code == Key::V) {
 		_set_gizmo_mode(StudioGizmo3D::MODE_SELECT);
 	} else if (code == Key::ESCAPE) {
-		if (gizmo.get_mode() == StudioGizmo3D::MODE_SELECT) {
+		if (tile_stamp_button->is_pressed()) {
+			tile_stamp_button->set_pressed(false); // Emits toggled.
+		} else if (gizmo.get_mode() == StudioGizmo3D::MODE_SELECT) {
 			_select(SEL_NONE, -1);
 		} else {
 			_set_gizmo_mode(StudioGizmo3D::MODE_SELECT);
@@ -1242,7 +1136,7 @@ void StudioScene3DEditor::shortcut_input(const Ref<InputEvent> &p_event) {
 StudioGizmo3D::State StudioScene3DEditor::gizmo_get_state() const {
 	StudioGizmo3D::State state;
 	const Dictionary item = _selected();
-	if (item.is_empty()) {
+	if (item.is_empty() || _is_locked(sel_type, sel_index)) {
 		return state;
 	}
 	state.valid = true;
@@ -1288,7 +1182,7 @@ void StudioScene3DEditor::gizmo_set_state(const StudioGizmo3D::State &p_state) {
 	for (int k = 0; k < selection.size() && k < group_start_items.size(); k++) {
 		const SelectionType type = SelectionType(selection[k].x);
 		Dictionary item = _item(type, selection[k].y);
-		if (item.is_empty()) {
+		if (item.is_empty() || _is_locked(type, selection[k].y)) {
 			continue;
 		}
 		const Dictionary start_item = group_start_items[k];
@@ -1319,7 +1213,7 @@ void StudioScene3DEditor::gizmo_set_state(const StudioGizmo3D::State &p_state) {
 	for (int i = 0; i < all_objects.size(); i++) {
 		Dictionary attached = all_objects[i];
 		const String attach_to = String(attached.get("attach_to", ""));
-		if (String(attached.get("kind", "")) != "trigger_3d" || attach_to.is_empty() || !moved_from.has(attach_to) || _is_selected(SEL_OBJECT, i)) {
+		if (String(attached.get("kind", "")) != "trigger_3d" || attach_to.is_empty() || !moved_from.has(attach_to) || _is_selected(SEL_OBJECT, i) || _is_locked(SEL_OBJECT, i)) {
 			continue;
 		}
 		for (int j = 0; j < all_objects.size(); j++) {
@@ -1499,32 +1393,69 @@ void StudioScene3DEditor::_context_menu_requested(const Vector2 &p_position) {
 	}
 	has_place_point = true;
 	place_point = _ground_point_at(p_position);
-	const bool has_items = !selection.is_empty() && !(selection.size() == 1 && sel_type == SEL_CAMERA);
-	bool has_object = false;
-	for (const Vector2i &entry : selection) {
-		has_object = has_object || entry.x == SEL_OBJECT;
+	_popup_context_menu(viewport->get_screen_position() + p_position);
+}
+
+bool StudioScene3DEditor::_is_locked(SelectionType p_type, int p_index) const {
+	if (p_type != SEL_OBJECT && p_type != SEL_LIGHT) {
+		return false;
 	}
-	context_menu->clear(false); // Keep the Lights submenu node for reuse.
-	_fill_add_items(context_menu);
-	context_menu->add_separator();
-	context_menu->add_item(TTR("Set Scene Camera from Current View"), MENU_CAMERA_FROM_VIEW);
-	context_menu->set_item_disabled(context_menu->get_item_count() - 1, camera_mode);
-	context_menu->add_separator();
-	context_menu->add_item(TTR("Focus (F)"), MENU_FOCUS);
-	context_menu->set_item_disabled(context_menu->get_item_count() - 1, selection.is_empty());
-	context_menu->add_item(TTR("Snap to Floor (End)"), MENU_SNAP);
-	context_menu->set_item_disabled(context_menu->get_item_count() - 1, !has_object);
-	context_menu->add_item(TTR("Duplicate (Ctrl+D)"), MENU_DUPLICATE);
-	context_menu->set_item_disabled(context_menu->get_item_count() - 1, !has_items);
-	context_menu->add_item(TTR("Copy (Ctrl+C)"), MENU_COPY);
-	context_menu->set_item_disabled(context_menu->get_item_count() - 1, !has_items);
-	context_menu->add_item(TTR("Paste (Ctrl+V)"), MENU_PASTE);
-	context_menu->set_item_disabled(context_menu->get_item_count() - 1, clipboard.is_empty());
-	context_menu->add_item(TTR("Delete"), MENU_DELETE);
-	context_menu->set_item_disabled(context_menu->get_item_count() - 1, !has_items);
-	context_menu->set_position(viewport->get_screen_position() + p_position);
-	context_menu->reset_size();
-	context_menu->popup();
+	return is_item_locked(scene, _item(p_type, p_index));
+}
+
+void StudioScene3DEditor::_set_selection_locked(bool p_locked) {
+	if (selection.is_empty() && !selected_folder.is_empty()) {
+		_set_folder_locked(selected_folder, p_locked);
+		return;
+	}
+	Vector<Dictionary> targets;
+	for (const Vector2i &entry : selection) {
+		const SelectionType type = SelectionType(entry.x);
+		const Dictionary item = _item(type, entry.y);
+		if ((type == SEL_OBJECT || type == SEL_LIGHT) && !item.is_empty() && item.get("editor_locked", false).booleanize() != p_locked) {
+			targets.push_back(item);
+		}
+	}
+	if (targets.is_empty()) {
+		if (!p_locked) {
+			for (const Vector2i &entry : selection) {
+				if (_is_locked(SelectionType(entry.x), entry.y)) {
+					_set_status(TTR("It's in a locked folder: unlock the folder."));
+					break;
+				}
+			}
+		}
+		return;
+	}
+	_push_undo();
+	for (Dictionary &target : targets) {
+		target["editor_locked"] = p_locked;
+	}
+	_after_edit(true);
+	_set_status(p_locked ? TTR("Locked. Clicks go through it; select it in the hierarchy to inspect or unlock it.") : TTR("Unlocked."));
+}
+
+void StudioScene3DEditor::_unlock_all() {
+	Vector<Dictionary> targets;
+	const char *lists[] = { "objects", "lights", "folders" };
+	for (const char *key : lists) {
+		const Array list = _array(key);
+		for (int i = 0; i < list.size(); i++) {
+			if (Dictionary(list[i]).get("editor_locked", false).booleanize()) {
+				targets.push_back(list[i]);
+			}
+		}
+	}
+	if (targets.is_empty()) {
+		return;
+	}
+	const int count = targets.size();
+	_push_undo(); // Copies the scene; the targets still point into the live one.
+	for (Dictionary &target : targets) {
+		target["editor_locked"] = false;
+	}
+	_after_edit(true);
+	_set_status(vformat(TTR("Unlocked %d item(s) and folder(s)."), count));
 }
 
 void StudioScene3DEditor::_menu_id_pressed(int p_id) {
@@ -1583,6 +1514,27 @@ void StudioScene3DEditor::_menu_id_pressed(int p_id) {
 		case MENU_DELETE:
 			_delete_selected();
 			break;
+		case MENU_LOCK:
+			_set_selection_locked(true);
+			break;
+		case MENU_UNLOCK:
+			_set_selection_locked(false);
+			break;
+		case MENU_UNLOCK_ALL:
+			_unlock_all();
+			break;
+		case MENU_NEW_FOLDER:
+			_new_folder();
+			break;
+		case MENU_GROUP:
+			_group_selection();
+			break;
+		case MENU_UNGROUP:
+			_ungroup();
+			break;
+		case MENU_RENAME:
+			_rename_pressed();
+			break;
 		default:
 			break;
 	}
@@ -1590,10 +1542,271 @@ void StudioScene3DEditor::_menu_id_pressed(int p_id) {
 }
 
 void StudioScene3DEditor::_fold_toggled(bool p_pressed, int p_section) {
-	Button *button = p_section == 0 ? scene_fold_button : environment_fold_button;
-	Control *frame = p_section == 0 ? scene_frame : environment_frame;
+	Button *button = p_section == 0 ? scene_fold_button : (p_section == 1 ? environment_fold_button : palette_fold_button);
+	Control *frame = p_section == 0 ? scene_frame : (p_section == 1 ? environment_frame : palette_frame);
 	frame->set_visible(p_pressed);
-	button->set_text(String::utf8(p_pressed ? "▾ " : "▸ ") + (p_section == 0 ? TTR("Scene Settings") : TTR("Environment & Fog")));
+	button->set_text(String::utf8(p_pressed ? "▾ " : "▸ ") + (p_section == 0 ? TTR("Scene Settings") : (p_section == 1 ? TTR("Environment & Fog") : TTR("Tileset Palette"))));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tile stamping: with Tile Stamp on, a click or drag paints the palette's tile on a tile-sized grid
+// (replacing what's in the cell) and Ctrl erases. One stroke is one undo step.
+
+void StudioScene3DEditor::_stamp_toggled(bool p_pressed) {
+	_end_stroke();
+	if (!p_pressed) {
+		_set_status(TTR("Tile Stamp off."));
+		return;
+	}
+	tile_palette->refresh();
+	palette_fold_button->set_pressed(true);
+	_set_gizmo_mode(StudioGizmo3D::MODE_SELECT);
+	_set_status(tile_palette->has_region() ? TTR("Tile Stamp: click or drag to paint, Ctrl+drag to erase, Esc to stop.") : TTR("Tile Stamp: add or pick a tileset in the Tileset Palette."));
+}
+
+// True when the event was part of stamping.
+bool StudioScene3DEditor::_stamp_input(const Ref<InputEvent> &p_event) {
+	const Ref<InputEventMouseButton> button = p_event;
+	if (button.is_valid() && button->get_button_index() == MouseButton::LEFT) {
+		if (button->is_pressed()) {
+			if (_begin_stroke(button->get_position(), button->is_command_or_control_pressed())) {
+				_stroke_to(button->get_position());
+			}
+		} else {
+			_end_stroke();
+		}
+		return true;
+	}
+	const Ref<InputEventMouseMotion> motion = p_event;
+	if (motion.is_valid() && stroke_active) {
+		if (motion->get_button_mask().has_flag(MouseButtonMask::LEFT)) {
+			_stroke_to(motion->get_position());
+		} else {
+			_end_stroke();
+		}
+		return true;
+	}
+	return false;
+}
+
+// The unlocked tile under p_pos, or -1.
+int StudioScene3DEditor::_tile_under(const Point2 &p_pos, real_t &r_distance) const {
+	const Vector3 origin = viewport->get_ray_origin(p_pos);
+	const Vector3 dir = viewport->get_ray_direction(p_pos);
+	const Array objects = _array("objects");
+	int found = -1;
+	r_distance = Math::INF;
+	for (int i = 0; i < objects.size(); i++) {
+		const Dictionary object = objects[i];
+		if (String(object.get("kind", "")) != "tile_3d" || _is_locked(SEL_OBJECT, i)) {
+			continue;
+		}
+		const Transform3D xf = object_transform(object);
+		const Transform3D inverse = xf.affine_inverse();
+		Vector3 clip;
+		bool inside = false;
+		if (_object_bounds(object).find_intersects_ray(inverse.xform(origin), inverse.basis.xform(dir), inside, &clip)) {
+			const real_t distance = origin.distance_to(xf.xform(clip));
+			if (distance < r_distance) {
+				r_distance = distance;
+				found = i;
+			}
+		}
+	}
+	return found;
+}
+
+bool StudioScene3DEditor::_begin_stroke(const Point2 &p_pos, bool p_erase) {
+	_end_stroke();
+	_select(SEL_NONE, -1); // Painting and erasing move object indices around.
+	stroke_erasing = p_erase;
+	stroke_pushed = false;
+	if (!p_erase) {
+		stroke_tile = tile_palette->make_tile_fields();
+		if (stroke_tile.is_empty()) {
+			_set_status(TTR("Pick a tile in the Tileset Palette first."));
+			return false;
+		}
+		const real_t floor_y = double(scene.get("floor_height", 0.0));
+		stroke_plane = Plane(Vector3(0, 1, 0), floor_y);
+		if (String(stroke_tile["orientation"]) == "wall") {
+			const double yaw = Array(stroke_tile["rotation_deg"])[1];
+			const Vector3 normal = Basis(Vector3(0, 1, 0), Math::deg_to_rad(yaw)).xform(Vector3(0, 0, 1)).snappedf(0.000001);
+			// Building on from a wall tile keeps its plane; else the wall stands where the ground was clicked.
+			real_t distance = 0;
+			const int under = _tile_under(p_pos, distance);
+			real_t offset = 0;
+			const Dictionary tile = under >= 0 ? _item(SEL_OBJECT, under) : Dictionary();
+			if (String(tile.get("orientation", "")) == "wall" && Math::abs(get_vec3(tile, "rotation_deg").y - real_t(yaw)) < 0.5) {
+				offset = normal.dot(get_vec3(tile, "position"));
+			} else {
+				Vector3 ground;
+				if (!stroke_plane.intersects_ray(viewport->get_ray_origin(p_pos), viewport->get_ray_direction(p_pos), &ground)) {
+					return false;
+				}
+				offset = Math::snapped(normal.dot(ground), _grid());
+			}
+			stroke_plane = Plane(normal, offset);
+		}
+	}
+	stroke_active = true;
+	return true;
+}
+
+void StudioScene3DEditor::_stroke_to(const Point2 &p_pos) {
+	if (!stroke_active || !scene_open) {
+		return;
+	}
+	Array objects = _array("objects");
+	if (stroke_erasing) {
+		real_t distance = 0;
+		const int under = _tile_under(p_pos, distance);
+		if (under < 0) {
+			return;
+		}
+		if (!stroke_pushed) {
+			_push_undo();
+			stroke_pushed = true;
+			objects = _array("objects");
+		}
+		objects.remove_at(under);
+		_set_dirty(true);
+		_rebuild_world();
+		return;
+	}
+	const real_t floor_y = double(scene.get("floor_height", 0.0));
+	const Array size = stroke_tile["size"];
+	const real_t width = MAX(double(size[0]), 0.01);
+	const real_t height = MAX(double(size[1]), 0.01);
+	const bool wall = String(stroke_tile["orientation"]) == "wall";
+	const Vector3 origin = viewport->get_ray_origin(p_pos);
+	const Vector3 dir = viewport->get_ray_direction(p_pos);
+	Vector3 hit;
+	if (wall && Math::abs(dir.dot(stroke_plane.normal)) < real_t(0.15)) {
+		// The wall is seen edge-on: follow the ground instead.
+		if (!Plane(Vector3(0, 1, 0), floor_y).intersects_ray(origin, dir, &hit)) {
+			return;
+		}
+		hit = stroke_plane.project(hit);
+	} else if (!stroke_plane.intersects_ray(origin, dir, &hit)) {
+		return;
+	}
+	Vector3 position;
+	double yaw = 0;
+	if (wall) {
+		yaw = Array(stroke_tile["rotation_deg"])[1];
+		const Vector3 right = Basis(Vector3(0, 1, 0), Math::deg_to_rad(yaw)).xform(Vector3(1, 0, 0)).snappedf(0.000001);
+		const real_t along = (Math::floor(right.dot(hit) / width) + real_t(0.5)) * width;
+		const real_t row = MAX(Math::floor((hit.y - floor_y) / height + real_t(0.001)), real_t(0));
+		position = right * along + stroke_plane.normal * stroke_plane.d + Vector3(0, floor_y + row * height, 0);
+	} else {
+		position = Vector3((Math::floor(hit.x / width) + real_t(0.5)) * width, floor_y, (Math::floor(hit.z / height) + real_t(0.5)) * height);
+	}
+
+	int existing = -1;
+	for (int i = 0; i < objects.size() && existing < 0; i++) {
+		const Dictionary object = objects[i];
+		if (String(object.get("kind", "")) != "tile_3d" || String(object.get("orientation", "floor")) != String(stroke_tile["orientation"]) || get_vec3(object, "position").distance_to(position) > real_t(0.01)) {
+			continue;
+		}
+		if (!wall || Math::abs(get_vec3(object, "rotation_deg").y - real_t(yaw)) < 0.5) {
+			existing = i;
+		}
+	}
+	static const char *PAINTED_KEYS[] = { "tileset_id", "texture_path", "uv_rect", "size", "has_collision" };
+	if (existing >= 0) {
+		if (_is_locked(SEL_OBJECT, existing)) {
+			return;
+		}
+		const Dictionary object = objects[existing];
+		bool same = true;
+		for (const char *key : PAINTED_KEYS) {
+			same = same && object.get(key, Variant()) == stroke_tile[key];
+		}
+		if (same) {
+			return;
+		}
+	}
+	if (!stroke_pushed) {
+		_push_undo();
+		stroke_pushed = true;
+	}
+	objects = _array("objects");
+	if (existing >= 0) {
+		Dictionary object = objects[existing];
+		for (const char *key : PAINTED_KEYS) {
+			object[key] = stroke_tile[key].duplicate(true);
+		}
+		object["name"] = stroke_tile["name"];
+	} else {
+		Dictionary object = default_object("tile_3d");
+		object.merge(stroke_tile.duplicate(true), true);
+		object["id"] = _unique_object_id();
+		set_vec3(object, "position", position);
+		objects.push_back(object);
+		scene["objects"] = objects;
+	}
+	_set_dirty(true);
+	_rebuild_world();
+}
+
+void StudioScene3DEditor::_end_stroke() {
+	if (!stroke_active) {
+		return;
+	}
+	stroke_active = false;
+	if (stroke_pushed) {
+		stroke_pushed = false;
+		_sync_start();
+		_rebuild_tree();
+		_fill_fields();
+	}
+}
+
+// Gives the selected tiles the palette's picked region and settings (they stay where they are).
+void StudioScene3DEditor::_apply_tile_pressed() {
+	const Dictionary fields = tile_palette->make_tile_fields();
+	if (fields.is_empty()) {
+		_set_status(TTR("Pick a tile in the Tileset Palette first."));
+		return;
+	}
+	Vector<int> targets;
+	for (const Vector2i &entry : selection) {
+		if (entry.x == SEL_OBJECT && String(_item(SEL_OBJECT, entry.y).get("kind", "")) == "tile_3d" && !_is_locked(SEL_OBJECT, entry.y)) {
+			targets.push_back(entry.y);
+		}
+	}
+	if (targets.is_empty()) {
+		return;
+	}
+	_push_undo();
+	static const char *KEYS[] = { "name", "tileset_id", "texture_path", "uv_rect", "size", "orientation", "has_collision" };
+	for (const int index : targets) {
+		Dictionary object = _item(SEL_OBJECT, index);
+		for (const char *key : KEYS) {
+			object[key] = fields[key].duplicate(true);
+		}
+	}
+	bounds_cache.clear();
+	_after_edit(true);
+}
+
+void StudioScene3DEditor::_floor_from_palette_pressed() {
+	if (!scene_open) {
+		return;
+	}
+	Dictionary floor = tile_palette->make_floor_texture();
+	if (floor.is_empty()) {
+		palette_fold_button->set_pressed(true);
+		_set_status(TTR("Pick a tile in the Tileset Palette first."));
+		return;
+	}
+	_push_undo();
+	if (scene.has("floor_texture")) {
+		floor["extent"] = Dictionary(scene["floor_texture"]).get("extent", floor["extent"]);
+	}
+	scene["floor_texture"] = floor;
+	_after_edit(false);
 }
 
 Vector3 StudioScene3DEditor::_ground_point_at(const Point2 &p_pos) const {
@@ -1618,7 +1831,7 @@ void StudioScene3DEditor::_copy_selected() {
 	Array copied;
 	for (const Vector2i &entry : selection) {
 		const Dictionary item = _item(SelectionType(entry.x), entry.y);
-		if (item.is_empty() || entry.x == SEL_CAMERA) {
+		if (item.is_empty() || entry.x == SEL_CAMERA || _is_locked(SelectionType(entry.x), entry.y)) {
 			continue;
 		}
 		Dictionary record;
@@ -1655,6 +1868,9 @@ void StudioScene3DEditor::_paste() {
 		}
 		set_vec3(copy, "position", get_vec3(copy, "position") + Vector3(0.5, 0, 0));
 		copy["name"] = String(copy.get("name", "")) + " " + TTR("Copy");
+		if (copy.has("folder_id") && find_folder(scene, copy["folder_id"]).is_empty()) {
+			copy.erase("folder_id"); // Pasted from another file.
+		}
 		if (type == SEL_OBJECT) {
 			copy["id"] = _unique_object_id();
 			objects.push_back(copy);
@@ -1681,6 +1897,10 @@ void StudioScene3DEditor::_paste() {
 }
 
 void StudioScene3DEditor::_duplicate_selected() {
+	if (scene_open && selection.is_empty() && !selected_folder.is_empty()) {
+		_duplicate_folder(selected_folder);
+		return;
+	}
 	const Array previous = clipboard;
 	clipboard = Array();
 	_copy_selected();
@@ -1693,11 +1913,15 @@ void StudioScene3DEditor::_duplicate_selected() {
 }
 
 void StudioScene3DEditor::_delete_selected() {
+	if (scene_open && selection.is_empty() && !selected_folder.is_empty()) {
+		_delete_folder(selected_folder);
+		return;
+	}
 	PackedInt32Array object_indices;
 	PackedInt32Array light_indices;
 	PackedInt32Array marker_indices;
 	for (const Vector2i &entry : selection) {
-		if (_item(SelectionType(entry.x), entry.y).is_empty()) {
+		if (_item(SelectionType(entry.x), entry.y).is_empty() || _is_locked(SelectionType(entry.x), entry.y)) {
 			continue;
 		}
 		if (entry.x == SEL_OBJECT) {
@@ -1745,13 +1969,13 @@ void StudioScene3DEditor::_snap_to_floor() {
 			continue;
 		}
 		Dictionary item = _item(SEL_OBJECT, entry.y);
-		if (item.is_empty()) {
+		if (item.is_empty() || _is_locked(SEL_OBJECT, entry.y)) {
 			continue;
 		}
 		const AABB own = object_transform(item).xform(_object_bounds(item));
 		real_t floor_y = 0.0;
 		for (int i = 0; i < objects.size(); i++) {
-			if (_is_selected(SEL_OBJECT, i)) {
+			if (_is_selected(SEL_OBJECT, i) && !_is_locked(SEL_OBJECT, i)) {
 				continue;
 			}
 			const Dictionary other = objects[i];
@@ -1784,6 +2008,10 @@ void StudioScene3DEditor::_snap_to_floor() {
 }
 
 void StudioScene3DEditor::_frame_selection() {
+	if (selection.is_empty() && !selected_folder.is_empty()) {
+		_frame_folder(selected_folder);
+		return;
+	}
 	AABB box;
 	bool any = false;
 	for (const Vector2i &entry : selection) {
@@ -1900,16 +2128,50 @@ void StudioScene3DEditor::_build_field(GridContainer *p_grid, int p_index) {
 			}
 			field.row = row;
 		} break;
+		case F_VEC2: {
+			HBoxContainer *row = memnew(HBoxContainer);
+			for (int axis = 0; axis < 2; axis++) {
+				SpinBox *spin = memnew(SpinBox);
+				spin->set_min(spec.min);
+				spin->set_max(spec.max);
+				spin->set_step(spec.step);
+				spin->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+				spin->set_prefix(axis == 0 ? "W" : "D");
+				spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioScene3DEditor::_field_number).bind(p_index, axis));
+				row->add_child(spin);
+				field.widgets[axis] = spin;
+			}
+			field.row = row;
+		} break;
 	}
 	field.row->set_h_size_flags(Control::SIZE_EXPAND_FILL);
 	p_grid->add_child(field.row);
+}
+
+// Enables or disables every input in an inspector row.
+static void _set_inputs_enabled(Node *p_node, bool p_enabled) {
+	if (SpinBox *spin = Object::cast_to<SpinBox>(p_node)) {
+		spin->set_editable(p_enabled);
+		return;
+	}
+	if (LineEdit *edit = Object::cast_to<LineEdit>(p_node)) {
+		edit->set_editable(p_enabled);
+		return;
+	}
+	if (BaseButton *button = Object::cast_to<BaseButton>(p_node)) {
+		button->set_disabled(!p_enabled);
+		return;
+	}
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		_set_inputs_enabled(p_node->get_child(i), p_enabled);
+	}
 }
 
 void StudioScene3DEditor::_fill_fields() {
 	updating = true;
 	const int cls = _selected_class();
 	inspector->set_visible(scene_open);
-	const String headings[] = { TTR("Prop"), TTR("Sprite"), TTR("NPC"), TTR("Player Spawn"), TTR("Trigger"), TTR("Sun"), TTR("Omni Light"), TTR("Spot Light"), TTR("Camera Angle Marker"), TTR("Scene Camera"), TTR("Crowd Zone") };
+	const String headings[] = { TTR("Prop"), TTR("Sprite"), TTR("NPC"), TTR("Player Spawn"), TTR("Trigger"), TTR("Sun"), TTR("Omni Light"), TTR("Spot Light"), TTR("Camera Angle Marker"), TTR("Scene Camera"), TTR("Crowd Zone"), TTR("Tile") };
 	if (cls < 0) {
 		item_heading->set_text(TTR("Nothing selected"));
 	} else if (selection.size() > 1) {
@@ -1964,9 +2226,27 @@ void StudioScene3DEditor::_fill_fields() {
 					static_cast<SpinBox *>(field.widgets[axis])->set_value_no_signal(v[axis]);
 				}
 			} break;
+			case F_VEC2: {
+				const Array pair = value.get_type() == Variant::ARRAY ? Array(value) : Array();
+				for (int axis = 0; axis < 2; axis++) {
+					static_cast<SpinBox *>(field.widgets[axis])->set_value_no_signal(axis < pair.size() ? double(pair[axis]) : 1.0);
+				}
+			} break;
 		}
 	}
 	_update_prop_tools();
+	tile_tools->set_visible(scene_open && cls == CLS_TILE);
+	apply_tile_button->set_disabled(_is_locked(sel_type, sel_index));
+	// A locked item's fields are read-only.
+	const bool locked = _is_locked(sel_type, sel_index);
+	for (int i = 0; i < FIELD_COUNT; i++) {
+		if (FIELD_ROWS[i].target == T_ITEM) {
+			_set_inputs_enabled(field_widgets[i].row, !locked);
+		}
+	}
+	if (locked) {
+		item_heading->set_text(item_heading->get_text() + "  [Locked]");
+	}
 	updating = false;
 }
 
@@ -1975,11 +2255,21 @@ void StudioScene3DEditor::_write_field(int p_index, const Variant &p_value, int 
 		return;
 	}
 	const StudioScene3DFieldRow &spec = FIELD_ROWS[p_index];
-	Dictionary info = _target_dict(Target(spec.target));
-	if (info.is_empty()) {
+	if (_target_dict(Target(spec.target)).is_empty() || (spec.target == T_ITEM && _is_locked(sel_type, sel_index))) {
 		return;
 	}
 	_push_undo(vformat("field_%d_%d", p_index, p_axis));
+	if (spec.target == T_FLOOR && !scene.has("floor_texture")) {
+		scene["floor_texture"] = StudioTiles::default_floor_texture(); // Only files that use it keep it.
+	}
+	Dictionary info = _target_dict(Target(spec.target));
+	if (spec.target == T_FLOOR && String(spec.key) == "texture_path") {
+		info["tileset_id"] = "";
+		Array whole; // A hand-picked image repeats whole.
+		whole.resize(4);
+		whole.fill(0);
+		info["uv_rect"] = whole;
+	}
 	if (String(spec.key) == "mood_preset") {
 		// The same "mood" a 2D area keeps: the preset's name and a copy of its effects.
 		const String preset_id = p_value;
@@ -2008,6 +2298,19 @@ void StudioScene3DEditor::_write_field(int p_index, const Variant &p_value, int 
 		Vector3 v = get_vec3(info, spec.key, String(spec.key) == "scale" ? Vector3(1, 1, 1) : Vector3());
 		v[p_axis] = p_value;
 		set_vec3(info, spec.key, v);
+	} else if (spec.type == F_VEC2) {
+		const Variant current = info.get(spec.key, Variant());
+		Array pair = current.get_type() == Variant::ARRAY ? Array(current).duplicate() : Array();
+		pair.resize(2);
+		for (int axis = 0; axis < 2; axis++) {
+			if (axis == p_axis) {
+				pair[axis] = p_value;
+			} else if (pair[axis].get_type() == Variant::NIL) {
+				pair[axis] = 1.0;
+			}
+		}
+		info[spec.key] = pair;
+		bounds_cache.clear();
 	} else if (spec.type == F_INT) {
 		info[spec.key] = int(double(p_value));
 	} else {
@@ -2172,8 +2475,9 @@ void StudioScene3DEditor::_update_prop_tools() {
 	const String prop_id = object.get("prop_id", "");
 	const String path = prop_id.is_empty() ? String() : StudioPropBuilder::resolve_prop_id(prop_id);
 	const bool json = path.get_extension().to_lower() == "json";
-	edit_parts_button->set_disabled(!prop_id.is_empty() && !json); // A .glb has no parts.
-	save_reusable_button->set_disabled(!has_inline_prop(object));
+	const bool locked = _is_locked(sel_type, sel_index);
+	edit_parts_button->set_disabled(locked || (!prop_id.is_empty() && !json)); // A .glb has no parts.
+	save_reusable_button->set_disabled(locked || !has_inline_prop(object));
 	open_maker_button->set_disabled(!json || !open_prop_callback.is_valid());
 }
 
@@ -2204,7 +2508,7 @@ void StudioScene3DEditor::_edit_parts_pressed() {
 
 void StudioScene3DEditor::_inline_parts_applied(const Dictionary &p_prop) {
 	const int index = scene_open ? _object_index(inline_object_id) : -1;
-	if (index < 0) {
+	if (index < 0 || _is_locked(SEL_OBJECT, index)) {
 		return;
 	}
 	_push_undo();
@@ -2373,11 +2677,22 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	list_heading = memnew(Label);
 	list_heading->set_text(TTRC("3D Scenes"));
 	browser->add_child(list_heading);
-	scene_list = memnew(ItemList);
-	scene_list->set_v_size_flags(SIZE_EXPAND_FILL);
-	scene_list->connect(SceneStringName(item_selected), callable_mp(this, &StudioScene3DEditor::_scene_list_selected));
-	browser->add_child(scene_list);
-	HBoxContainer *scene_buttons = memnew(HBoxContainer);
+	area_tree = memnew(StudioFolderTree);
+	area_tree->set_v_size_flags(SIZE_EXPAND_FILL);
+	area_tree->set_tooltip_text(TTRC("Ctrl+Click or Shift+Click selects several; drag them onto a folder."));
+	area_tree->add_menu_item(AREA_RENAME, TTRC("Rename..."), SNAME("Rename"), false, true);
+	area_tree->set_delete_confirmation(false); // StudioAreaActions asks, with the incoming door count.
+	area_tree->connect("duplicate_requested", callable_mp(this, &StudioScene3DEditor::_area_request).bind(int(AREA_DUPLICATE)));
+	area_tree->connect("delete_requested", callable_mp(this, &StudioScene3DEditor::_area_request).bind(int(AREA_DELETE)));
+	area_tree->connect("entry_selected", callable_mp(this, &StudioScene3DEditor::_scene_list_selected));
+	area_tree->connect("move_requested", callable_mp(this, &StudioScene3DEditor::_move_areas));
+	area_tree->connect("menu_action", callable_mp(this, &StudioScene3DEditor::_area_menu_action));
+	area_tree->set_list_key("story");
+	browser->add_child(area_tree);
+	area_actions = memnew(StudioAreaActions);
+	add_child(area_actions);
+	area_actions->setup(TTR("scene"), callable_mp(this, &StudioScene3DEditor::_is_area_unsaved), callable_mp(this, &StudioScene3DEditor::_area_action_done));
+	HFlowContainer *scene_buttons = memnew(HFlowContainer);
 	browser->add_child(scene_buttons);
 	new_area_button = _tool_button(TTRC("New"), TTRC("Make a new 3D scene."));
 	new_area_button->connect(SceneStringName(pressed), callable_mp(this, &StudioScene3DEditor::_new_pressed));
@@ -2385,9 +2700,15 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	convert_button = _tool_button(TTRC("Convert 2D..."), TTRC("Makes a new 3D scene from a 2D one. The 2D scene is left as it is."));
 	convert_button->connect(SceneStringName(pressed), callable_mp(this, &StudioScene3DEditor::_convert_pressed));
 	scene_buttons->add_child(convert_button);
-	delete_area_button = _tool_button(TTRC("Delete..."), TTRC("Move the selected 3D scene file to the system trash."));
+	rename_area_button = _tool_button(TTRC("Rename..."), TTRC("Change the selected file's ID."));
+	rename_area_button->connect(SceneStringName(pressed), callable_mp(this, &StudioScene3DEditor::_area_button_pressed).bind(int(AREA_RENAME)));
+	scene_buttons->add_child(rename_area_button);
+	duplicate_area_button = _tool_button(TTRC("Duplicate"), TTRC("Copy the selected files, with new Door IDs."));
+	duplicate_area_button->connect(SceneStringName(pressed), callable_mp(this, &StudioScene3DEditor::_area_button_pressed).bind(int(AREA_DUPLICATE)));
+	scene_buttons->add_child(duplicate_area_button);
+	delete_area_button = _tool_button(TTRC("Delete..."), TTRC("Move the selected files to the system trash."));
 	StudioUI::style_delete_button(delete_area_button);
-	delete_area_button->connect(SceneStringName(pressed), callable_mp(this, &StudioScene3DEditor::_delete_pressed));
+	delete_area_button->connect(SceneStringName(pressed), callable_mp(this, &StudioScene3DEditor::_area_button_pressed).bind(int(AREA_DELETE)));
 	scene_buttons->add_child(delete_area_button);
 
 	VBoxContainer *hierarchy = memnew(VBoxContainer);
@@ -2400,8 +2721,13 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	item_tree->set_hide_root(true);
 	item_tree->set_select_mode(Tree::SELECT_MULTI);
 	item_tree->set_v_size_flags(SIZE_EXPAND_FILL);
-	item_tree->set_tooltip_text(TTRC("Ctrl+Click or Shift+Click selects several."));
+	item_tree->set_tooltip_text(TTRC("Ctrl+Click or Shift+Click selects several; drag items onto a folder (or off it). Right-click for folders and more."));
+	item_tree->set_drag_forwarding(callable_mp(this, &StudioScene3DEditor::_tree_get_drag_data), callable_mp(this, &StudioScene3DEditor::_tree_can_drop_data), callable_mp(this, &StudioScene3DEditor::_tree_drop_data));
+	item_tree->connect("item_collapsed", callable_mp(this, &StudioScene3DEditor::_tree_item_collapsed));
 	item_tree->connect("multi_selected", callable_mp(this, &StudioScene3DEditor::_tree_multi_selected));
+	item_tree->set_allow_rmb_select(true);
+	item_tree->connect("item_mouse_selected", callable_mp(this, &StudioScene3DEditor::_tree_menu_requested));
+	item_tree->connect("empty_clicked", callable_mp(this, &StudioScene3DEditor::_tree_menu_requested));
 	hierarchy->add_child(item_tree);
 
 	// Center: one toolbar row, the viewport, the status line.
@@ -2451,20 +2777,20 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	mode_buttons[StudioGizmo3D::MODE_MOVE]->set_pressed_no_signal(true);
 	toolbar->add_child(memnew(VSeparator));
 
-	grid_snap_option = memnew(OptionButton);
-	for (const double snap : GRID_SNAP_VALUES) {
-		grid_snap_option->add_item(String::num(snap));
-	}
-	grid_snap_option->select(1);
-	grid_snap_option->set_tooltip_text(TTRC("Grid snap in metres."));
-	toolbar->add_child(grid_snap_option);
-	rotation_snap_option = memnew(OptionButton);
-	for (const double snap : ANGLE_SNAP_VALUES) {
-		rotation_snap_option->add_item(String::num(snap, 0) + String::utf8("°"));
-	}
-	rotation_snap_option->set_tooltip_text(TTRC("Rotation snap."));
-	toolbar->add_child(rotation_snap_option);
+	grid_snap = memnew(StudioSnapChoice);
+	grid_snap->setup(GRID_SNAP_VALUES, GRID_SNAP_COUNT, 0.01, 100.0, 0.01, " m", 2.0, TTR("Grid snap in metres."));
+	grid_snap->load("scene_grid", 1);
+	toolbar->add_child(grid_snap);
+	rotation_snap = memnew(StudioSnapChoice);
+	rotation_snap->setup(ANGLE_SNAP_VALUES, ANGLE_SNAP_COUNT, 0.5, 180.0, 0.5, String::utf8("°"), 30.0, TTR("Rotation snap."));
+	rotation_snap->load("scene_rotation", 0);
+	toolbar->add_child(rotation_snap);
 	toolbar->add_child(memnew(VSeparator));
+
+	tile_stamp_button = _tool_button(TTRC("Tile Stamp"), TTRC("Paint tiles from the Tileset Palette: click or drag, Ctrl+drag erases, Esc stops."));
+	tile_stamp_button->set_toggle_mode(true);
+	tile_stamp_button->connect(SceneStringName(toggled), callable_mp(this, &StudioScene3DEditor::_stamp_toggled));
+	toolbar->add_child(tile_stamp_button);
 
 	Button *floor_button = _tool_button(TTRC("Snap to Floor"), TTRC("Drop the selected objects onto the surface beneath them (End)."));
 	floor_button->connect(SceneStringName(pressed), callable_mp(this, &StudioScene3DEditor::_snap_to_floor));
@@ -2548,6 +2874,25 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	tools->add_child(open_maker_button);
 	tools->hide();
 
+	// Under a selected tile.
+	VBoxContainer *tile_box = memnew(VBoxContainer);
+	tile_tools = tile_box;
+	inspector_box->add_child(tile_box);
+	apply_tile_button = _tool_button(TTRC("Apply Palette Tile"), TTRC("Give the selected tiles the region and settings picked in the Tileset Palette."));
+	apply_tile_button->connect(SceneStringName(pressed), callable_mp(this, &StudioScene3DEditor::_apply_tile_pressed));
+	tile_box->add_child(apply_tile_button);
+	tile_box->hide();
+
+	palette_fold_button = memnew(Button);
+	palette_fold_button->set_toggle_mode(true);
+	palette_fold_button->set_flat(true);
+	palette_fold_button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
+	palette_fold_button->connect(SceneStringName(toggled), callable_mp(this, &StudioScene3DEditor::_fold_toggled).bind(2));
+	inspector_box->add_child(palette_fold_button);
+	tile_palette = memnew(StudioTilePalette);
+	palette_frame = StudioUI::frame(tile_palette);
+	inspector_box->add_child(palette_frame);
+
 	reusable_dialog = memnew(ConfirmationDialog);
 	reusable_dialog->set_title(TTRC("Save as Reusable Prop"));
 	reusable_dialog->set_ok_button_text(TTRC("Save"));
@@ -2582,19 +2927,33 @@ StudioScene3DEditor::StudioScene3DEditor() {
 
 	for (int i = 0; i < FIELD_COUNT; i++) {
 		const int target = FIELD_ROWS[i].target;
-		_build_field(target == T_SCENE ? scene_grid : (target == T_ITEM ? item_grid : environment_grid), i);
+		_build_field(target == T_SCENE || target == T_FLOOR ? scene_grid : (target == T_ITEM ? item_grid : environment_grid), i);
 	}
 	// Milestone 3 QoL: frame the scene camera on the Player Spawn, keeping its rotation, fov and distance.
 	scene_grid->add_child(memnew(Control));
 	Button *center_button = _tool_button(TTRC("Center Camera on Player"), TTRC("Move the scene camera so the Player Spawn is in the middle of its view, keeping its rotation, FOV and viewing distance."));
 	center_button->connect(SceneStringName(pressed), callable_mp(this, &StudioScene3DEditor::_center_camera_on_player));
 	scene_grid->add_child(center_button);
+	scene_grid->add_child(memnew(Control));
+	Button *floor_tile_button = _tool_button(TTRC("Use Palette Tile as Floor"), TTRC("Repeat the region picked in the Tileset Palette across the ground at the floor height."));
+	floor_tile_button->connect(SceneStringName(pressed), callable_mp(this, &StudioScene3DEditor::_floor_from_palette_pressed));
+	scene_grid->add_child(floor_tile_button);
 	event_picker = memnew(StudioEventPicker);
 	add_child(event_picker);
 	_fold_toggled(false, 0); // Collapsed by default.
 	_fold_toggled(false, 1);
+	_fold_toggled(false, 2);
 
 	add_child(columns);
+
+	rename_dialog = memnew(ConfirmationDialog);
+	rename_dialog->set_title(TTRC("Rename"));
+	rename_dialog->set_ok_button_text(TTRC("Rename"));
+	rename_edit = memnew(LineEdit);
+	rename_dialog->add_child(rename_edit);
+	rename_dialog->register_text_enter(rename_edit);
+	rename_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioScene3DEditor::_rename_confirmed));
+	add_child(rename_dialog);
 
 	new_dialog = memnew(ConfirmationDialog);
 	new_dialog->set_title(TTRC("New 3D Scene"));
@@ -2618,13 +2977,6 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	StudioUI::style_delete_button(discard_dialog->get_ok_button());
 	discard_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioScene3DEditor::_discard_confirmed));
 	add_child(discard_dialog);
-
-	delete_dialog = memnew(ConfirmationDialog);
-	delete_dialog->set_title(TTRC("Delete 3D Scene"));
-	delete_dialog->set_ok_button_text(TTRC("Delete"));
-	StudioUI::style_delete_button(delete_dialog->get_ok_button());
-	delete_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioScene3DEditor::_delete_confirmed));
-	add_child(delete_dialog);
 
 	path_dialog = memnew(EditorFileDialog);
 	path_dialog->set_title(TTRC("Choose a Texture"));

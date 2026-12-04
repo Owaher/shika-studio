@@ -1,17 +1,21 @@
 #pragma once
 
 #include "core/math/aabb.h"
+#include "core/math/color.h"
 #include "core/math/transform_3d.h"
 #include "core/string/ustring.h"
 #include "core/variant/array.h"
 #include "core/variant/dictionary.h"
 #include "core/variant/variant.h"
 
+class Light3D;
+class MeshInstance3D;
 class Node3D;
 
 // The shared 3D prop builder (Milestone 1, see STUDIO_SPEC.md, "3D props"). A prop is a JSON file,
 // res://props/<id>.json: {id, name, tags, pivot_preset, has_collision, parts: [{name, shape, position,
-// rotation_deg, scale, material}]}. "scale" is the part's size in metres (every shape is 1 x 1 x 1 at
+// rotation_deg, scale, material, editor_locked}], lights: [{name, type, position, rotation_deg, color,
+// energy, range, spot_angle, god_ray, ray_opacity, shadow_enabled, editor_locked}]}. "scale" is the part's size in metres (every shape is 1 x 1 x 1 at
 // scale [1, 1, 1]); sizes go into the mesh, never into the node, so a triplanar texture keeps its
 // tiling when a part is resized. The Assets tab (Prop Maker), the Database's Prop Library and the
 // future Side Scroll and Maps editors all build their Node3D from the same JSON through build().
@@ -33,6 +37,7 @@ PackedStringArray get_faces(const String &p_shape);
 // Data.
 Dictionary default_material();
 Dictionary default_part(const String &p_shape, const String &p_name);
+Dictionary default_light(const String &p_type, const String &p_name); // "omni" or "spot".
 // A prop with every key present and in range (unknown keys are kept), or an empty Dictionary when
 // p_data isn't a Dictionary with a "parts" array.
 Dictionary normalize(const Variant &p_data);
@@ -50,6 +55,10 @@ Vector3 part_size(const Dictionary &p_part); // Quads are 0.02 thick; round shap
 AABB part_local_aabb(const Dictionary &p_part); // Centred on the part's origin.
 AABB prop_bounds(const Dictionary &p_prop); // Of every part, empty (size zero) with no parts.
 Vector3 pivot_point(const Dictionary &p_prop); // Where the pivot preset sits in authoring space.
+
+// The Light3D for one entry of a prop's "lights", placed in the prop's authoring space. A light with
+// "god_ray" carries volumetric rays (StudioGodRays) and casts shadows.
+Light3D *make_light(const Dictionary &p_light);
 
 // Building. The caller owns the returned node (nullptr when a .glb can't be loaded).
 Node3D *build(const Dictionary &p_prop, const Options &p_options = Options());

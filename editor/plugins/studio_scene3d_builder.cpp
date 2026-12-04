@@ -4,7 +4,9 @@
 #include "core/io/image.h"
 #include "core/io/json.h"
 #include "core/math/math_funcs.h"
+#include "editor/plugins/studio_god_rays.h"
 #include "editor/plugins/studio_prop_builder.h"
+#include "editor/plugins/studio_tiles_3d.h"
 #include "editor/plugins/studio_weather_3d.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/light_3d.h"
@@ -117,6 +119,16 @@ Dictionary StudioScene3D::default_object(const String &p_kind) {
 		object["pool"] = ""; // An NPC preset pool.
 		object["density"] = 6; // 0-20 walkers.
 		object["behavior"] = "pass_through"; // Or "stroll_pause".
+	} else if (p_kind == "tile_3d") {
+		// A textured quad from a tileset atlas: uv_rect in pixels, size [width, height] in metres.
+		object["name"] = "Tile";
+		object["tileset_id"] = "";
+		object["texture_path"] = "";
+		const Dictionary floor = StudioTiles::default_floor_texture();
+		object["uv_rect"] = floor["uv_rect"];
+		object["size"] = floor["tile_size"];
+		object["orientation"] = "floor"; // Or "wall": upright on its bottom centre, facing +Z.
+		object["has_collision"] = false;
 	} else {
 		object["name"] = p_kind == "npc" ? "NPC" : (p_kind == "player_spawn" ? "Player" : "Sprite");
 		if (p_kind == "npc") {
@@ -161,8 +173,8 @@ Dictionary StudioScene3D::default_light(const String &p_type) {
 	light["spot_angle"] = 45.0;
 	light["shadow_enabled"] = p_type == "directional";
 	light["id"] = ""; // Phase 2: set_light targets lights by ID.
-	if (p_type == "spot") {
-		light["god_ray"] = false; // Phase 2: a translucent cone along the beam.
+	if (p_type != "directional") {
+		light["god_ray"] = false; // Volumetric rays (StudioGodRays); they turn shadows on.
 		light["ray_opacity"] = 0.25;
 	}
 	return light;
@@ -344,7 +356,78 @@ Dictionary StudioScene3D::normalize(const Dictionary &p_scene) {
 		objects[i] = object;
 	}
 	scene["objects"] = objects;
+
+	// Hierarchy folders and the floor texture are optional: older files stay as they are.
+	PackedStringArray folder_ids;
+	if (scene.get("folders", Variant()).get_type() == Variant::ARRAY) {
+		const Array source = scene["folders"];
+		Array folders;
+		PackedStringArray taken;
+		for (int i = 0; i < source.size(); i++) {
+			if (source[i].get_type() == Variant::DICTIONARY) {
+				taken.push_back(String(Dictionary(source[i]).get("id", "")));
+			}
+		}
+		for (int i = 0; i < source.size(); i++) {
+			if (source[i].get_type() != Variant::DICTIONARY) {
+				continue;
+			}
+			Dictionary folder = source[i];
+			String id = String(folder.get("id", ""));
+			if (id.is_empty() || folder_ids.has(id)) {
+				int n = 1;
+				while (taken.has(vformat("folder_%d", n))) {
+					n++;
+				}
+				id = vformat("folder_%d", n);
+				taken.push_back(id);
+				folder["id"] = id;
+			}
+			if (!folder.has("name")) {
+				folder["name"] = "Folder";
+			}
+			folder["collapsed"] = folder.get("collapsed", false).booleanize();
+			folder["editor_locked"] = folder.get("editor_locked", false).booleanize();
+			folder_ids.push_back(id);
+			folders.push_back(folder);
+		}
+		scene["folders"] = folders;
+	}
+	const Array foldered[] = { lights, objects };
+	for (const Array &list : foldered) {
+		for (int i = 0; i < list.size(); i++) {
+			Dictionary item = list[i];
+			if (item.has("folder_id") && !folder_ids.has(String(item["folder_id"]))) {
+				item.erase("folder_id");
+			}
+		}
+	}
+	if (scene.get("floor_texture", Variant()).get_type() == Variant::DICTIONARY) {
+		Dictionary floor = scene["floor_texture"];
+		_fill_defaults(floor, StudioTiles::default_floor_texture());
+	}
 	return scene;
+}
+
+Dictionary StudioScene3D::find_folder(const Dictionary &p_scene, const String &p_folder_id) {
+	const Variant list = p_scene.get("folders", Variant());
+	if (p_folder_id.is_empty() || list.get_type() != Variant::ARRAY) {
+		return Dictionary();
+	}
+	const Array folders = list;
+	for (int i = 0; i < folders.size(); i++) {
+		if (folders[i].get_type() == Variant::DICTIONARY && String(Dictionary(folders[i]).get("id", "")) == p_folder_id) {
+			return folders[i];
+		}
+	}
+	return Dictionary();
+}
+
+bool StudioScene3D::is_item_locked(const Dictionary &p_scene, const Dictionary &p_item) {
+	if (p_item.get("editor_locked", false).booleanize()) {
+		return true;
+	}
+	return find_folder(p_scene, String(p_item.get("folder_id", ""))).get("editor_locked", false).booleanize();
 }
 
 Dictionary StudioScene3D::convert_from_2d(const Dictionary &p_scene_2d, const String &p_new_id) {
@@ -480,7 +563,17 @@ Vector<int> StudioScene3D::animation_cells(const Dictionary &p_animation, int p_
 	return cells;
 }
 
-bool StudioScene3D::character_frame(const Dictionary &p_record, const Ref<Texture2D> &p_sheet, bool p_rpg, const String &p_facing, bool p_moving, const String &p_animation, real_t p_time, Rect2 &r_region, bool &r_mirror) {
+// The animation of p_list called p_name (empty when there is none).
+static Dictionary _sheet_animation(const Array &p_list, const String &p_name) {
+	for (int i = 0; i < p_list.size(); i++) {
+		if (p_list[i].get_type() == Variant::DICTIONARY && _sheet_string(p_list[i], "name") == p_name) {
+			return p_list[i];
+		}
+	}
+	return Dictionary();
+}
+
+bool StudioScene3D::character_frame(const Dictionary &p_record, const Ref<Texture2D> &p_sheet, bool p_rpg, const String &p_facing, bool p_moving, const String &p_animation, real_t p_time, Rect2 &r_region, bool &r_mirror, const String &p_side_facing) {
 	r_mirror = false;
 	if (p_sheet.is_null()) {
 		return false;
@@ -524,15 +617,19 @@ bool StudioScene3D::character_frame(const Dictionary &p_record, const Ref<Textur
 	const int columns = MAX(1, _sheet_int(p_record, "columns", 13));
 	const int rows = MAX(1, _sheet_int(p_record, "rows", 4));
 	const Size2 frame(p_sheet->get_width() / columns, p_sheet->get_height() / rows);
-	r_mirror = p_facing == "left"; // Sprites face right; facing left mirrors the frame.
 	const Array animations = _sheet_array(p_record, "animations");
-	const String wanted = !p_animation.is_empty() ? p_animation : (p_moving ? "walk" : "idle");
+	String facing = p_facing;
 	Dictionary animation;
-	for (int i = 0; i < animations.size(); i++) {
-		if (animations[i].get_type() == Variant::DICTIONARY && _sheet_string(animations[i], "name") == wanted) {
-			animation = animations[i];
-			break;
+	if (p_animation.is_empty() && (p_facing == "up" || p_facing == "down")) {
+		// Walking away from or toward the camera has rows of its own, when the sheet defines them.
+		animation = _sheet_animation(animations, (p_moving ? String("walk_") : String("idle_")) + p_facing);
+		if (animation.is_empty()) {
+			facing = p_side_facing;
 		}
+	}
+	r_mirror = facing == "left"; // Sprites face right; facing left mirrors the frame.
+	if (animation.is_empty()) {
+		animation = _sheet_animation(animations, !p_animation.is_empty() ? p_animation : String(p_moving ? "walk" : "idle"));
 	}
 	if (animation.is_empty() && !animations.is_empty() && animations[0].get_type() == Variant::DICTIONARY) {
 		animation = animations[0];
@@ -636,6 +733,9 @@ AABB StudioScene3D::object_local_bounds(const Dictionary &p_object, const Dictio
 		const Vector3 size = get_vec3(p_object, "size", Vector3(1, 2, 1)).maxf(0.05);
 		return AABB(-size * 0.5, size);
 	}
+	if (kind == "tile_3d") {
+		return StudioTiles::local_bounds(p_object);
+	}
 	if (_is_sprite_kind(kind)) {
 		const double pixel = MAX(double(p_object.get("pixel_size", SPRITE_PIXEL_SIZE)), 0.0001);
 		Ref<Texture2D> sheet;
@@ -669,9 +769,10 @@ AABB StudioScene3D::object_local_bounds(const Dictionary &p_object, const Dictio
 static constexpr int WALK_CYLINDER_SIDES = 12;
 
 // A world-space convex solid from faces given in p_xf's space.
-static void _add_walk_solid(const Vector<Vector<Vector3>> &p_faces, const Transform3D &p_xf, bool p_standable, Vector<StudioScene3D::WalkSolid> &r_solids) {
+static void _add_walk_solid(const Vector<Vector<Vector3>> &p_faces, const Transform3D &p_xf, bool p_standable, Vector<StudioScene3D::WalkSolid> &r_solids, bool p_occludes = true) {
 	StudioScene3D::WalkSolid solid;
 	solid.standable = p_standable;
+	solid.occludes = p_occludes;
 	Vector3 centre;
 	int count = 0;
 	for (const Vector<Vector3> &face : p_faces) {
@@ -762,6 +863,12 @@ static Vector<Vector<Vector3>> _cylinder_faces(const Vector3 &p_half) {
 }
 
 void StudioScene3D::append_walk_solids(const Dictionary &p_object, Vector<WalkSolid> &r_solids) {
+	if (String(p_object.get("kind", "")) == "tile_3d") {
+		if (p_object.get("has_collision", false).booleanize()) {
+			_add_walk_solid(_box_faces(StudioTiles::local_bounds(p_object)), object_transform(p_object), true, r_solids);
+		}
+		return;
+	}
 	if (String(p_object.get("kind", "")) != "prop_3d") {
 		return;
 	}
@@ -779,6 +886,9 @@ void StudioScene3D::append_walk_solids(const Dictionary &p_object, Vector<WalkSo
 		return;
 	}
 	const Array parts = prop.get("parts", Array());
+	if (parts.is_empty() && !Array(prop.get("lights", Array())).is_empty()) {
+		return; // A prop made only of lights has nothing to bump into.
+	}
 	if (parts.is_empty()) {
 		_add_walk_solid(_box_faces(object_local_bounds(p_object)), xf, true, r_solids); // .glb and stand-ins.
 		return;
@@ -789,13 +899,21 @@ void StudioScene3D::append_walk_solids(const Dictionary &p_object, Vector<WalkSo
 		const String shape = String(part.get("shape", "box"));
 		const Vector3 half = StudioPropBuilder::part_size(part) * 0.5;
 		const Transform3D part_xf = to_object * StudioPropBuilder::part_transform(part);
+		const bool occludes = double(Dictionary(part.get("material", Dictionary())).get("alpha", 1.0)) >= 0.5;
 		if (shape == "wedge") {
-			_add_walk_solid(_wedge_faces(half), part_xf, true, r_solids);
+			_add_walk_solid(_wedge_faces(half), part_xf, true, r_solids, occludes);
 		} else if (shape == "cylinder") {
-			_add_walk_solid(_cylinder_faces(half), part_xf, true, r_solids);
+			_add_walk_solid(_cylinder_faces(half), part_xf, true, r_solids, occludes);
 		} else {
-			_add_walk_solid(_box_faces(AABB(-half, half * 2)), part_xf, shape != "sphere" && shape != "cone", r_solids);
+			_add_walk_solid(_box_faces(AABB(-half, half * 2)), part_xf, shape != "sphere" && shape != "cone", r_solids, occludes);
 		}
+	}
+}
+
+void StudioScene3D::collect_walk_solids(const Dictionary &p_scene, Vector<WalkSolid> &r_solids) {
+	const Array objects = p_scene.get("objects", Array());
+	for (int i = 0; i < objects.size(); i++) {
+		append_walk_solids(objects[i], r_solids);
 	}
 }
 
@@ -999,65 +1117,17 @@ static Color _trigger_color(const String &p_type) {
 	return Color(1.0, 1.0, 0.3);
 }
 
-// A spotlight's god ray (Phase 2): an additive, unshaded, double-sided cone from the light along -Z,
-// fading to nothing at its range. The light's color is the material's albedo, the fade is in the vertices.
-static MeshInstance3D *_god_ray_cone(real_t p_angle, real_t p_range, const Color &p_color, real_t p_opacity) {
-	static constexpr int SEGMENTS = 48;
-	static constexpr int RINGS = 10;
-	const real_t spread = Math::tan(Math::deg_to_rad(CLAMP(p_angle, real_t(1), real_t(80))));
-	Ref<ImmediateMesh> mesh;
-	mesh.instantiate();
-	mesh->surface_begin(Mesh::PRIMITIVE_TRIANGLES);
-	const auto vertex = [&](int p_ring, int p_segment) {
-		const real_t t = real_t(p_ring) / RINGS;
-		const real_t around = real_t(Math::TAU) * (p_segment % SEGMENTS) / SEGMENTS;
-		const real_t radius = p_range * t * spread;
-		mesh->surface_set_color(Color(1, 1, 1, p_opacity * Math::pow(real_t(1) - t, real_t(1.5))));
-		mesh->surface_add_vertex(Vector3(Math::cos(around) * radius, Math::sin(around) * radius, -p_range * t));
-	};
-	for (int ring = 0; ring < RINGS; ring++) {
-		for (int segment = 0; segment < SEGMENTS; segment++) {
-			vertex(ring, segment);
-			vertex(ring + 1, segment);
-			vertex(ring + 1, segment + 1);
-			if (ring > 0) {
-				vertex(ring, segment);
-				vertex(ring + 1, segment + 1);
-				vertex(ring, segment + 1);
-			}
-		}
-	}
-	mesh->surface_end();
-
-	Ref<StandardMaterial3D> mat;
-	mat.instantiate();
-	mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
-	mat->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
-	mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
-	mat->set_blend_mode(BaseMaterial3D::BLEND_MODE_ADD);
-	mat->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
-	mat->set_depth_draw_mode(BaseMaterial3D::DEPTH_DRAW_DISABLED);
-	mat->set_albedo(Color(p_color.r, p_color.g, p_color.b, 1));
-
-	MeshInstance3D *instance = memnew(MeshInstance3D);
-	instance->set_name("GodRay");
-	instance->set_mesh(mesh);
-	instance->set_material_override(mat);
-	instance->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
-	return instance;
+void StudioScene3D::set_god_ray_color(Node3D *p_light, const Color &p_color) {
+	StudioGodRays::set_color(p_light, p_color);
 }
 
-void StudioScene3D::set_god_ray_color(Node3D *p_light, const Color &p_color) {
-	if (!p_light) {
-		return;
+// Character sprites write depth where they're opaque, so god rays fade against them.
+static void _discard_sprite_alpha(Node *p_node) {
+	if (Sprite3D *sprite = Object::cast_to<Sprite3D>(p_node)) {
+		sprite->set_alpha_cut_mode(SpriteBase3D::ALPHA_CUT_DISCARD);
 	}
-	MeshInstance3D *ray = Object::cast_to<MeshInstance3D>(p_light->get_node_or_null(NodePath("GodRay")));
-	if (!ray) {
-		return;
-	}
-	const Ref<StandardMaterial3D> mat = ray->get_material_override();
-	if (mat.is_valid()) {
-		mat->set_albedo(Color(p_color.r, p_color.g, p_color.b, 1));
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		_discard_sprite_alpha(p_node->get_child(i));
 	}
 }
 
@@ -1073,7 +1143,7 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 		Node3D *prop = nullptr;
 		if (!StudioScene3D::has_inline_prop(p_object)) {
 			prop = StudioPropBuilder::build_by_id(String(p_object.get("prop_id", "")));
-		} else if (!Array(Dictionary(p_object["prop"])["parts"]).is_empty()) {
+		} else if (!Array(Dictionary(p_object["prop"])["parts"]).is_empty() || !Array(Dictionary(p_object["prop"]).get("lights", Array())).is_empty()) {
 			prop = StudioPropBuilder::build(p_object["prop"]); // Phase 2: parts stored on the object.
 		}
 		if (prop) {
@@ -1123,6 +1193,8 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 			lines->surface_end();
 			holder->add_child(_make_lines(Transform3D(), lines));
 		}
+	} else if (kind == "tile_3d") {
+		holder->add_child(StudioTiles::make_tile(p_object));
 	} else {
 		bool placeholder = false;
 		const Ref<Texture2D> texture = _object_texture(p_object, placeholder);
@@ -1225,8 +1297,12 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 		light->set_color(Color::html(String(data["color"])));
 		light->set_param(Light3D::PARAM_ENERGY, double(data["energy"]));
 		light->set_shadow(bool(data["shadow_enabled"]));
-		if (type == "spot" && bool(data.get("god_ray", false))) {
-			light->add_child(_god_ray_cone(double(data["spot_angle"]), double(data["range"]), Color::html(String(data["color"])), CLAMP(double(data.get("ray_opacity", 0.25)), 0.0, 1.0)));
+		if (type != "directional") {
+			const double opacity = CLAMP(double(data.get("ray_opacity", 0.25)), 0.0, 1.0);
+			light->set_meta("studio_ray_opacity", opacity);
+			if (data.get("god_ray", false).booleanize()) {
+				StudioGodRays::set_ray(light, true, opacity); // Also turns shadows on.
+			}
 		}
 		root->add_child(light);
 
@@ -1244,9 +1320,24 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 		}
 	}
 
+	const real_t floor_height = double(scene.get("floor_height", 0.0));
+	if (MeshInstance3D *ground = StudioTiles::make_ground(scene.get("floor_texture", Dictionary()), floor_height)) {
+		root->add_child(ground);
+	}
+
 	const Array objects = scene["objects"];
 	for (int i = 0; i < objects.size(); i++) {
 		root->add_child(_build_object(objects[i], p_options.editor, scene));
+	}
+
+	// God rays stop at solid geometry; this covers scene lights and the lights of placed props.
+	Vector<MeshInstance3D *> rays;
+	StudioGodRays::collect(root, rays);
+	if (!rays.is_empty()) {
+		Vector<WalkSolid> solids;
+		collect_walk_solids(scene, solids);
+		StudioGodRays::apply_occlusion(root, solids, true, floor_height);
+		_discard_sprite_alpha(root);
 	}
 
 	if (p_options.editor) {

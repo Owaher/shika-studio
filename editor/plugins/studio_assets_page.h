@@ -24,7 +24,9 @@ class Node3D;
 class OptionButton;
 class PopupMenu;
 class SpinBox;
+class Sprite3D;
 class StudioPropViewport;
+class StudioSnapChoice;
 class Tree;
 
 // Studio > Assets: the 3D Prop Maker (Milestone 1, see STUDIO_SPEC.md, "3D props"). Parts (box, wedge,
@@ -58,6 +60,20 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 		MENU_COPY,
 		MENU_PASTE,
 		MENU_DELETE,
+		MENU_ADD_OMNI,
+		MENU_ADD_SPOT,
+		MENU_LOCK,
+		MENU_UNLOCK,
+		MENU_UNLOCK_ALL,
+	};
+
+	// Click tools: while one is on, a left click on a part's face uses it instead of selecting.
+	enum Tool {
+		TOOL_NONE,
+		TOOL_SURFACE, // Surface Snap.
+		TOOL_SCATTER,
+		TOOL_EYEDROPPER,
+		TOOL_BUCKET,
 	};
 
 	// Data. prop is a normalized StudioPropBuilder dictionary; undo snapshots are deep copies of it.
@@ -109,10 +125,10 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 
 	// Toolbar.
 	MenuButton *add_menu_button = nullptr;
-	Button *mode_buttons[4] = {}; // By StudioGizmo3D::Mode: Move, Scale, Rotate, Select.
+	Button *mode_buttons[5] = {}; // By StudioGizmo3D::Mode: Move, Scale, Rotate, Select, Face.
 	Array part_clipboard; // Copied parts.
-	OptionButton *grid_snap_option = nullptr;
-	OptionButton *rotation_snap_option = nullptr;
+	StudioSnapChoice *grid_snap = nullptr;
+	StudioSnapChoice *rotation_snap = nullptr;
 	OptionButton *pivot_option = nullptr;
 	Button *undo_button = nullptr;
 	Button *redo_button = nullptr;
@@ -155,6 +171,143 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 	EditorFileDialog *texture_dialog = nullptr;
 	int texture_dialog_face = -1; // -1: the part's texture; otherwise an index into face_rows.
 	ConfirmationDialog *discard_dialog = nullptr;
+
+	// Embedded lights: one at a time, and never together with a part selection.
+	int selected_light = -1;
+	Tree *lights_tree = nullptr;
+	Control *light_box = nullptr;
+	LineEdit *light_name_edit = nullptr;
+	OptionButton *light_type_option = nullptr;
+	SpinBox *light_spins[2][3] = {}; // Position, rotation.
+	ColorPickerButton *light_color_picker = nullptr;
+	SpinBox *light_energy_spin = nullptr;
+	SpinBox *light_range_spin = nullptr;
+	SpinBox *light_angle_spin = nullptr;
+	SpinBox *light_opacity_spin = nullptr;
+	CheckBox *light_ray_check = nullptr;
+	CheckBox *light_shadow_check = nullptr;
+	MeshInstance3D *light_overlay = nullptr;
+
+	// Viewport tools.
+	Tool tool = TOOL_NONE;
+	Button *tool_buttons[5] = {}; // By Tool; TOOL_NONE has none.
+	OptionButton *surface_shape_option = nullptr;
+	OptionButton *symmetry_option = nullptr; // Off, Mirror X, Mirror Z.
+	OptionButton *pivot_snap_option = nullptr; // 0: the part's centre.
+	Vector<int> group_twins; // Parallel to selection during a gizmo drag: the mirror twin of each, or -1.
+	Dictionary material_clipboard; // The eyedropper's material.
+	Array scatter_sources;
+	bool scatter_stroke = false;
+	Vector3 scatter_last;
+	real_t scatter_spacing = 0.5;
+	int scatter_limit = 0; // Parts that existed when the stroke began; copies don't stack on each other.
+
+	// Character Reference: a viewport overlay only, never part of the prop.
+	OptionButton *character_option = nullptr;
+	OptionButton *sheet_option = nullptr;
+	OptionButton *facing_option = nullptr;
+	SpinBox *reference_pixel_spin = nullptr; // Metres per sheet pixel, as on a scene NPC.
+	Sprite3D *reference_sprite = nullptr;
+	String reference_id;
+	Vector3 reference_position = Vector3(1.0, 0.0, 0.0);
+	bool reference_dragging = false;
+	Vector3 reference_grab; // The feet minus the point the drag started on.
+	double reference_time = 0.0;
+
+	// Material and parametric tools.
+	OptionButton *preset_option = nullptr;
+	SpinBox *metallic_spin = nullptr;
+	SpinBox *alpha_spin = nullptr;
+	SpinBox *uv_offset_spins[3] = {};
+	Button *punch_button = nullptr;
+	Button *hollow_button = nullptr;
+	Button *flush_button = nullptr;
+	ConfirmationDialog *punch_dialog = nullptr;
+	OptionButton *punch_type_option = nullptr;
+	OptionButton *punch_axis_option = nullptr;
+	SpinBox *punch_spins[4] = {}; // Width, height, horizontal offset, vertical offset.
+	ConfirmationDialog *hollow_dialog = nullptr;
+	SpinBox *hollow_spin = nullptr;
+	CheckBox *hollow_floor_check = nullptr;
+	CheckBox *hollow_ceiling_check = nullptr;
+
+	// Locking.
+	bool _is_part_locked(int p_index) const;
+	bool _is_light_locked(int p_index) const;
+	Vector<int> _unlocked_selection() const;
+	void _set_selection_locked(bool p_locked);
+	void _unlock_all();
+	void _update_lock_state();
+	void _popup_context_menu(const Vector2 &p_screen_position);
+	void _tree_menu_requested(const Vector2 &p_position, int p_button, bool p_lights);
+
+	// Symmetry.
+	int _symmetry_axis() const; // -1: off.
+	Vector<int> _find_twins(const Vector<int> &p_parts) const;
+	void _sync_twins(const Vector<int> &p_parts, const Vector<int> &p_twins, bool p_geometry, bool p_material);
+	void _spawn_twins(const Vector<int> &p_parts);
+
+	// Lights.
+	Array _lights() const;
+	Dictionary _light(int p_index) const;
+	bool _has_light() const;
+	void _add_light(const String &p_type);
+	void _select_light(int p_index);
+	void _delete_light();
+	void _duplicate_light();
+	void _rebuild_light_tree();
+	void _light_tree_selected();
+	void _fill_light_fields();
+	void _set_light_value(const String &p_key, const Variant &p_value, const String &p_undo_key);
+	void _light_name_changed(const String &p_text);
+	void _light_type_selected(int p_index);
+	void _light_vec_changed(double p_value, int p_group, int p_axis);
+	void _light_color_changed(const Color &p_color);
+	void _light_number_changed(double p_value, const String &p_key);
+	void _light_flag_toggled(bool p_pressed, const String &p_key);
+	int _pick_light(const Point2 &p_pos, real_t &r_distance) const;
+	void _update_light_overlay();
+
+	// Character Reference.
+	void _refresh_characters();
+	void _character_selected(int p_index);
+	void _reference_option_selected(int p_index);
+	void _reference_scale_changed(double p_value);
+	void _reset_reference();
+	void _update_reference();
+	bool _reference_hit(const Point2 &p_pos, real_t &r_distance) const;
+	void _drag_reference(const Ref<InputEventMouseMotion> &p_motion);
+	void _night_toggled(bool p_pressed);
+
+	// Click tools.
+	void _set_tool(int p_tool);
+	void _tool_toggled(bool p_pressed, int p_tool);
+	int _raycast(const Point2 &p_pos, bool p_include_locked, int p_limit, Vector3 &r_point, Vector3 &r_normal, real_t &r_distance) const;
+	bool _tool_press(const Ref<InputEventMouseButton> &p_button);
+	void _surface_click(const Vector3 &p_point, const Vector3 &p_normal, bool p_move_selection);
+	void _scatter_stamp(const Vector3 &p_point, const Vector3 &p_normal);
+	void _paint_part(int p_index);
+	Vector3 _pivot_world() const; // The primary part's rotation pivot.
+	bool _has_pivot_snap() const;
+	void _pivot_snap_selected(int p_index);
+
+	// Materials and parametric tools.
+	void _preset_selected(int p_index);
+	void _metallic_changed(double p_value);
+	void _alpha_changed(double p_value);
+	void _uv_offset_changed(double p_value, int p_axis);
+	void _punch_pressed();
+	void _punch_confirmed();
+	void _hollow_pressed();
+	void _hollow_confirmed();
+	void _flush_pressed();
+	void _replace_with_pieces(const Array &p_pieces);
+
+	// Construction of the newer UI.
+	void _build_tool_row();
+	void _build_light_inspector(Control *p_inspector);
+	void _build_material_extras(GridContainer *p_grid);
+	void _build_parametric_tools(Control *p_content);
 
 	// Data helpers.
 	Array _parts() const;
@@ -248,8 +401,9 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 
 protected:
 	void _notification(int p_what);
-	// Studio hotkeys (see STUDIO_SPEC.md, "Viewport keys"): Select V / Esc, Move M, Scale E, Rotate R, F,
-	// End, Ctrl+D / C / V / Z / Y, Delete / Backspace. Quiet while flying or typing in a field.
+	// Studio hotkeys (see STUDIO_SPEC.md, "Viewport keys"): Select V / Esc, Move M, Scale E, Rotate R,
+	// Face Resize T, F, End, Ctrl+D / C / V / Z / Y, Ctrl+L / Ctrl+Shift+L (lock / unlock),
+	// Delete / Backspace. Quiet while flying or typing in a field.
 	virtual void shortcut_input(const Ref<InputEvent> &p_event) override;
 
 	// StudioGizmo3D::Host.

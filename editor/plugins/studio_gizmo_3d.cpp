@@ -75,11 +75,12 @@ void StudioGizmo3D::_rebuild() {
 	hover_handle = -1;
 	drag_handle = -1;
 
-	const int count = mode == MODE_SELECT ? 0 : (mode == MODE_SCALE ? 6 : 3);
+	const bool paired = mode == MODE_SCALE || mode == MODE_FACE; // A handle at each end of each axis.
+	const int count = mode == MODE_SELECT ? 0 : (paired ? 6 : 3);
 	for (int i = 0; i < count; i++) {
 		Handle handle;
-		handle.axis = mode == MODE_SCALE ? i / 2 : i;
-		handle.sign = (mode == MODE_SCALE && (i % 2) == 1) ? -1 : 1;
+		handle.axis = paired ? i / 2 : i;
+		handle.sign = (paired && (i % 2) == 1) ? -1 : 1;
 		handle.material = _gizmo_material(GIZMO_AXIS_COLORS[handle.axis]);
 		handle.node = memnew(Node3D);
 		root->add_child(handle.node);
@@ -117,6 +118,16 @@ void StudioGizmo3D::_rebuild() {
 			cube_instance->set_mesh(cube);
 			cube_instance->set_material_override(handle.material);
 			handle.node->add_child(cube_instance);
+		} else if (mode == MODE_FACE) {
+			Ref<BoxMesh> plate; // Flat against its face.
+			plate.instantiate();
+			Vector3 plate_size(0.24, 0.24, 0.24);
+			plate_size[handle.axis] = 0.035;
+			plate->set_size(plate_size);
+			MeshInstance3D *plate_instance = memnew(MeshInstance3D);
+			plate_instance->set_mesh(plate);
+			plate_instance->set_material_override(handle.material);
+			handle.node->add_child(plate_instance);
 		} else {
 			Ref<TorusMesh> ring;
 			ring.instantiate();
@@ -152,6 +163,11 @@ void StudioGizmo3D::_geometry(int p_handle, const State &p_state, real_t p_scale
 		r_origin = p_state.position + r_dir * (half + 0.25 * p_scale);
 		return;
 	}
+	if (mode == MODE_FACE) {
+		r_dir = (_state_basis(p_state).get_column(handle.axis) * handle.sign).normalized();
+		r_origin = p_state.position + r_dir * (p_state.extent[handle.axis] * 0.5 + 0.03 * p_scale);
+		return;
+	}
 	r_origin = p_state.position;
 	r_dir = Vector3();
 	r_dir[handle.axis] = 1.0; // World axis, for Move and Rotate.
@@ -159,7 +175,7 @@ void StudioGizmo3D::_geometry(int p_handle, const State &p_state, real_t p_scale
 
 void StudioGizmo3D::update() {
 	const State state = host->gizmo_get_state();
-	if (!state.valid || mode == MODE_SELECT || (mode == MODE_SCALE && !state.scalable)) {
+	if (!state.valid || mode == MODE_SELECT || ((mode == MODE_SCALE || mode == MODE_FACE) && !state.scalable)) {
 		root->set_visible(false);
 		return;
 	}
@@ -169,14 +185,14 @@ void StudioGizmo3D::update() {
 		Vector3 origin;
 		Vector3 dir;
 		_geometry(i, state, s, origin, dir);
-		Basis basis = mode == MODE_SCALE ? _state_basis(state) : _gizmo_axis_basis(handles[i].axis);
+		Basis basis = (mode == MODE_SCALE || mode == MODE_FACE) ? _state_basis(state) : _gizmo_axis_basis(handles[i].axis);
 		basis = basis * Basis::from_scale(Vector3(s, s, s));
 		handles[i].node->set_transform(Transform3D(basis, origin));
 	}
 }
 
 int StudioGizmo3D::_pick(const Point2 &p_pos, const State &p_state) const {
-	if (!p_state.valid || mode == MODE_SELECT || (mode == MODE_SCALE && !p_state.scalable)) {
+	if (!p_state.valid || mode == MODE_SELECT || ((mode == MODE_SCALE || mode == MODE_FACE) && !p_state.scalable)) {
 		return -1;
 	}
 	const Vector3 ray_origin = viewport->get_ray_origin(p_pos);
@@ -196,7 +212,7 @@ int StudioGizmo3D::_pick(const Point2 &p_pos, const State &p_state) const {
 			if (along > 0 && on_line.distance_to(ray_origin + ray_dir * along) < 0.1 * s) {
 				u = along;
 			}
-		} else if (mode == MODE_SCALE) {
+		} else if (mode == MODE_SCALE || mode == MODE_FACE) {
 			const real_t along = ray_dir.dot(origin - ray_origin);
 			if (along > 0 && origin.distance_to(ray_origin + ray_dir * along) < 0.14 * s) {
 				u = along;
@@ -266,6 +282,19 @@ void StudioGizmo3D::_drag(const Point2 &p_pos) {
 		if (drag_start.centered) {
 			state.position = drag_start.position + drag_vector0 * (applied * 0.5);
 		}
+	} else if (mode == MODE_FACE) {
+		// The dragged face lands on a grid line measured along its own direction; the opposite face stays.
+		const real_t delta = _gizmo_line_param(ray_origin, ray_dir, drag_start.position, drag_vector0) - drag_t0;
+		const real_t start_extent = MAX(drag_start.extent[axis], 0.001);
+		const real_t face = drag_vector0.dot(drag_start.position) + start_extent * 0.5;
+		const real_t opposite = face - start_extent;
+		const real_t new_extent = MAX(Math::snapped(face + delta, grid_snap) - opposite, real_t(0.01));
+		state.size[axis] = new_extent;
+		if (drag_start.lock_xz && axis != 1) {
+			state.size.x = new_extent;
+			state.size.z = new_extent;
+		}
+		state.position = drag_start.position + drag_vector0 * ((new_extent - start_extent) * 0.5);
 	} else {
 		if (drag_vector0 == Vector3()) {
 			return;

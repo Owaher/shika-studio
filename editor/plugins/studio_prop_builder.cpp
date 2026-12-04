@@ -5,6 +5,8 @@
 #include "core/io/json.h"
 #include "core/io/resource_loader.h"
 #include "core/math/math_funcs.h"
+#include "editor/plugins/studio_god_rays.h"
+#include "scene/3d/light_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/physics/collision_shape_3d.h"
 #include "scene/3d/physics/static_body_3d.h"
@@ -14,6 +16,7 @@
 #include "scene/resources/3d/primitive_meshes.h"
 #include "scene/resources/3d/shape_3d.h"
 #include "scene/resources/3d/sphere_shape_3d.h"
+#include "scene/resources/immediate_mesh.h"
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
 #include "scene/resources/packed_scene.h"
@@ -113,6 +116,13 @@ Dictionary StudioPropBuilder::default_material() {
 	material["triplanar"] = true;
 	material["uv_scale"] = _vec3_array(Vector3(1, 1, 1));
 	material["roughness"] = 0.8;
+	material["metallic"] = 0.0;
+	material["alpha"] = 1.0;
+	Array uv_offset;
+	uv_offset.push_back(0.0);
+	uv_offset.push_back(0.0);
+	uv_offset.push_back(0.0);
+	material["uv_offset"] = uv_offset;
 	material["emission_color"] = "#000000";
 	material["emission_energy"] = 0.0;
 	material["filter_nearest"] = true;
@@ -128,7 +138,59 @@ Dictionary StudioPropBuilder::default_part(const String &p_shape, const String &
 	part["rotation_deg"] = _vec3_array(Vector3());
 	part["scale"] = _vec3_array(Vector3(1, 1, 1));
 	part["material"] = default_material();
+	part["editor_locked"] = false;
 	return part;
+}
+
+Dictionary StudioPropBuilder::default_light(const String &p_type, const String &p_name) {
+	const bool spot = p_type == "spot";
+	Dictionary light;
+	light["name"] = p_name;
+	light["type"] = spot ? "spot" : "omni";
+	light["position"] = _vec3_array(Vector3(0, 1.5, 0));
+	light["rotation_deg"] = _vec3_array(spot ? Vector3(-90, 0, 0) : Vector3());
+	light["color"] = "#ffffff";
+	light["energy"] = 1.0;
+	light["range"] = 5.0;
+	light["spot_angle"] = 30.0;
+	light["god_ray"] = false;
+	light["ray_opacity"] = 0.25;
+	light["shadow_enabled"] = false;
+	light["editor_locked"] = false;
+	return light;
+}
+
+// Every key present and in range; unknown keys are kept.
+static Dictionary _normalize_light(const Variant &p_source) {
+	if (p_source.get_type() != Variant::DICTIONARY) {
+		return Dictionary();
+	}
+	const Dictionary source = p_source;
+	const String type = _str(source.get("type", Variant())) == "spot" ? "spot" : "omni";
+	String name = _str(source.get("name", Variant())).strip_edges();
+	if (name.is_empty()) {
+		name = type == "spot" ? "Spot Light" : "Light";
+	}
+	Dictionary light;
+	light["name"] = name;
+	light["type"] = type;
+	light["position"] = _vec3_array(_read_vec3(source.get("position", Variant()), Vector3()));
+	light["rotation_deg"] = _vec3_array(_read_vec3(source.get("rotation_deg", Variant()), Vector3()));
+	light["color"] = _color_text(source.get("color", Variant()), "#ffffff");
+	light["energy"] = MAX(_num(source.get("energy", Variant()), 1.0), 0.0);
+	light["range"] = MAX(_num(source.get("range", Variant()), 5.0), 0.05);
+	light["spot_angle"] = CLAMP(_num(source.get("spot_angle", Variant()), 30.0), 1.0, 89.0);
+	light["god_ray"] = source.get("god_ray", false).booleanize();
+	light["ray_opacity"] = CLAMP(_num(source.get("ray_opacity", Variant()), 0.25), 0.0, 1.0);
+	light["shadow_enabled"] = source.get("shadow_enabled", false).booleanize();
+	light["editor_locked"] = source.get("editor_locked", false).booleanize();
+	const Array keys = source.keys();
+	for (const Variant &key : keys) {
+		if (!light.has(key)) {
+			light[key] = source[key];
+		}
+	}
+	return light;
 }
 
 static Dictionary _normalize_material(const Variant &p_source) {
@@ -148,6 +210,17 @@ static Dictionary _normalize_material(const Variant &p_source) {
 	uv = uv.maxf(0.001);
 	material["uv_scale"] = _vec3_array(uv);
 	material["roughness"] = CLAMP(_num(source.get("roughness", Variant()), 0.8), 0.0, 1.0);
+	material["metallic"] = CLAMP(_num(source.get("metallic", Variant()), 0.0), 0.0, 1.0);
+	material["alpha"] = CLAMP(_num(source.get("alpha", Variant()), 1.0), 0.0, 1.0);
+	Vector3 offset;
+	const Variant offset_value = source.get("uv_offset", Variant());
+	if (offset_value.get_type() == Variant::INT || offset_value.get_type() == Variant::FLOAT) {
+		const double n = offset_value;
+		offset = Vector3(n, n, n);
+	} else {
+		offset = _read_vec3(offset_value, offset);
+	}
+	material["uv_offset"] = _vec3_array(offset);
 	material["emission_color"] = _color_text(source.get("emission_color", Variant()), "#000000");
 	material["emission_energy"] = MAX(_num(source.get("emission_energy", Variant()), 0.0), 0.0);
 	material["filter_nearest"] = source.get("filter_nearest", true).booleanize();
@@ -191,6 +264,7 @@ static Dictionary _normalize_part(const Variant &p_source) {
 	part["rotation_deg"] = _vec3_array(_read_vec3(source.get("rotation_deg", Variant()), Vector3()));
 	part["scale"] = _vec3_array(size);
 	part["material"] = _normalize_material(source.get("material", Variant()));
+	part["editor_locked"] = source.get("editor_locked", false).booleanize();
 	return part;
 }
 
@@ -270,6 +344,18 @@ Dictionary StudioPropBuilder::normalize(const Variant &p_data) {
 		}
 	}
 	prop["parts"] = parts;
+	Array lights;
+	const Variant light_value = source.get("lights", Variant());
+	if (light_value.get_type() == Variant::ARRAY) {
+		const Array source_lights = light_value;
+		for (const Variant &light : source_lights) {
+			const Dictionary normalized = _normalize_light(light);
+			if (!normalized.is_empty()) {
+				lights.push_back(normalized);
+			}
+		}
+	}
+	prop["lights"] = lights;
 	// Keys Studio doesn't edit survive a load and save.
 	const Array source_keys = source.keys();
 	for (const Variant &key : source_keys) {
@@ -404,7 +490,14 @@ Vector3 StudioPropBuilder::pivot_point(const Dictionary &p_prop) {
 static Ref<StandardMaterial3D> _make_material(const Dictionary &p_material, const String &p_texture_override, bool p_double_sided) {
 	Ref<StandardMaterial3D> mat;
 	mat.instantiate();
-	mat->set_albedo(Color::html(_str(p_material.get("tint", Variant()), "#ffffff")));
+	Color tint = Color::html(_str(p_material.get("tint", Variant()), "#ffffff"));
+	tint.a = CLAMP(_num(p_material.get("alpha", Variant()), 1.0), 0.0, 1.0);
+	mat->set_albedo(tint);
+	if (tint.a < 0.999) {
+		mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+	}
+	mat->set_metallic(_num(p_material.get("metallic", Variant()), 0.0));
+	mat->set_uv1_offset(_read_vec3(p_material.get("uv_offset", Variant()), Vector3()));
 	const String texture_path = p_texture_override.is_empty() ? _str(p_material.get("texture_path", Variant())) : p_texture_override;
 	if (!texture_path.is_empty() && ResourceLoader::exists(texture_path)) {
 		Ref<Texture2D> texture = ResourceLoader::load(texture_path);
@@ -571,6 +664,36 @@ static Ref<Shape3D> _make_shape(const String &p_shape, const Vector3 &p_size, co
 }
 
 // ---------------------------------------------------------------------------------------------
+// Lights.
+
+Light3D *StudioPropBuilder::make_light(const Dictionary &p_light) {
+	const Dictionary data = _normalize_light(p_light);
+	const bool spot = _str(data.get("type", Variant())) == "spot";
+	const double range = _num(data.get("range", Variant()), 5.0);
+	const double angle = _num(data.get("spot_angle", Variant()), 30.0);
+	const Color color = Color::html(_str(data.get("color", Variant()), "#ffffff"));
+	Light3D *light = nullptr;
+	if (spot) {
+		light = memnew(SpotLight3D);
+		light->set_param(Light3D::PARAM_SPOT_ANGLE, angle);
+	} else {
+		light = memnew(OmniLight3D);
+	}
+	light->set_name(_str(data.get("name", Variant()), "Light"));
+	light->set_param(Light3D::PARAM_RANGE, range);
+	light->set_param(Light3D::PARAM_ENERGY, _num(data.get("energy", Variant()), 1.0));
+	light->set_color(color);
+	light->set_shadow(data.get("shadow_enabled", false).booleanize());
+	light->set_transform(part_transform(data));
+	const double opacity = _num(data.get("ray_opacity", Variant()), 0.25);
+	light->set_meta("studio_ray_opacity", opacity);
+	if (data.get("god_ray", false).booleanize()) {
+		StudioGodRays::set_ray(light, true, opacity); // Also turns shadows on.
+	}
+	return light;
+}
+
+// ---------------------------------------------------------------------------------------------
 // Building.
 
 Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_options) {
@@ -651,6 +774,14 @@ Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_opti
 			}
 		}
 	}
+	// Embedded lights sit with the parts, so the pivot moves them too. They carry no "studio_light_id":
+	// Set Light events only target a scene's own lights.
+	const Array lights = prop["lights"];
+	for (int i = 0; i < lights.size(); i++) {
+		Light3D *light = make_light(lights[i]);
+		light->set_meta("prop_light_index", i);
+		content->add_child(light, true);
+	}
 	return root;
 }
 
@@ -691,7 +822,7 @@ Node3D *StudioPropBuilder::build_glb(const String &p_path, bool p_wireframe) {
 static void _gather_bounds(Node *p_node, const Transform3D &p_xf, AABB &r_box, bool &r_any) {
 	for (int i = 0; i < p_node->get_child_count(); i++) {
 		Node *child = p_node->get_child(i);
-		if (String(child->get_name()) == "CollisionDebug") {
+		if (String(child->get_name()) == "CollisionDebug" || String(child->get_name()) == "GodRay") {
 			continue;
 		}
 		Transform3D xf = p_xf;

@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/math/aabb.h"
+#include "core/math/plane.h"
 #include "core/math/vector2i.h"
 #include "editor/plugins/studio_gizmo_3d.h"
 #include "editor/plugins/studio_weather_3d.h"
@@ -38,11 +39,16 @@
 
 class AspectRatioContainer;
 class Button;
+class CheckBox;
 class ConfirmationDialog;
 class EditorFileDialog;
 class GridContainer;
 class ItemList;
 class HBoxContainer;
+class StudioAreaActions;
+class StudioFolderTree;
+class StudioSnapChoice;
+class StudioTilePalette;
 class Label;
 class LineEdit;
 class MenuButton;
@@ -77,6 +83,7 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 		T_ENV,
 		T_FOG,
 		T_ITEM,
+		T_FLOOR, // The scene's "floor_texture".
 	};
 
 	enum FieldType {
@@ -90,6 +97,14 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 		F_PATH,
 		F_EVENT, // Milestone 3 QoL: an event ID, with Select Event... (StudioEventPicker).
 		F_CHOICE, // Phase 2: a dropdown filled from the project (switches, NPC pools, mood presets).
+		F_VEC2, // Width and depth (or height): tile sizes and the floor texture's extent.
+	};
+
+	// The area browser's right-click and button actions.
+	enum AreaAction {
+		AREA_RENAME = 1,
+		AREA_DUPLICATE,
+		AREA_DELETE,
 	};
 
 	// Add / context menu item IDs.
@@ -112,6 +127,13 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 		MENU_DELETE,
 		MENU_ADD_INLINE_PROP, // Phase 2.
 		MENU_ADD_CROWD,
+		MENU_LOCK,
+		MENU_UNLOCK,
+		MENU_UNLOCK_ALL,
+		MENU_NEW_FOLDER,
+		MENU_GROUP,
+		MENU_UNGROUP,
+		MENU_RENAME,
 	};
 
 	struct FieldWidget {
@@ -151,7 +173,16 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	bool pending_new = false;
 	PackedStringArray prop_files; // The prop picker's props, parallel to prop_list.
 	int path_field = -1;
-	String delete_path;
+	PackedStringArray area_files; // The area browser's files, parallel to area_tree's entries.
+	String selected_folder; // The hierarchy folder whose row is selected, if any.
+	String rename_folder_id; // What the rename dialog renames: this folder, else rename_target.
+	Vector2i rename_target;
+	// Tile stamping: one press-drag-release stroke is one undo step.
+	bool stroke_active = false;
+	bool stroke_erasing = false;
+	bool stroke_pushed = false;
+	Plane stroke_plane; // The floor, or the wall being built.
+	Dictionary stroke_tile; // The palette's tile fields.
 	mutable Dictionary bounds_cache; // Object bounds by prop / texture, cleared when the view is shown.
 
 	// Group gizmo drags: the selection as it was when the drag began.
@@ -171,12 +202,17 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	Vector3 place_point;
 
 	// Left column.
-	ItemList *scene_list = nullptr;
+	StudioFolderTree *area_tree = nullptr;
+	StudioAreaActions *area_actions = nullptr;
 	Label *list_heading = nullptr;
 	Button *new_area_button = nullptr;
 	Button *convert_button = nullptr;
+	Button *rename_area_button = nullptr;
+	Button *duplicate_area_button = nullptr;
 	Button *delete_area_button = nullptr;
 	Tree *item_tree = nullptr;
+	ConfirmationDialog *rename_dialog = nullptr;
+	LineEdit *rename_edit = nullptr;
 
 	// Center.
 	Label *status_label = nullptr;
@@ -188,8 +224,14 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	Button *free_roam_button = nullptr;
 	MenuButton *add_menu_button = nullptr;
 	Button *mode_buttons[4] = {}; // By StudioGizmo3D::Mode: Move, Scale, Rotate, Select.
-	OptionButton *grid_snap_option = nullptr;
-	OptionButton *rotation_snap_option = nullptr;
+	StudioSnapChoice *grid_snap = nullptr;
+	StudioSnapChoice *rotation_snap = nullptr;
+	Button *tile_stamp_button = nullptr;
+	Button *palette_fold_button = nullptr;
+	Control *palette_frame = nullptr;
+	StudioTilePalette *tile_palette = nullptr;
+	Control *tile_tools = nullptr; // Under a selected tile.
+	Button *apply_tile_button = nullptr;
 	Button *undo_button = nullptr;
 	Button *redo_button = nullptr;
 	StudioGizmo3D gizmo;
@@ -215,7 +257,6 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	OptionButton *convert_option = nullptr;
 	PackedStringArray convert_paths;
 	ConfirmationDialog *discard_dialog = nullptr;
-	ConfirmationDialog *delete_dialog = nullptr;
 	EditorFileDialog *path_dialog = nullptr;
 	StudioEventPicker *event_picker = nullptr;
 	int event_field = -1; // The F_EVENT field the picker fills.
@@ -269,6 +310,44 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	// Files.
 	void _refresh_scene_list();
 	void _scene_list_selected(int p_index);
+	// The area browser (studio_scene3d_tree.cpp): folders, Rename, Duplicate and Delete.
+	void _select_loaded_area();
+	PackedStringArray _area_paths(const PackedInt32Array &p_indices) const;
+	void _area_menu_action(int p_id, const PackedInt32Array &p_indices);
+	void _area_request(const PackedInt32Array &p_indices, int p_id);
+	void _area_button_pressed(int p_id);
+	bool _is_area_unsaved(const String &p_path) const;
+	void _move_areas(const PackedInt32Array &p_indices, const String &p_folder);
+	void _area_action_done(const String &p_old_path, const String &p_new_path, const String &p_status);
+	// Hierarchy folders (studio_scene3d_tree.cpp).
+	void _tree_item_collapsed(Object *p_item);
+	Vector<Vector2i> _folderable_selection() const;
+	Vector<Vector2i> _folder_contents(const String &p_folder_id) const;
+	String _append_folder(const String &p_name);
+	void _assign_folder(const Vector<Vector2i> &p_items, const String &p_folder_id);
+	void _move_to_folder(const Vector<Vector2i> &p_items, const String &p_folder_id);
+	void _new_folder();
+	void _group_selection();
+	void _ungroup();
+	void _delete_folder(const String &p_folder_id);
+	void _duplicate_folder(const String &p_folder_id);
+	void _set_folder_locked(const String &p_folder_id, bool p_locked);
+	void _frame_folder(const String &p_folder_id);
+	void _rename_pressed();
+	void _rename_confirmed();
+	Variant _tree_get_drag_data(const Point2 &p_point);
+	bool _tree_can_drop_data(const Point2 &p_point, const Variant &p_data) const;
+	void _tree_drop_data(const Point2 &p_point, const Variant &p_data);
+	void _apply_drop(const Array &p_items, const String &p_folder_id);
+	// Tile stamping.
+	void _stamp_toggled(bool p_pressed);
+	bool _stamp_input(const Ref<InputEvent> &p_event);
+	bool _begin_stroke(const Point2 &p_pos, bool p_erase);
+	void _stroke_to(const Point2 &p_pos);
+	void _end_stroke();
+	int _tile_under(const Point2 &p_pos, real_t &r_distance) const;
+	void _apply_tile_pressed();
+	void _floor_from_palette_pressed();
 	void _open_file(const String &p_path);
 	bool _save();
 	void _save_pressed();
@@ -276,8 +355,6 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	void _new_confirmed();
 	void _convert_pressed();
 	void _convert_confirmed();
-	void _delete_pressed();
-	void _delete_confirmed();
 	void _discard_confirmed();
 	void _close_scene();
 
@@ -302,6 +379,14 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	void _draw_marquee();
 	void _viewport_input(const Ref<InputEvent> &p_event);
 	void _set_gizmo_mode(int p_mode);
+
+	// Selection locking: objects and lights with "editor_locked" can't be changed, and viewport clicks go
+	// through them. Editor only; the camera and its markers can't be locked.
+	bool _is_locked(SelectionType p_type, int p_index) const;
+	void _set_selection_locked(bool p_locked);
+	void _unlock_all();
+	void _popup_context_menu(const Vector2 &p_screen_position);
+	void _tree_menu_requested(const Vector2 &p_position, int p_button);
 
 	// Menus and tools.
 	void _fill_add_items(PopupMenu *p_menu);

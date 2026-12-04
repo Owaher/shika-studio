@@ -51,8 +51,8 @@
 #include "scene/scene_string_names.h"
 
 // Import presets, in dropdown order. Index 0 routes each file by its type and name.
-static constexpr const char *ASSET_FOLDERS[] = { "res://characters", "res://backgrounds", "res://props", "res://music", "res://sfx", "res://cutscenes" };
-static constexpr const char *ASSET_PRESET_LABELS[] = { TTRC("Auto (by file type and name)"), TTRC("characters/  (sprite sheets, portraits)"), TTRC("backgrounds/  (scene layers, tilesets)"), TTRC("props/  (prop images)"), TTRC("music/  (tracks)"), TTRC("sfx/  (sound effects)"), TTRC("cutscenes/  (videos)") };
+static constexpr const char *ASSET_FOLDERS[] = { "res://characters", "res://backgrounds", "res://props", "res://music", "res://sfx", "res://cutscenes", "res://tilesets" };
+static constexpr const char *ASSET_PRESET_LABELS[] = { TTRC("Auto (by file type and name)"), TTRC("characters/  (sprite sheets, portraits)"), TTRC("backgrounds/  (scene layers)"), TTRC("props/  (prop images)"), TTRC("music/  (tracks)"), TTRC("sfx/  (sound effects)"), TTRC("cutscenes/  (videos)"), TTRC("tilesets/  (tile atlases)") };
 static constexpr const char *ASSET_EXTENSIONS[] = { "png", "jpg", "jpeg", "webp", "svg", "ogg", "mp3", "wav", "ogv", "gdshader" };
 // Where Scan Unused Assets looks for references.
 static constexpr const char *REFERENCE_DIRS[] = { "res://scenes", "res://maps", "res://events", "res://dialogue", "res://data" };
@@ -149,6 +149,9 @@ String StudioRawAssetsPage::_auto_folder(const String &p_file) {
 	if (extension == "ogg" || extension == "mp3" || extension == "wav") {
 		const bool sfx = extension == "wav" || name.begins_with("sfx") || name.contains("_sfx") || name.contains("se_") || name.contains("click") || name.contains("step");
 		return sfx ? "res://sfx" : "res://music";
+	}
+	if (name.contains("tileset")) {
+		return "res://tilesets";
 	}
 	if (name.contains("char") || name.contains("portrait") || name.contains("_rpg") || name.contains("sprite") || name.contains("npc")) {
 		return "res://characters";
@@ -267,7 +270,7 @@ StudioRawAssetsPage::StudioRawAssetsPage() {
 	for (const char *label : ASSET_PRESET_LABELS) {
 		preset_option->add_item(TTRGET(label));
 	}
-	preset_option->set_tooltip_text(TTRC("Auto: videos to cutscenes/, .wav and sfx-named audio to sfx/, other audio to music/, images named char / portrait / sprite / npc / _rpg to characters/, prop / item / icon to props/, the rest to backgrounds/."));
+	preset_option->set_tooltip_text(TTRC("Auto: videos to cutscenes/, .wav and sfx-named audio to sfx/, other audio to music/, images named tileset to tilesets/, images named char / portrait / sprite / npc / _rpg to characters/, prop / item / icon to props/, the rest to backgrounds/."));
 	import_row->add_child(preset_option);
 	overwrite_check = memnew(CheckBox);
 	overwrite_check->set_text(TTRC("Overwrite"));

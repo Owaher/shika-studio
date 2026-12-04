@@ -352,7 +352,7 @@ void StudioPropViewport::frame_prop() {
 			Node *node = stack[stack.size() - 1];
 			stack.resize(stack.size() - 1);
 			if (MeshInstance3D *instance = Object::cast_to<MeshInstance3D>(node)) {
-				if (instance->get_mesh().is_valid() && String(instance->get_parent()->get_name()) != "CollisionDebug") {
+				if (instance->get_mesh().is_valid() && String(instance->get_parent()->get_name()) != "CollisionDebug" && String(instance->get_name()) != "GodRay") {
 					const AABB part = instance->get_global_transform().xform(instance->get_aabb());
 					if (any) {
 						box.merge_with(part);

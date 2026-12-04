@@ -111,6 +111,7 @@ static const CommandSpec COMMANDS[] = {
 	{ "move", TTRC("Move Character / Player..."), TTRC("Move"), StudioEventsPage::CATEGORY_CHARACTERS },
 	{ "set_position", TTRC("Set Character Position..."), TTRC("Set Position"), StudioEventsPage::CATEGORY_CHARACTERS },
 	{ "set_speed", TTRC("Set Move Speed..."), TTRC("Set Move Speed"), StudioEventsPage::CATEGORY_CHARACTERS }, // Milestone 3 QoL.
+	{ "set_movement_3d", TTRC("Set 3D Movement Mode..."), TTRC("3D Movement Mode"), StudioEventsPage::CATEGORY_CHARACTERS },
 	{ "set_character", TTRC("Swap Character Sprite..."), TTRC("Swap Character Sprite"), StudioEventsPage::CATEGORY_CHARACTERS }, // Phase 2.
 	{ "animation", TTRC("Play Character Animation..."), TTRC("Animation"), StudioEventsPage::CATEGORY_CHARACTERS },
 	{ "emote", TTRC("Show Emote Balloon..."), TTRC("Emote Balloon"), StudioEventsPage::CATEGORY_CHARACTERS },
@@ -223,6 +224,11 @@ static const ParamSpec PARAMS[] = {
 	{ "set_light", "color", TTRC("Color"), StudioEventsPage::PARAM_COLOR, "#ffd9a0", 0, 0, "" },
 	{ "set_light", "intensity", TTRC("Intensity (-1: keep)"), StudioEventsPage::PARAM_FLOAT, "-1", -1, 2, "" },
 	{ "set_light", "frames", TTRC("Blend Frames"), StudioEventsPage::PARAM_INT, "0", 0, 600, "" },
+	{ "set_light", "change_ray", TTRC("Change God Ray (3D spot / omni)"), StudioEventsPage::PARAM_BOOL, "false", 0, 0, "" },
+	{ "set_light", "god_ray", TTRC("God Ray On"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "set_light", "ray_opacity", TTRC("Ray Opacity (-1: keep)"), StudioEventsPage::PARAM_FLOAT, "-1", -1, 1, "" },
+	// 3D areas only: switches between Side (X) and Free (X/Z) until the area changes.
+	{ "set_movement_3d", "movement", TTRC("Movement"), StudioEventsPage::PARAM_ENUM, "free", 0, 0, "side|free" },
 	{ "set_atmosphere", "blur", TTRC("Blur"), StudioEventsPage::PARAM_FLOAT, "0", 0, 1, "" },
 	{ "set_atmosphere", "heat", TTRC("Heat Shimmer"), StudioEventsPage::PARAM_FLOAT, "0", 0, 1, "" },
 	{ "set_atmosphere", "grain", TTRC("Film Grain"), StudioEventsPage::PARAM_FLOAT, "0", 0, 1, "" },
@@ -712,7 +718,17 @@ String StudioEventsPage::_row_text(int p_index) const {
 		if (int(command.get("frames", 0)) > 0) {
 			parts.push_back(vformat(TTR("over %d frames"), int(command.get("frames", 0))));
 		}
+		if (bool(command.get("change_ray", false))) {
+			String ray = bool(command.get("god_ray", true)) ? TTR("god ray on") : TTR("god ray off");
+			if (double(command.get("ray_opacity", -1)) >= 0) {
+				ray += " " + String::num(double(command.get("ray_opacity", -1)), 2);
+			}
+			parts.push_back(ray);
+		}
 		return vformat("%s: %s %s", label, str("target").is_empty() ? TTR("(no ID)") : str("target"), String(", ").join(parts));
+	}
+	if (cmd == "set_movement_3d") {
+		return vformat("%s: %s", label, str("movement") == "free" ? TTR("Free (X/Z)") : TTR("Side (X)"));
 	}
 	if (cmd == "set_atmosphere") {
 		return vformat(TTR("%s: blur %s, heat %s, grain %s over %ss"), label, String::num(double(command.get("blur", 0)), 2), String::num(double(command.get("heat", 0)), 2), String::num(double(command.get("grain", 0)), 2), String::num(double(command.get("seconds", 1)), 1));

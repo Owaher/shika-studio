@@ -81,6 +81,7 @@ class StudioEventPreviewer : public VBoxContainer {
 	Dictionary scene; // Normalized; empty when there is no 3D scene to show.
 	Node3D *world = nullptr; // Owned by the viewport.
 	StudioWeather3D weather_fx; // Its emitters live under world.
+	String preview_movement; // Set 3D Movement Mode during this run: "side" / "free", else "".
 	HashMap<String, String> character_names; // Lowercase display name -> character ID.
 
 	// The run.

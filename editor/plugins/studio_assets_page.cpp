@@ -12,11 +12,16 @@
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
+#include "editor/plugins/studio_god_rays.h"
 #include "editor/plugins/studio_prop_builder.h"
+#include "editor/plugins/studio_prop_tools.h"
 #include "editor/plugins/studio_prop_viewport.h"
+#include "editor/plugins/studio_scene3d_builder.h" // Walk solids, for ray occlusion.
+#include "editor/plugins/studio_snap_choice.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
+#include "scene/3d/sprite_3d.h"
 #include "scene/gui/check_box.h"
 #include "scene/gui/color_picker.h"
 #include "scene/gui/dialogs.h"
@@ -126,11 +131,11 @@ String StudioAssetsPage::_unique_part_name(const String &p_base) const {
 }
 
 real_t StudioAssetsPage::_grid_snap() const {
-	return GRID_SNAPS[CLAMP(grid_snap_option->get_selected(), 0, 2)];
+	return grid_snap->get_value();
 }
 
 real_t StudioAssetsPage::_rotation_snap() const {
-	return ROTATION_SNAPS[CLAMP(rotation_snap_option->get_selected(), 0, 1)];
+	return rotation_snap->get_value();
 }
 
 void StudioAssetsPage::_set_dirty(bool p_dirty) {
@@ -203,6 +208,7 @@ void StudioAssetsPage::_update_undo_buttons() {
 // ---------------------------------------------------------------------------------------------
 // Loading and saving.
 
+// _refresh_all() rebuilds both lists and the inspector.
 void StudioAssetsPage::_refresh_all() {
 	updating = true;
 	name_edit->set_text(prop.get("name", ""));
@@ -235,6 +241,7 @@ void StudioAssetsPage::_new_prop() {
 	loaded_path = String();
 	selection.clear();
 	selected = -1;
+	selected_light = -1;
 	undo_stack.clear();
 	redo_stack.clear();
 	last_undo_key = String();
@@ -253,6 +260,7 @@ bool StudioAssetsPage::_load_prop(const String &p_path) {
 	prop = loaded;
 	loaded_path = p_path;
 	selection.clear();
+	selected_light = -1;
 	if (!_parts().is_empty()) {
 		selection.push_back(0);
 	}
@@ -353,6 +361,7 @@ void StudioAssetsPage::edit_inline(const Dictionary &p_prop, const Callable &p_o
 	}
 	loaded_path = String();
 	selection.clear();
+	selected_light = -1;
 	if (!_parts().is_empty()) {
 		selection.push_back(0);
 	}
@@ -436,9 +445,13 @@ void StudioAssetsPage::_add_part(const String &p_shape) {
 	_set_vec3(new_part, "position", Vector3(base.x, base.y + half_height, base.z));
 	parts.push_back(new_part);
 	prop["parts"] = parts;
+	const int added = parts.size() - 1;
+	Vector<int> fresh;
+	fresh.push_back(added);
+	_spawn_twins(fresh);
 	_set_dirty(true);
 	_rebuild_tree();
-	_select(parts.size() - 1);
+	_select(added);
 	_rebuild_preview();
 }
 
@@ -453,75 +466,34 @@ void StudioAssetsPage::_append_copies(const Array &p_sources, const String &p_su
 	for (int k = 0; k < p_sources.size(); k++) {
 		Dictionary copy = Dictionary(p_sources[k]).duplicate(true);
 		copy["name"] = _unique_part_name(String(copy.get("name", "Part")) + p_suffix);
+		copy["editor_locked"] = false;
 		_set_vec3(copy, "position", _get_vec3(copy, "position") + p_offset);
 		parts.push_back(copy);
 		prop["parts"] = parts; // _unique_part_name() reads prop, so later copies see this one.
 		copies.push_back(parts.size() - 1);
 	}
+	_spawn_twins(copies);
 	_set_dirty(true);
 	_rebuild_tree();
 	_set_selection(copies);
 	_rebuild_preview();
 }
 
-// The selection's parts in selection order (the primary last).
+// The selection's unlocked parts in selection order (the primary last): what duplicate, copy and mirror use.
 Array StudioAssetsPage::_selected_parts() const {
 	Array out;
-	for (const int index : selection) {
-		const Dictionary source = _part(index);
-		if (!source.is_empty()) {
-			out.push_back(source);
-		}
+	for (const int index : _unlocked_selection()) {
+		out.push_back(_part(index));
 	}
 	return out;
 }
 
 void StudioAssetsPage::_duplicate_selected() {
+	if (_has_light()) {
+		_duplicate_light();
+		return;
+	}
 	_append_copies(_selected_parts(), " Copy", Vector3(0.5, 0, 0));
-}
-
-// A mirrored copy of p_source, flipped across the plane through the prop origin perpendicular to p_axis.
-static Dictionary _mirrored_part(const Dictionary &p_source, int p_axis) {
-	Dictionary copy = p_source.duplicate(true);
-	const String shape = p_source["shape"];
-
-	Vector3 position = _get_vec3(p_source, "position");
-	position[p_axis] = -position[p_axis];
-	_set_vec3(copy, "position", position);
-
-	Vector3 flip(1, 1, 1);
-	flip[p_axis] = -1;
-	const Basis mirror = Basis::from_scale(flip);
-	Basis basis = mirror * StudioPropBuilder::part_transform(p_source).basis * mirror;
-	Vector3 size = _get_vec3(p_source, "scale");
-	if (shape == "wedge" && p_axis != 0) {
-		// A reflected ramp is a ramp turned a quarter turn about X, with its Y and Z sizes swapped.
-		basis = basis * Basis(Vector3(1, 0, 0), p_axis == 1 ? -Math::PI / 2 : Math::PI / 2);
-		SWAP(size.y, size.z);
-		_set_vec3(copy, "scale", size);
-	}
-	const Vector3 euler = basis.orthonormalized().get_euler();
-	_set_vec3(copy, "rotation_deg", Vector3(Math::rad_to_deg(euler.x), Math::rad_to_deg(euler.y), Math::rad_to_deg(euler.z)));
-
-	// Face textures follow the faces they were on.
-	Dictionary part_mat = copy["material"];
-	const Dictionary faces = Dictionary(part_mat["face_textures"]);
-	Dictionary swapped;
-	const String pairs[3][2] = { { "left", "right" }, { "top", "bottom" }, { "front", "back" } };
-	const Array keys = faces.keys();
-	for (const Variant &key : keys) {
-		String face = key;
-		if (shape == "box" || p_axis == 0) {
-			if (face == pairs[p_axis][0]) {
-				face = pairs[p_axis][1];
-			} else if (face == pairs[p_axis][1]) {
-				face = pairs[p_axis][0];
-			}
-		}
-		swapped[face] = faces[key];
-	}
-	part_mat["face_textures"] = swapped;
-	return copy;
 }
 
 // Mirrored copies of every selected part, which become the selection (one undo step).
@@ -529,18 +501,25 @@ void StudioAssetsPage::_mirror_selected(int p_axis) {
 	const Array sources = _selected_parts();
 	Array mirrored;
 	for (int k = 0; k < sources.size(); k++) {
-		mirrored.push_back(_mirrored_part(sources[k], CLAMP(p_axis, 0, 2)));
+		mirrored.push_back(StudioPropTools::mirrored_part(sources[k], CLAMP(p_axis, 0, 2)));
 	}
 	_append_copies(mirrored, "_mirror", Vector3());
 }
 
 void StudioAssetsPage::_delete_selected() {
-	if (selection.is_empty()) {
+	if (_has_light()) {
+		_delete_light();
+		return;
+	}
+	Vector<int> doomed = _unlocked_selection();
+	if (doomed.is_empty()) {
+		if (!selection.is_empty()) {
+			_set_status(TTR("Locked parts can't be deleted. Unlock them first (Ctrl+Shift+L)."));
+		}
 		return;
 	}
 	_push_undo();
 	Array parts = _parts();
-	Vector<int> doomed = selection;
 	doomed.sort();
 	for (int k = doomed.size() - 1; k >= 0; k--) {
 		if (doomed[k] >= 0 && doomed[k] < parts.size()) {
@@ -570,10 +549,14 @@ void StudioAssetsPage::_validate_selection() {
 	}
 	selection = kept;
 	selected = selection.is_empty() ? -1 : selection[selection.size() - 1];
+	if (selected_light >= _lights().size() || !selection.is_empty()) {
+		selected_light = -1;
+	}
 }
 
 void StudioAssetsPage::_set_selection(const Vector<int> &p_parts) {
 	selection = p_parts;
+	selected_light = -1;
 	group_start_parts.clear();
 	_validate_selection();
 	_sync_tree_selection();
@@ -637,6 +620,7 @@ void StudioAssetsPage::_tree_multi_selected(Object *p_item, int p_column, bool p
 		picked.push_back(clicked); // The clicked part becomes the primary.
 	}
 	selection = picked;
+	selected_light = -1;
 	group_start_parts.clear();
 	_validate_selection();
 	_fill_part_fields();
@@ -659,6 +643,9 @@ void StudioAssetsPage::_box_select() {
 	Vector<int> picked = marquee_additive ? selection : Vector<int>();
 	const int count = _parts().size();
 	for (int i = 0; i < count; i++) {
+		if (_is_part_locked(i)) {
+			continue;
+		}
 		const AABB box = _part_world_aabb(i);
 		bool any = false;
 		Rect2 screen;
@@ -698,7 +685,22 @@ void StudioAssetsPage::_draw_marquee() {
 void StudioAssetsPage::_rebuild_preview() {
 	StudioPropBuilder::Options options;
 	options.apply_pivot = false; // Parts are edited where they're stored; the pivot is shown as a marker.
-	viewport->set_prop(StudioPropBuilder::build(prop, options));
+	Node3D *built = StudioPropBuilder::build(prop, options);
+	// The prop's own solid parts shorten its god rays. Placed at its pivot, the object's parts land
+	// where they're stored.
+	const Vector3 pivot = StudioPropBuilder::pivot_point(prop);
+	Array position;
+	position.push_back(pivot.x);
+	position.push_back(pivot.y);
+	position.push_back(pivot.z);
+	Dictionary object;
+	object["kind"] = "prop_3d";
+	object["prop"] = prop;
+	object["position"] = position;
+	Vector<StudioScene3D::WalkSolid> solids;
+	StudioScene3D::append_walk_solids(object, solids);
+	StudioGodRays::apply_occlusion(built, solids);
+	viewport->set_prop(built);
 	_update_overlays();
 }
 
@@ -727,7 +729,7 @@ void StudioAssetsPage::_update_overlays() {
 			const Dictionary source = _part(index);
 			const AABB box = StudioPropBuilder::part_local_aabb(source);
 			const Transform3D xform = StudioPropBuilder::part_transform(source);
-			const Color color = index == selected ? Color(1.0, 0.85, 0.25) : Color(0.95, 0.55, 0.2, 0.85);
+			const Color color = _is_part_locked(index) ? Color(0.6, 0.62, 0.68) : (index == selected ? Color(1.0, 0.85, 0.25) : Color(0.95, 0.55, 0.2, 0.85));
 			for (int i = 0; i < 8; i++) {
 				for (int bit = 1; bit <= 4; bit <<= 1) {
 					const int j = i ^ bit;
@@ -737,29 +739,50 @@ void StudioAssetsPage::_update_overlays() {
 				}
 			}
 		}
+		// The snapped rotation pivot: a small cyan cross.
+		if (_has_pivot_snap()) {
+			const Vector3 p = _pivot_world();
+			const Color color(0.3, 1.0, 1.0);
+			_add_line(outline, p - Vector3(0.1, 0, 0), p + Vector3(0.1, 0, 0), color);
+			_add_line(outline, p - Vector3(0, 0.1, 0), p + Vector3(0, 0.1, 0), color);
+			_add_line(outline, p - Vector3(0, 0, 0.1), p + Vector3(0, 0, 0.1), color);
+		}
 		outline->surface_end();
 	}
 	selection_box->set_transform(Transform3D());
 	selection_box->set_mesh(outline);
+	_update_light_overlay();
 	gizmo.update();
 }
 
 void StudioAssetsPage::_set_mode(int p_mode) {
-	const StudioGizmo3D::Mode mode = StudioGizmo3D::Mode(CLAMP(p_mode, 0, 3));
-	for (int i = 0; i < 4; i++) {
+	const StudioGizmo3D::Mode mode = StudioGizmo3D::Mode(CLAMP(p_mode, 0, 4));
+	for (int i = 0; i < 5; i++) {
 		mode_buttons[i]->set_pressed_no_signal(i == mode);
 	}
 	gizmo.set_mode(mode);
+	_update_overlays();
 }
 
 StudioGizmo3D::State StudioAssetsPage::gizmo_get_state() const {
 	StudioGizmo3D::State state;
-	if (!_has_selection()) {
+	if (_has_light()) {
+		if (_is_light_locked(selected_light)) {
+			return state;
+		}
+		const Dictionary light = _light(selected_light);
+		state.valid = true;
+		state.position = _get_vec3(light, "position");
+		state.rotation_deg = _get_vec3(light, "rotation_deg");
+		state.scalable = false;
+		return state;
+	}
+	if (!_has_selection() || _is_part_locked(selected)) {
 		return state;
 	}
 	const Dictionary primary = _part(selected);
 	state.valid = true;
-	state.position = _get_vec3(primary, "position");
+	state.position = (gizmo.get_mode() == StudioGizmo3D::MODE_ROTATE && _has_pivot_snap()) ? _pivot_world() : _get_vec3(primary, "position");
 	state.rotation_deg = _get_vec3(primary, "rotation_deg");
 	state.extent = StudioPropBuilder::part_size(primary);
 	state.size = _get_vec3(primary, "scale");
@@ -779,10 +802,19 @@ static Vector3 _basis_degrees(const Basis &p_basis) {
 // The primary part takes the gizmo's state; the rest of the selection follows: Move adds the same offset,
 // Rotate turns them about the primary's position, Scale multiplies each one's own size in place.
 void StudioAssetsPage::gizmo_set_state(const StudioGizmo3D::State &p_state) {
+	const StudioGizmo3D::Mode mode = gizmo.get_mode();
+	if (_has_light()) {
+		Dictionary light = _light(selected_light);
+		_set_vec3(light, "position", p_state.position);
+		_set_vec3(light, "rotation_deg", p_state.rotation_deg);
+		_set_dirty(true);
+		_rebuild_preview();
+		_fill_light_fields();
+		return;
+	}
 	if (!_has_selection()) {
 		return;
 	}
-	const StudioGizmo3D::Mode mode = gizmo.get_mode();
 	const Vector3 offset = p_state.position - group_start_state.position;
 	const Basis turn = _degrees_basis(p_state.rotation_deg) * _degrees_basis(group_start_state.rotation_deg).inverse();
 	const Vector3 start_size = group_start_state.size;
@@ -790,13 +822,22 @@ void StudioAssetsPage::gizmo_set_state(const StudioGizmo3D::State &p_state) {
 	for (int k = 0; k < selection.size(); k++) {
 		const int index = selection[k];
 		Dictionary target_part = _part(index);
-		if (target_part.is_empty()) {
+		if (target_part.is_empty() || _is_part_locked(index)) {
 			continue;
 		}
 		if (index == selected) {
-			_set_vec3(target_part, "position", p_state.position);
+			Vector3 position = p_state.position;
+			Vector3 size = p_state.size;
+			if (mode == StudioGizmo3D::MODE_ROTATE && k < group_start_parts.size()) {
+				// The gizmo sits on the pivot (the part's centre unless one is snapped), so the part orbits it.
+				position = group_start_state.position + turn.xform(_get_vec3(group_start_parts[k], "position") - group_start_state.position);
+			}
+			if (mode == StudioGizmo3D::MODE_FACE && String(target_part.get("shape", "")) == "quad" && !Math::is_equal_approx(size.z, group_start_state.size.z)) {
+				continue; // A quad has no thickness to pull on.
+			}
+			_set_vec3(target_part, "position", position);
 			_set_vec3(target_part, "rotation_deg", p_state.rotation_deg);
-			_set_vec3(target_part, "scale", p_state.size);
+			_set_vec3(target_part, "scale", size);
 			continue;
 		}
 		if (k >= group_start_parts.size()) {
@@ -817,6 +858,7 @@ void StudioAssetsPage::gizmo_set_state(const StudioGizmo3D::State &p_state) {
 			_set_vec3(target_part, "scale", new_size);
 		}
 	}
+	_sync_twins(selection, group_twins, true, false);
 	_set_dirty(true);
 	_rebuild_preview();
 	_fill_part_fields();
@@ -829,6 +871,7 @@ void StudioAssetsPage::gizmo_drag_begin() {
 	for (const int index : selection) {
 		group_start_parts.push_back(_part(index).duplicate(true));
 	}
+	group_twins = _find_twins(selection);
 }
 
 int StudioAssetsPage::_pick_part(const Point2 &p_pos) const {
@@ -838,6 +881,9 @@ int StudioAssetsPage::_pick_part(const Point2 &p_pos) const {
 	int best = -1;
 	real_t best_distance = Math::INF;
 	for (int i = 0; i < parts.size(); i++) {
+		if (_is_part_locked(i)) {
+			continue; // Clicks go through locked parts.
+		}
 		const Dictionary candidate = parts[i];
 		const Transform3D inverse = StudioPropBuilder::part_transform(candidate).affine_inverse();
 		const Vector3 local_origin = inverse.xform(ray_origin);
@@ -891,13 +937,17 @@ void StudioAssetsPage::_frame_selection() {
 	AABB box;
 	bool any = false;
 	for (const int index : selection) {
-		const AABB part_box = _part_world_aabb(index);
+		const AABB box_node = _part_world_aabb(index);
 		if (any) {
-			box.merge_with(part_box);
+			box.merge_with(box_node);
 		} else {
-			box = part_box;
+			box = box_node;
 			any = true;
 		}
+	}
+	if (!any && _has_light()) {
+		box = AABB(_get_vec3(_light(selected_light), "position") - Vector3(0.5, 0.5, 0.5), Vector3(1, 1, 1));
+		any = true;
 	}
 	if (!any) {
 		box = StudioPropBuilder::prop_bounds(prop);
@@ -924,11 +974,53 @@ void StudioAssetsPage::_viewport_input(const Ref<InputEvent> &p_event) {
 			viewport->accept_event();
 			return;
 		}
+		if (!button->is_pressed() && (reference_dragging || scatter_stroke)) {
+			reference_dragging = false;
+			scatter_stroke = false;
+			viewport->accept_event();
+			return;
+		}
+		if (button->is_pressed() && _tool_press(button)) {
+			marquee_pending = false;
+			marquee_active = false;
+			viewport->accept_event();
+			return;
+		}
 		if (button->is_pressed()) {
 			const bool shift = button->is_shift_pressed();
 			marquee_pending = false;
 			marquee_active = false;
 			const int hit_index = _pick_part(button->get_position());
+			// The Character Reference and the lights compete with the part under the cursor by distance.
+			real_t part_distance = Math::INF;
+			if (hit_index >= 0) {
+				const Dictionary hit_part = _part(hit_index);
+				const Transform3D inverse = StudioPropBuilder::part_transform(hit_part).affine_inverse();
+				const Vector3 local_origin = inverse.xform(viewport->get_ray_origin(button->get_position()));
+				Vector3 clip;
+				bool inside = false;
+				if (StudioPropBuilder::part_local_aabb(hit_part).find_intersects_ray(local_origin, inverse.basis.xform(viewport->get_ray_direction(button->get_position())), inside, &clip)) {
+					part_distance = local_origin.distance_to(clip);
+				}
+			}
+			real_t light_distance = Math::INF;
+			const int light_index = _pick_light(button->get_position(), light_distance);
+			real_t reference_distance = Math::INF;
+			if (_reference_hit(button->get_position(), reference_distance) && reference_distance < part_distance && reference_distance < light_distance) {
+				const Vector3 origin = viewport->get_ray_origin(button->get_position());
+				const Vector3 direction = viewport->get_ray_direction(button->get_position());
+				Vector3 on_floor = reference_position;
+				Plane(Vector3(0, 1, 0), reference_position.y).intersects_ray(origin, direction, &on_floor);
+				reference_grab = reference_position - on_floor;
+				reference_dragging = true;
+				viewport->accept_event();
+				return;
+			}
+			if (light_index >= 0 && light_distance < part_distance) {
+				_select_light(light_index);
+				viewport->accept_event();
+				return;
+			}
 			if (hit_index >= 0) {
 				if (shift) {
 					_toggle_selected(hit_index);
@@ -963,6 +1055,22 @@ void StudioAssetsPage::_viewport_input(const Ref<InputEvent> &p_event) {
 	Ref<InputEventMouseMotion> motion = p_event;
 	if (motion.is_valid()) {
 		if (gizmo.handle_motion(motion)) {
+			viewport->accept_event();
+			return;
+		}
+		const bool left_held = motion->get_button_mask().has_flag(MouseButtonMask::LEFT);
+		if (reference_dragging && left_held) {
+			_drag_reference(motion);
+			viewport->accept_event();
+			return;
+		}
+		if (scatter_stroke && left_held) {
+			Vector3 point;
+			Vector3 normal;
+			real_t distance = 0;
+			if (_raycast(motion->get_position(), true, scatter_limit, point, normal, distance) >= 0 && point.distance_to(scatter_last) >= scatter_spacing) {
+				_scatter_stamp(point, normal);
+			}
 			viewport->accept_event();
 			return;
 		}
@@ -1002,14 +1110,20 @@ void StudioAssetsPage::shortcut_input(const Ref<InputEvent> &p_event) {
 		}
 	} else if (command && code == Key::Y) {
 		_redo();
+	} else if (command && code == Key::L) {
+		_set_selection_locked(!key->is_shift_pressed());
 	} else if (command) {
 		handled = false;
 	} else if (code == Key::KEY_DELETE || code == Key::BACKSPACE) {
 		_delete_selected();
+	} else if (code == Key::T) {
+		_set_mode(StudioGizmo3D::MODE_FACE);
 	} else if (code == Key::V) {
 		_set_mode(StudioGizmo3D::MODE_SELECT);
 	} else if (code == Key::ESCAPE) {
-		if (gizmo.get_mode() == StudioGizmo3D::MODE_SELECT) {
+		if (tool != TOOL_NONE) {
+			_set_tool(TOOL_NONE);
+		} else if (gizmo.get_mode() == StudioGizmo3D::MODE_SELECT) {
 			_select(-1);
 		} else {
 			_set_mode(StudioGizmo3D::MODE_SELECT);
@@ -1051,17 +1165,18 @@ void StudioAssetsPage::_paste() {
 // Drops the selection, as one block, onto the top of the highest unselected part beneath it, else onto
 // y = 0 (one undo step).
 void StudioAssetsPage::_snap_to_floor() {
-	if (selection.is_empty()) {
+	const Vector<int> movable = _unlocked_selection();
+	if (movable.is_empty()) {
 		return;
 	}
 	AABB own;
 	bool any = false;
-	for (const int index : selection) {
-		const AABB part_box = _part_world_aabb(index);
+	for (const int index : movable) {
+		const AABB box_node = _part_world_aabb(index);
 		if (any) {
-			own.merge_with(part_box);
+			own.merge_with(box_node);
 		} else {
-			own = part_box;
+			own = box_node;
 			any = true;
 		}
 	}
@@ -1071,7 +1186,7 @@ void StudioAssetsPage::_snap_to_floor() {
 	real_t floor_y = 0.0;
 	const int count = _parts().size();
 	for (int i = 0; i < count; i++) {
-		if (_is_selected(i)) {
+		if (movable.has(i)) {
 			continue;
 		}
 		const AABB other = _part_world_aabb(i);
@@ -1086,12 +1201,14 @@ void StudioAssetsPage::_snap_to_floor() {
 		return;
 	}
 	_push_undo();
-	for (const int index : selection) {
+	const Vector<int> twins = _find_twins(movable);
+	for (const int index : movable) {
 		Dictionary target_part = _part(index);
 		Vector3 position = _get_vec3(target_part, "position");
 		position.y += delta;
 		_set_vec3(target_part, "position", position);
 	}
+	_sync_twins(movable, twins, true, false);
 	_set_dirty(true);
 	_rebuild_preview();
 	_fill_part_fields();
@@ -1105,6 +1222,9 @@ void StudioAssetsPage::_fill_add_items(PopupMenu *p_menu) {
 	for (int i = 0; i < shapes.size() && i <= MENU_ADD_QUAD - MENU_ADD_BOX; i++) {
 		p_menu->add_item(vformat(TTR("Add %s"), TTRGET(SHAPE_LABELS[i])), MENU_ADD_BOX + i);
 	}
+	p_menu->add_separator();
+	p_menu->add_item(TTR("Add Omni Light"), MENU_ADD_OMNI);
+	p_menu->add_item(TTR("Add Spot Light"), MENU_ADD_SPOT);
 }
 
 void StudioAssetsPage::_clear_place_point() {
@@ -1114,7 +1234,14 @@ void StudioAssetsPage::_clear_place_point() {
 void StudioAssetsPage::_context_menu_requested(const Vector2 &p_position) {
 	has_place_point = true;
 	place_point = _surface_point_at(p_position);
-	const bool has_parts = !selection.is_empty();
+	_popup_context_menu(viewport->get_screen_position() + p_position);
+}
+
+// The viewport's and the two lists' right-click menu.
+void StudioAssetsPage::_popup_context_menu(const Vector2 &p_screen_position) {
+	const bool has_parts = !_unlocked_selection().is_empty();
+	const bool has_item = has_parts || (_has_light() && !_is_light_locked(selected_light));
+	const bool any_selected = !selection.is_empty() || _has_light();
 	context_menu->clear(false);
 	_fill_add_items(context_menu);
 	context_menu->add_separator();
@@ -1128,14 +1255,20 @@ void StudioAssetsPage::_context_menu_requested(const Vector2 &p_position) {
 	context_menu->add_item(TTR("Snap to Floor (End)"), MENU_SNAP);
 	context_menu->set_item_disabled(context_menu->get_item_count() - 1, !has_parts);
 	context_menu->add_item(TTR("Duplicate (Ctrl+D)"), MENU_DUPLICATE);
-	context_menu->set_item_disabled(context_menu->get_item_count() - 1, !has_parts);
+	context_menu->set_item_disabled(context_menu->get_item_count() - 1, !has_item);
 	context_menu->add_item(TTR("Copy (Ctrl+C)"), MENU_COPY);
 	context_menu->set_item_disabled(context_menu->get_item_count() - 1, !has_parts);
 	context_menu->add_item(TTR("Paste (Ctrl+V)"), MENU_PASTE);
 	context_menu->set_item_disabled(context_menu->get_item_count() - 1, part_clipboard.is_empty());
 	context_menu->add_item(TTR("Delete"), MENU_DELETE);
-	context_menu->set_item_disabled(context_menu->get_item_count() - 1, !has_parts);
-	context_menu->set_position(viewport->get_screen_position() + p_position);
+	context_menu->set_item_disabled(context_menu->get_item_count() - 1, !has_item);
+	context_menu->add_separator();
+	context_menu->add_item(TTR("Lock Selection (Ctrl+L)"), MENU_LOCK);
+	context_menu->set_item_disabled(context_menu->get_item_count() - 1, !has_item);
+	context_menu->add_item(TTR("Unlock Selection (Ctrl+Shift+L)"), MENU_UNLOCK);
+	context_menu->set_item_disabled(context_menu->get_item_count() - 1, !any_selected);
+	context_menu->add_item(TTR("Unlock All"), MENU_UNLOCK_ALL);
+	context_menu->set_position(p_screen_position);
 	context_menu->reset_size();
 	context_menu->popup();
 }
@@ -1172,6 +1305,21 @@ void StudioAssetsPage::_menu_id_pressed(int p_id) {
 			case MENU_DELETE:
 				_delete_selected();
 				break;
+			case MENU_ADD_OMNI:
+				_add_light("omni");
+				break;
+			case MENU_ADD_SPOT:
+				_add_light("spot");
+				break;
+			case MENU_LOCK:
+				_set_selection_locked(true);
+				break;
+			case MENU_UNLOCK:
+				_set_selection_locked(false);
+				break;
+			case MENU_UNLOCK_ALL:
+				_unlock_all();
+				break;
 			default:
 				break;
 		}
@@ -1182,6 +1330,12 @@ void StudioAssetsPage::_menu_id_pressed(int p_id) {
 void StudioAssetsPage::_notification(int p_what) {
 	if (p_what == NOTIFICATION_PROCESS && is_visible_in_tree()) {
 		gizmo.update(); // Keeps the handles a constant size on screen as the camera moves.
+		if (!reference_id.is_empty()) {
+			reference_time += get_process_delta_time();
+			_update_reference(); // The idle animation.
+		}
+	} else if ((p_what == NOTIFICATION_ENTER_TREE || p_what == NOTIFICATION_VISIBILITY_CHANGED) && is_visible_in_tree()) {
+		_refresh_characters();
 	}
 }
 
@@ -1196,11 +1350,12 @@ void StudioAssetsPage::_rebuild_tree() {
 	for (int i = 0; i < parts.size(); i++) {
 		const Dictionary part = parts[i];
 		TreeItem *item = parts_tree->create_item(root);
-		item->set_text(0, vformat("%s  (%s)", String(part["name"]), String(part["shape"])));
+		item->set_text(0, vformat("%s  (%s)%s", String(part["name"]), String(part["shape"]), _is_part_locked(i) ? "  [Locked]" : ""));
 		item->set_metadata(0, i);
 	}
 	updating_tree = false;
 	_sync_tree_selection();
+	_rebuild_light_tree();
 }
 
 void StudioAssetsPage::_fill_part_fields() {
@@ -1230,6 +1385,13 @@ void StudioAssetsPage::_fill_part_fields() {
 		const Array uv = part_mat["uv_scale"];
 		uv_spin->set_value_no_signal(uv.size() > 0 ? double(uv[0]) : 1.0);
 		roughness_spin->set_value_no_signal(part_mat["roughness"]);
+		metallic_spin->set_value_no_signal(part_mat["metallic"]);
+		alpha_spin->set_value_no_signal(part_mat["alpha"]);
+		const Vector3 uv_offset = _get_vec3(part_mat, "uv_offset");
+		for (int axis = 0; axis < 3; axis++) {
+			uv_offset_spins[axis]->set_value_no_signal(uv_offset[axis]);
+		}
+		preset_option->select(0);
 		emission_picker->set_pick_color(Color::html(String(part_mat["emission_color"])));
 		emission_energy_spin->set_value_no_signal(part_mat["emission_energy"]);
 		filter_option->select(bool(part_mat["filter_nearest"]) ? 0 : 1);
@@ -1243,6 +1405,8 @@ void StudioAssetsPage::_fill_part_fields() {
 		}
 	}
 	updating = false;
+	_update_lock_state();
+	_fill_light_fields();
 }
 
 void StudioAssetsPage::_name_changed(const String &p_text) {
@@ -1297,7 +1461,7 @@ void StudioAssetsPage::_pivot_selected(int p_index) {
 }
 
 void StudioAssetsPage::_part_name_changed(const String &p_text) {
-	if (updating || !_has_selection()) {
+	if (updating || !_has_selection() || _is_part_locked(selected)) {
 		return;
 	}
 	_push_undo("part_name");
@@ -1309,10 +1473,13 @@ void StudioAssetsPage::_part_name_changed(const String &p_text) {
 }
 
 void StudioAssetsPage::_vec_changed(double p_value, int p_group, int p_axis) {
-	if (updating || !_has_selection()) {
+	if (updating || !_has_selection() || _is_part_locked(selected)) {
 		return;
 	}
 	_push_undo(vformat("vec_%d_%d", p_group, p_axis));
+	Vector<int> edited;
+	edited.push_back(selected);
+	const Vector<int> twins = _find_twins(edited);
 	Dictionary part = _part(selected);
 	const char *keys[3] = { "position", "rotation_deg", "scale" };
 	Vector3 v = _get_vec3(part, keys[p_group]);
@@ -1324,20 +1491,31 @@ void StudioAssetsPage::_vec_changed(double p_value, int p_group, int p_axis) {
 			v.z = v[p_axis];
 		}
 	}
+	if (p_group == GROUP_ROTATION && _has_pivot_snap()) {
+		// Typed angles turn about the snapped pivot too.
+		const Vector3 pivot = _pivot_world();
+		const Basis turn = _degrees_basis(v) * _degrees_basis(_get_vec3(part, "rotation_deg")).inverse();
+		_set_vec3(part, "position", pivot + turn.xform(_get_vec3(part, "position") - pivot));
+	}
 	_set_vec3(part, keys[p_group], v);
+	_sync_twins(edited, twins, true, false);
 	_set_dirty(true);
 	_rebuild_preview();
 	_fill_part_fields();
 }
 
 void StudioAssetsPage::_set_material_value(const String &p_key, const Variant &p_value, const String &p_undo_key) {
-	if (updating || !_has_selection()) {
+	if (updating || !_has_selection() || _is_part_locked(selected)) {
 		return;
 	}
 	_push_undo(p_undo_key);
+	Vector<int> edited;
+	edited.push_back(selected);
+	const Vector<int> twins = _find_twins(edited);
 	Dictionary part = _part(selected);
 	Dictionary part_mat = part["material"];
 	part_mat[p_key] = p_value;
+	_sync_twins(edited, twins, false, true);
 	_set_dirty(true);
 	_rebuild_preview();
 }
@@ -1379,10 +1557,13 @@ void StudioAssetsPage::_filter_selected(int p_index) {
 }
 
 void StudioAssetsPage::_face_text_changed(const String &p_text, int p_row) {
-	if (updating || !_has_selection() || p_row < 0 || p_row >= face_rows.size()) {
+	if (updating || !_has_selection() || _is_part_locked(selected) || p_row < 0 || p_row >= face_rows.size()) {
 		return;
 	}
 	_push_undo("face_" + face_rows[p_row].face);
+	Vector<int> edited;
+	edited.push_back(selected);
+	const Vector<int> twins = _find_twins(edited);
 	Dictionary part = _part(selected);
 	Dictionary part_mat = part["material"];
 	Dictionary faces = part_mat["face_textures"];
@@ -1392,6 +1573,7 @@ void StudioAssetsPage::_face_text_changed(const String &p_text, int p_row) {
 	} else {
 		faces[face_rows[p_row].face] = path;
 	}
+	_sync_twins(edited, twins, false, true);
 	_set_dirty(true);
 	_rebuild_preview();
 }
@@ -1449,10 +1631,10 @@ StudioAssetsPage::StudioAssetsPage() {
 
 	Ref<ButtonGroup> mode_group;
 	mode_group.instantiate();
-	// By StudioGizmo3D::Mode (Move, Scale, Rotate, Select); shown Select first.
-	const char *mode_labels[4] = { TTRC("Move (M)"), TTRC("Scale (E)"), TTRC("Rotate (R)"), TTRC("Select (V)") };
-	const char *mode_tips[4] = { TTRC("Move gizmo (M). Drag an arrow; the whole selection moves."), TTRC("Scale gizmo (E). Drag a cube to resize; every selected part scales in place."), TTRC("Rotate gizmo (R). Drag a ring; the selection turns around the primary part."), TTRC("Select only (V or Esc): click a part, Shift+click to add, drag a box to select several.") };
-	const int mode_order[4] = { StudioGizmo3D::MODE_SELECT, StudioGizmo3D::MODE_MOVE, StudioGizmo3D::MODE_SCALE, StudioGizmo3D::MODE_ROTATE };
+	// By StudioGizmo3D::Mode (Move, Scale, Rotate, Select, Face); shown Select first.
+	const char *mode_labels[5] = { TTRC("Move (M)"), TTRC("Scale (E)"), TTRC("Rotate (R)"), TTRC("Select (V)"), TTRC("Face (T)") };
+	const char *mode_tips[5] = { TTRC("Move gizmo (M). Drag an arrow; the whole selection moves."), TTRC("Scale gizmo (E). Drag a cube to resize; every selected part scales in place."), TTRC("Rotate gizmo (R). Drag a ring; the selection turns around the primary part, or its snapped pivot."), TTRC("Select only (V or Esc): click a part, Shift+click to add, drag a box to select several."), TTRC("Face Resize (T). Drag a plate to push or pull that face of the primary part onto a grid line; the opposite face stays put.") };
+	const int mode_order[5] = { StudioGizmo3D::MODE_SELECT, StudioGizmo3D::MODE_MOVE, StudioGizmo3D::MODE_SCALE, StudioGizmo3D::MODE_ROTATE, StudioGizmo3D::MODE_FACE };
 	for (const int i : mode_order) {
 		mode_buttons[i] = memnew(Button);
 		mode_buttons[i]->set_text(TTRGET(mode_labels[i]));
@@ -1468,22 +1650,17 @@ StudioAssetsPage::StudioAssetsPage() {
 	Label *grid_label = memnew(Label);
 	grid_label->set_text(TTRC("Grid"));
 	toolbar->add_child(grid_label);
-	grid_snap_option = memnew(OptionButton);
-	for (const double snap : GRID_SNAPS) {
-		grid_snap_option->add_item(String::num(snap));
-	}
-	grid_snap_option->select(1);
-	grid_snap_option->set_tooltip_text(TTRC("Move and Scale snap to this many metres."));
-	toolbar->add_child(grid_snap_option);
+	grid_snap = memnew(StudioSnapChoice);
+	grid_snap->setup(GRID_SNAPS, int(std_size(GRID_SNAPS)), 0.01, 100.0, 0.01, " m", 0.5, TTR("Move and Scale snap to this many metres."));
+	grid_snap->load("prop_grid", 1);
+	toolbar->add_child(grid_snap);
 	Label *rotation_label = memnew(Label);
 	rotation_label->set_text(TTRC("Angle"));
 	toolbar->add_child(rotation_label);
-	rotation_snap_option = memnew(OptionButton);
-	for (const double snap : ROTATION_SNAPS) {
-		rotation_snap_option->add_item(String::num(snap, 0) + String::utf8("°"));
-	}
-	rotation_snap_option->set_tooltip_text(TTRC("Rotate snaps to this angle."));
-	toolbar->add_child(rotation_snap_option);
+	rotation_snap = memnew(StudioSnapChoice);
+	rotation_snap->setup(ROTATION_SNAPS, int(std_size(ROTATION_SNAPS)), 0.5, 180.0, 0.5, String::utf8("°"), 30.0, TTR("Rotate snaps to this angle."));
+	rotation_snap->load("prop_rotation", 0);
+	toolbar->add_child(rotation_snap);
 	toolbar->add_child(memnew(VSeparator));
 
 	const char *mirror_labels[3] = { TTRC("Mirror X"), TTRC("Mirror Y"), TTRC("Mirror Z") };
@@ -1534,6 +1711,8 @@ StudioAssetsPage::StudioAssetsPage() {
 	cancel_button->hide();
 	toolbar->add_child(cancel_button);
 
+	_build_tool_row();
+
 	status_label = memnew(Label);
 	status_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	add_child(status_label);
@@ -1574,6 +1753,17 @@ StudioAssetsPage::StudioAssetsPage() {
 	pivot_marker->set_material_override(_make_overlay_material(Color(1, 1, 1), true));
 	pivot_marker->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 	viewport->get_overlay_root()->add_child(pivot_marker);
+	light_overlay = memnew(MeshInstance3D);
+	light_overlay->set_material_override(_make_overlay_material(Color(1, 1, 1), true));
+	light_overlay->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+	viewport->get_overlay_root()->add_child(light_overlay);
+	// The Character Reference lives in the overlay, so it's never part of the prop or its file.
+	reference_sprite = memnew(Sprite3D);
+	reference_sprite->set_billboard_mode(StandardMaterial3D::BILLBOARD_FIXED_Y);
+	reference_sprite->set_texture_filter(StandardMaterial3D::TEXTURE_FILTER_NEAREST);
+	reference_sprite->set_centered(true);
+	reference_sprite->set_visible(false);
+	viewport->get_overlay_root()->add_child(reference_sprite);
 
 	ScrollContainer *scroll = memnew(ScrollContainer);
 	scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
@@ -1626,7 +1816,11 @@ StudioAssetsPage::StudioAssetsPage() {
 	parts_tree->set_select_mode(Tree::SELECT_MULTI);
 	parts_tree->set_tooltip_text(TTRC("Ctrl or Shift+click to select several parts."));
 	parts_tree->connect("multi_selected", callable_mp(this, &StudioAssetsPage::_tree_multi_selected));
+	parts_tree->set_allow_rmb_select(true);
+	parts_tree->connect("item_mouse_selected", callable_mp(this, &StudioAssetsPage::_tree_menu_requested).bind(false));
+	parts_tree->connect("empty_clicked", callable_mp(this, &StudioAssetsPage::_tree_menu_requested).bind(false));
 	inspector->add_child(parts_tree);
+	_build_light_inspector(inspector);
 
 	// The selected part.
 	VBoxContainer *part_content = memnew(VBoxContainer);
@@ -1723,6 +1917,7 @@ StudioAssetsPage::StudioAssetsPage() {
 	filter_option->add_item(TTRC("Linear"));
 	filter_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioAssetsPage::_filter_selected));
 	_add_row(material_grid, TTRC("Filter"), filter_option);
+	_build_material_extras(material_grid);
 
 	// Per-face textures (box and wedge).
 	VBoxContainer *faces_content = memnew(VBoxContainer);
@@ -1757,6 +1952,7 @@ StudioAssetsPage::StudioAssetsPage() {
 		face_row.edit = edit;
 		face_rows.push_back(face_row);
 	}
+	_build_parametric_tools(part_content);
 
 	texture_dialog = memnew(EditorFileDialog);
 	texture_dialog->set_title(TTRC("Choose a Texture"));

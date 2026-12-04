@@ -49,11 +49,10 @@
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_events_page.h"
 #include "editor/plugins/studio_folder_tree.h"
-#include "editor/plugins/studio_maps_page.h"
 #include "editor/plugins/studio_play_page.h"
 #include "editor/plugins/studio_problem_checker.h"
+#include "editor/plugins/studio_scene3d_editor.h"
 #include "editor/plugins/studio_search.h"
-#include "editor/plugins/studio_story_page.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/box_container.h"
 #include "scene/gui/button.h"
@@ -216,34 +215,6 @@ int StudioDoors::find_area_of_door(const Array &p_areas, const String &p_door_id
 	return -1;
 }
 
-PackedStringArray StudioDoors::find_door_conflicts(const Array &p_exits, const PackedStringArray &p_skip_paths) {
-	PackedStringArray problems;
-	const Array areas = list_areas();
-	for (int i = 0; i < p_exits.size(); i++) {
-		const String door_id = Dictionary(p_exits[i]).get("id", String());
-		for (int a = 0; a < areas.size(); a++) {
-			const Dictionary area = areas[a];
-			if (!p_skip_paths.has(String(area["path"])) && PackedStringArray(area["doors"]).has(door_id)) {
-				problems.push_back(vformat(TTR("Door ID \"%s\" is already used in %s. Door IDs must be unique across every scene and map."), door_id, String(area["path"])));
-			}
-		}
-	}
-	return problems;
-}
-
-String StudioDoors::add_door_to_file(const String &p_area_path, const Dictionary &p_door) {
-	Dictionary data = _read_area_file(p_area_path);
-	if (data.is_empty()) {
-		return vformat(TTR("%s can't be read."), p_area_path);
-	}
-	Array exits = data.get("exits", Array());
-	exits.push_back(p_door);
-	data["exits"] = exits;
-	// Each tab's own writer, so a map keeps its one-row-per-line grids.
-	const Error err = p_area_path.begins_with("res://maps/") ? StudioMapsPage::write_map_file(p_area_path, data) : StudioStoryPage::write_scene_file(p_area_path, data);
-	return err == OK ? String() : vformat(TTR("Couldn't write %s (error %d)."), p_area_path, err);
-}
-
 // ---------------------------------------------------------------------------
 // StudioAreas: Rename, Duplicate, Delete and folders for scene and map files.
 
@@ -284,12 +255,33 @@ static String _area_entry_id(const Variant &p_entry) {
 	return id.get_type() == Variant::STRING ? String(id) : String();
 }
 
-Dictionary StudioAreas::read(const String &p_path) {
-	return _read_area_file(p_path);
+// An area's doors: a 3D area's exit trigger volumes (their ID is "door_id"), or a 2D area's "exits"
+// entries ("id"). The Dictionaries are shared with p_data, so editing them edits it.
+static Array _area_doors(const Dictionary &p_data, String &r_id_key) {
+	if (String(p_data.get("world", "")) != "3d") {
+		r_id_key = "id";
+		return _area_list(p_data, "exits");
+	}
+	r_id_key = "door_id";
+	const Array objects = _area_list(p_data, "objects");
+	Array doors;
+	for (int i = 0; i < objects.size(); i++) {
+		if (objects[i].get_type() == Variant::DICTIONARY) {
+			const Dictionary object = objects[i];
+			if (String(object.get("kind", "")) == "trigger_3d" && String(object.get("trigger_type", "")) == "exit") {
+				doors.push_back(object);
+			}
+		}
+	}
+	return doors;
 }
 
-Error StudioAreas::write(const String &p_path, const Dictionary &p_data) {
-	return p_path.begins_with("res://maps/") ? StudioMapsPage::write_map_file(p_path, p_data) : StudioStoryPage::write_scene_file(p_path, p_data);
+static String _door_id(const Variant &p_door, const String &p_id_key) {
+	return p_door.get_type() == Variant::DICTIONARY ? String(Dictionary(p_door).get(p_id_key, String())) : String();
+}
+
+Dictionary StudioAreas::read(const String &p_path) {
+	return _read_area_file(p_path);
 }
 
 String StudioAreas::set_folder(const String &p_path, const String &p_folder) {
@@ -337,7 +329,8 @@ String StudioAreas::rename(const String &p_path, const String &p_new_id, String 
 	int exits_updated = 0;
 	for (const String &path : _list_area_paths()) {
 		Dictionary area = _read_area_file(path);
-		Array exits = _area_list(area, "exits");
+		String id_key;
+		Array exits = _area_doors(area, id_key);
 		bool changed = false;
 		for (int i = 0; i < exits.size(); i++) {
 			if (exits[i].get_type() != Variant::DICTIONARY) {
@@ -403,9 +396,10 @@ String StudioAreas::duplicate(const String &p_path, String &r_new_path, String &
 	HashSet<String> used_triggers;
 	for (const String &path : _list_area_paths()) {
 		const Dictionary area = _read_area_file(path);
-		const Array exits = _area_list(area, "exits");
+		String id_key;
+		const Array exits = _area_doors(area, id_key);
 		for (int i = 0; i < exits.size(); i++) {
-			used_doors.insert(_area_entry_id(exits[i]));
+			used_doors.insert(_door_id(exits[i], id_key));
 		}
 		const Array triggers = _area_list(area, "triggers");
 		for (int i = 0; i < triggers.size(); i++) {
@@ -422,20 +416,24 @@ String StudioAreas::duplicate(const String &p_path, String &r_new_path, String &
 	copy["created"] = StudioFolders::now();
 
 	HashMap<String, String> door_map; // Old Door ID -> new Door ID.
-	Array exits = _area_list(copy, "exits");
+	String id_key;
+	Array exits = _area_doors(copy, id_key);
 	for (int i = 0; i < exits.size(); i++) {
 		if (exits[i].get_type() != Variant::DICTIONARY) {
 			continue;
 		}
 		Dictionary exit = exits[i];
-		const String old_door = _area_entry_id(exit);
+		const String old_door = _door_id(exit, id_key);
+		if (old_door.is_empty() && id_key == "door_id") {
+			continue; // A 3D exit without a Door ID isn't a door.
+		}
 		const String base = (old_door.is_empty() ? String("door") : old_door) + "_copy";
 		String fresh = base;
 		for (int n = 2; used_doors.has(fresh); n++) {
 			fresh = base + "_" + itos(n);
 		}
 		used_doors.insert(fresh);
-		exit["id"] = fresh;
+		exit[id_key] = fresh;
 		if (!old_door.is_empty()) {
 			door_map[old_door] = fresh;
 		}
@@ -497,9 +495,14 @@ String StudioAreas::remove(const String &p_path) {
 int StudioAreas::count_incoming_links(const PackedStringArray &p_paths) {
 	HashSet<String> doors;
 	for (const String &path : p_paths) {
-		const Array exits = _area_list(_read_area_file(path), "exits");
+		const Dictionary area = _read_area_file(path);
+		String id_key;
+		const Array exits = _area_doors(area, id_key);
 		for (int i = 0; i < exits.size(); i++) {
-			doors.insert(_area_entry_id(exits[i]));
+			const String door = _door_id(exits[i], id_key);
+			if (!door.is_empty()) {
+				doors.insert(door);
+			}
 		}
 	}
 	int count = 0;
@@ -507,7 +510,9 @@ int StudioAreas::count_incoming_links(const PackedStringArray &p_paths) {
 		if (p_paths.has(path)) {
 			continue;
 		}
-		const Array exits = _area_list(_read_area_file(path), "exits");
+		const Dictionary area = _read_area_file(path);
+		String id_key;
+		const Array exits = _area_doors(area, id_key);
 		for (int i = 0; i < exits.size(); i++) {
 			if (exits[i].get_type() == Variant::DICTIONARY) {
 				const String target = Dictionary(exits[i]).get("target_door", String());
@@ -656,154 +661,6 @@ StudioAreaActions::StudioAreaActions() {
 	add_child(delete_dialog);
 }
 
-// ---------------------------------------------------------------------------
-// StudioDoorPicker: Target Area, Target Door and Create Return Door in an Exit popup.
-
-Dictionary StudioDoorPicker::_get_selected_area() const {
-	const int index = area_option->get_selected() >= 0 ? int(area_option->get_item_metadata(area_option->get_selected())) : -1;
-	return (index >= 0 && index < areas.size()) ? Dictionary(areas[index]) : Dictionary();
-}
-
-void StudioDoorPicker::_fill_doors(const String &p_select) {
-	door_option->clear();
-	door_option->add_item(TTR("(not linked)"));
-	door_option->set_item_metadata(-1, String());
-	const Dictionary area = _get_selected_area();
-	const PackedStringArray doors = area.get("doors", PackedStringArray());
-	for (const String &door : doors) {
-		if (door == own_door_id && String(area.get("path", "")) == own_area_path) {
-			continue; // A door can't lead to itself.
-		}
-		door_option->add_item(door);
-		door_option->set_item_metadata(-1, door);
-		if (door == p_select) {
-			door_option->select(door_option->get_item_count() - 1);
-		}
-	}
-	if (!p_select.is_empty() && String(door_option->get_item_metadata(door_option->get_selected())) != p_select) {
-		door_option->add_item(vformat(TTR("%s (not found)"), p_select)); // Keep an unknown target visible.
-		door_option->set_item_metadata(-1, p_select);
-		door_option->select(door_option->get_item_count() - 1);
-	}
-	return_button->set_disabled(area.is_empty());
-	if (area.is_empty()) {
-		hint_label->set_text(TTR("Pick the area this door leads to, then the door to arrive at."));
-	} else if (doors.is_empty()) {
-		hint_label->set_text(TTR("That area has no doors yet. Create Return Door adds one at its Player start and links both ways."));
-	} else {
-		hint_label->set_text(TTR("The player arrives at the Target Door. Not linked: the area's Player start."));
-	}
-}
-
-void StudioDoorPicker::_area_selected(int p_index) {
-	_fill_doors(String()); // The old target belongs to another area; pick a door here to link it.
-}
-
-void StudioDoorPicker::_door_selected(int p_index) {
-	if (door_changed_callback.is_valid()) {
-		door_changed_callback.call(String(door_option->get_item_metadata(p_index)));
-	}
-}
-
-void StudioDoorPicker::_return_pressed() {
-	const Dictionary area = _get_selected_area();
-	if (area.is_empty()) {
-		return;
-	}
-	if (own_door_id.is_empty()) {
-		EditorNode::get_singleton()->show_warning(TTR("Give this door an ID first."));
-		return;
-	}
-	return_id_edit->set_text(own_door_id + "_return");
-	return_dialog->set_text(vformat(TTR("Add a door to %s at its Player start that leads back here, and link this door to it."), String(area["title"])));
-	return_dialog->popup_centered(Size2(420, 0) * EDSCALE);
-	return_id_edit->grab_focus();
-	return_id_edit->select_all();
-}
-
-void StudioDoorPicker::_return_confirmed() {
-	const Dictionary area = _get_selected_area();
-	const String new_id = return_id_edit->get_text().strip_edges();
-	if (!area.is_empty() && !new_id.is_empty() && create_return_callback.is_valid()) {
-		create_return_callback.call(area, new_id);
-	}
-}
-
-void StudioDoorPicker::set_callbacks(const Callable &p_door_changed, const Callable &p_create_return) {
-	door_changed_callback = p_door_changed;
-	create_return_callback = p_create_return;
-}
-
-void StudioDoorPicker::set_target(const Array &p_areas, const String &p_target_door, const String &p_own_door_id, const String &p_own_area_path, const String &p_legacy_area_id) {
-	areas = p_areas;
-	own_door_id = p_own_door_id;
-	own_area_path = p_own_area_path;
-	int select_area = StudioDoors::find_area_of_door(areas, p_target_door);
-	area_option->clear();
-	area_option->add_item(TTR("(choose an area)"));
-	area_option->set_item_metadata(-1, -1);
-	for (int i = 0; i < areas.size(); i++) {
-		const Dictionary area = areas[i];
-		const String own = String(area["path"]) == own_area_path ? TTR(" (this area)") : String();
-		area_option->add_item(vformat("%s: %s%s", String(area["kind"]) == "map" ? TTR("Map") : TTR("Scene"), String(area["id"]), own));
-		area_option->set_item_metadata(-1, i);
-		if (select_area < 0 && !p_legacy_area_id.is_empty() && String(area["id"]) == p_legacy_area_id) {
-			select_area = i;
-		}
-	}
-	area_option->select(select_area + 1);
-	_fill_doors(p_target_door);
-}
-
-StudioDoorPicker::StudioDoorPicker() {
-	GridContainer *grid = memnew(GridContainer);
-	grid->set_columns(2);
-	add_child(grid);
-	Label *area_label = memnew(Label);
-	area_label->set_text(TTRC("Target Area"));
-	grid->add_child(area_label);
-	area_option = memnew(OptionButton);
-	area_option->set_h_size_flags(SIZE_EXPAND_FILL);
-	area_option->set_tooltip_text(TTRC("Every scene and map in the installment."));
-	area_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioDoorPicker::_area_selected));
-	grid->add_child(area_option);
-	Label *door_label = memnew(Label);
-	door_label->set_text(TTRC("Target Door"));
-	grid->add_child(door_label);
-	door_option = memnew(OptionButton);
-	door_option->set_h_size_flags(SIZE_EXPAND_FILL);
-	door_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioDoorPicker::_door_selected));
-	grid->add_child(door_option);
-
-	return_button = memnew(Button);
-	return_button->set_text(TTRC("Create Return Door"));
-	return_button->set_tooltip_text(TTRC("Add a door back to here in the Target Area (at its Player start), link both doors, and save that area."));
-	return_button->connect(SceneStringName(pressed), callable_mp(this, &StudioDoorPicker::_return_pressed));
-	add_child(return_button);
-
-	hint_label = memnew(Label);
-	hint_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-	hint_label->set_custom_minimum_size(Size2(320, 0) * EDSCALE);
-	hint_label->add_theme_color_override(SceneStringName(font_color), Color(0.7, 0.7, 0.7));
-	add_child(hint_label);
-
-	return_dialog = memnew(ConfirmationDialog);
-	return_dialog->set_title(TTRC("Create Return Door"));
-	return_dialog->set_ok_button_text(TTRC("Create"));
-	return_dialog->get_label()->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-	return_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioDoorPicker::_return_confirmed));
-	add_child(return_dialog); // A child of the Exit popup, so it opens over it.
-	VBoxContainer *return_body = memnew(VBoxContainer);
-	return_dialog->add_child(return_body);
-	Label *id_label = memnew(Label);
-	id_label->set_text(TTRC("New door's ID"));
-	return_body->add_child(id_label);
-	return_id_edit = memnew(LineEdit);
-	return_id_edit->set_custom_minimum_size(Size2(360, 0) * EDSCALE);
-	return_body->add_child(return_id_edit);
-	return_dialog->register_text_enter(return_id_edit);
-}
-
 static constexpr const char *STUDIO_PROJECT_PATH = "res://data/studio_project.json";
 static constexpr int STUDIO_SCHEMA_VERSION = 1;
 
@@ -820,6 +677,7 @@ static constexpr const char *INSTALLMENT_FOLDERS[] = {
 	"res://cutscenes",
 	"res://scenes",
 	"res://maps",
+	"res://tilesets", // 3D tile atlases (res://data/tilesets.json).
 	"res://data",
 };
 
@@ -868,10 +726,10 @@ void StudioEditorPlugin::_reveal_problem(const Dictionary &p_problem) {
 	const String file_id = path.get_file().get_basename();
 	if (tab == "story") {
 		nav_tabs->set_current_tab(PAGE_STORY);
-		story_page->reveal(path, p_problem.get("kind_key", String()), p_problem.get("entity_id", String()));
+		scene_editor->reveal(path, p_problem.get("kind_key", String()), p_problem.get("entity_id", String()));
 	} else if (tab == "maps") {
 		nav_tabs->set_current_tab(PAGE_MAPS);
-		maps_page->reveal(path, p_problem.get("kind_key", String()), p_problem.get("entity_id", String()));
+		map_editor->reveal(path, p_problem.get("kind_key", String()), p_problem.get("entity_id", String()));
 	} else if (tab == "events") {
 		nav_tabs->set_current_tab(PAGE_EVENTS);
 		events_page->reveal(file_id, p_problem.get("command", -1));
@@ -897,9 +755,9 @@ void StudioEditorPlugin::_reveal_problem(const Dictionary &p_problem) {
 bool StudioEditorPlugin::_is_page_unsaved(int p_page) const {
 	switch (p_page) {
 		case PAGE_STORY:
-			return story_page && story_page->has_unsaved_changes();
+			return scene_editor && scene_editor->has_unsaved_changes();
 		case PAGE_MAPS:
-			return maps_page && maps_page->has_unsaved_changes();
+			return map_editor && map_editor->has_unsaved_changes();
 		case PAGE_EVENTS:
 			return events_page && events_page->has_unsaved_changes();
 		case PAGE_DIALOGUE:
@@ -942,9 +800,9 @@ void StudioEditorPlugin::_save_all() {
 		String summary;
 		bool ok = true;
 		if (page == PAGE_STORY) {
-			ok = story_page->save_if_dirty(summary);
+			ok = scene_editor->save_if_dirty(summary);
 		} else if (page == PAGE_MAPS) {
-			ok = maps_page->save_if_dirty(summary);
+			ok = map_editor->save_if_dirty(summary);
 		} else if (page == PAGE_EVENTS) {
 			ok = events_page->save_if_dirty(summary);
 		} else if (page == PAGE_DIALOGUE) {
@@ -1077,11 +935,11 @@ void StudioEditorPlugin::_refresh_installment_view() {
 		characters_page->set_installment_id(active_installment_id); // Prefix for new character IDs.
 		npc_generator->set_installment_id(active_installment_id); // Prefix for new preset IDs.
 	}
-	if (story_page) {
-		story_page->set_installment_id(active_installment_id); // Prefix for new scene IDs.
+	if (scene_editor) {
+		scene_editor->set_installment_id(active_installment_id); // Prefix for new scene IDs.
 	}
-	if (maps_page) {
-		maps_page->set_installment_id(active_installment_id); // Prefix for new map IDs.
+	if (map_editor) {
+		map_editor->set_installment_id(active_installment_id); // Prefix for new map IDs.
 	}
 	if (events_page) {
 		events_page->set_installment_id(active_installment_id); // Prefix for new event IDs.
@@ -1212,17 +1070,12 @@ void StudioEditorPlugin::_open_dialogue(const String &p_key) {
 	dialogue_page->open_or_prepare(p_key);
 }
 
-// A Story or Maps trigger's "Edit Event": shows the Events tab with res://events/<p_event_id>.json, or a
+// A Side Scroll or Maps trigger's "Edit Event": shows the Events tab with res://events/<p_event_id>.json, or a
 // new unsaved event with that ID. p_legacy_dialogue is an older trigger's dialogue_id; a new event made
 // for it starts with one Dialogues & Text command for that dialogue.
 void StudioEditorPlugin::_edit_event_from_trigger(const String &p_event_id, const String &p_legacy_dialogue) {
 	nav_tabs->set_current_tab(PAGE_EVENTS); // Emits tab_changed, which shows the Events page.
 	events_page->open_or_prepare(p_event_id, p_legacy_dialogue);
-}
-
-// Create Return Door refuses to write an area that's open with unsaved edits on the Story or Maps tab.
-bool StudioEditorPlugin::_is_area_unsaved(const String &p_path) const {
-	return (story_page && story_page->has_unsaved_edits_to(p_path)) || (maps_page && maps_page->has_unsaved_edits_to(p_path));
 }
 
 void StudioEditorPlugin::make_visible(bool p_visible) {
@@ -1330,16 +1183,13 @@ StudioEditorPlugin::StudioEditorPlugin() {
 		page_titles.push_back(TTRGET(page_names[i]));
 
 		Control *page = nullptr;
-		if (i == PAGE_STORY) {
-			story_page = memnew(StudioStoryPage);
-			story_page->set_edit_event_callback(callable_mp(this, &StudioEditorPlugin::_edit_event_from_trigger));
-			story_page->set_area_unsaved_callback(callable_mp(this, &StudioEditorPlugin::_is_area_unsaved));
-			page = story_page;
-		} else if (i == PAGE_MAPS) {
-			maps_page = memnew(StudioMapsPage);
-			maps_page->set_edit_event_callback(callable_mp(this, &StudioEditorPlugin::_edit_event_from_trigger));
-			maps_page->set_area_unsaved_callback(callable_mp(this, &StudioEditorPlugin::_is_area_unsaved));
-			page = maps_page;
+		if (i == PAGE_STORY || i == PAGE_MAPS) {
+			StudioScene3DEditor *editor = memnew(StudioScene3DEditor);
+			editor->set_area_folder(i == PAGE_STORY ? "res://scenes" : "res://maps", i == PAGE_STORY ? "scene" : "map");
+			editor->set_edit_event_callback(callable_mp(this, &StudioEditorPlugin::_edit_event_from_trigger));
+			editor->set_open_prop_callback(callable_mp(this, &StudioEditorPlugin::_open_prop_in_maker));
+			(i == PAGE_STORY ? scene_editor : map_editor) = editor;
+			page = editor;
 		} else if (i == PAGE_EVENTS) {
 			events_page = memnew(StudioEventsPage);
 			events_page->set_open_dialogue_callback(callable_mp(this, &StudioEditorPlugin::_open_dialogue));
@@ -1381,16 +1231,14 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	nav_tabs->connect("tab_changed", callable_mp(this, &StudioEditorPlugin::_nav_tab_changed));
 	// Unsaved markers: every saving page reports changes to its unsaved state.
 	const Callable refresh_titles = callable_mp(this, &StudioEditorPlugin::_refresh_tab_titles);
-	story_page->set_dirty_callback(refresh_titles);
-	maps_page->set_dirty_callback(refresh_titles);
+	scene_editor->set_dirty_callback(refresh_titles);
+	map_editor->set_dirty_callback(refresh_titles);
 	events_page->set_dirty_callback(refresh_titles);
 	dialogue_page->set_dirty_callback(refresh_titles);
 	characters_page->set_dirty_callback(refresh_titles);
 	npc_generator->set_dirty_callback(refresh_titles);
 	database_page->set_dirty_callback(refresh_titles);
 	database_page->set_open_prop_callback(callable_mp(this, &StudioEditorPlugin::_open_prop_in_maker));
-	story_page->set_open_prop_callback(callable_mp(this, &StudioEditorPlugin::_open_prop_in_maker));
-	maps_page->set_open_prop_callback(callable_mp(this, &StudioEditorPlugin::_open_prop_in_maker));
 	assets_page->set_dirty_callback(refresh_titles);
 	play_page->set_dirty_callback(refresh_titles);
 	_refresh_tab_titles();

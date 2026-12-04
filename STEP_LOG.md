@@ -1213,3 +1213,21 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - Weather: new `studio_weather_3d.{h,cpp}` and `runtime/core/weather_3d.gd` (CPUParticles3D); `weather_3d` event command (new two-number parameter type for wind); scene `weather_preset` / `weather_intensity` with a live preview in the 3D editor; Event Previewer, Play tab and Game Runner support; `weather_3d` in 3D save slots (GameState in the runtime); Problem Checker values.
 - smoke_test.gd: elevation course (ramp, bridge, stairs, wall, steep slope, fall, no-collision prop, camera, save) and weather checks.
 - Next: user compiles (scons; two new files in editor/plugins), runs the headless smoke test, then `graphify update .`.
+
+## Solid-NPC check, selection locking and Prop Maker upgrades (C++ and GDScript; not compiled or run yet)
+- Solid NPC: the collision code was right; the smoke check still expected the old stopping point. It now accepts x 5.35 to 5.501.
+- Locking (`editor_locked`): Prop Maker parts and lights; Side Scroll and 3D Maps objects and lights.
+- Prop Maker: Character Reference, Night Preview, Face Resize (T), Surface Snap, Scatter, Eyedropper / Paint Bucket, Symmetry, Rotate About, Punch Opening, Hollow Box, Flush / Trim, material presets, `metallic` / `alpha` / `uv_offset`, embedded `lights`.
+- New files: `studio_assets_page_tools.cpp`, `studio_prop_tools.{h,cpp}` (picked up by the existing SCsub). `StudioGizmo3D` gains `MODE_FACE`.
+- smoke_test.gd: checks for glass / metal / UV materials, embedded prop lights, placed prop lights and `editor_locked`.
+- Next: user compiles (scons), runs the headless smoke test, tries the editor tools by hand, then `graphify update .`.
+
+## Base Studio polish and 2D editor retirement (C++ and GDScript; not compiled or run yet)
+- Side Scroll and 3D Maps: hierarchy folders (`folders`, `folder_id`), right-click menu and lock shortcuts, folder-tree area browser with Rename / Duplicate / Delete, custom grid and angle steps (also in the Prop Maker).
+- God rays: volumetric rays for spot and omni lights with real shadows, CPU occlusion against solids and floor, moving-character cuts in the shader; Set Light / Ray `change_ray` / `god_ray` / `ray_opacity`.
+- 3D tilesets: `data/tilesets.json`, Tileset Palette with Add Tileset..., Tile Stamp, `tile_3d` quads, scene `floor_texture`, `res://tilesets` in Raw Assets.
+- Side sheets: `walk_up` / `walk_down`; event command `set_movement_3d` (kept in saves as `movement_3d` until the area changes).
+- 2D Scene Builder and 2D Tile Map editors retired; 2D files still play. Create Return Door went with them. `studio_story_page.{h,cpp}` and `studio_maps_page.{h,cpp}` must be deleted by hand before building.
+- New files: `editor/plugins/studio_god_rays.{h,cpp}`, `studio_tiles_3d.{h,cpp}`, `studio_snap_choice.{h,cpp}`, `studio_scene3d_tree.cpp`, `studio_area_io.cpp`; `runtime/core/god_rays.gd`, `runtime/fx/volumetric_ray.gdshader`.
+- smoke_test.gd: god ray, tile, floor texture, folder, walk up / down, movement mode and save, and 2D playback checks.
+- Next: user deletes the four retired files, compiles (scons), runs the headless smoke test, then `graphify update .`.

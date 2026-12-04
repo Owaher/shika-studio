@@ -46,12 +46,11 @@ class StudioCharactersPage;
 class StudioDatabasePage;
 class StudioDialogueEditor;
 class StudioEventsPage;
-class StudioMapsPage;
 class StudioNpcGenerator;
 class StudioPlayPage;
 class StudioProblemChecker;
+class StudioScene3DEditor;
 class StudioSearch;
-class StudioStoryPage;
 class StyleBoxFlat;
 class TabBar;
 class TabContainer;
@@ -75,7 +74,7 @@ namespace StudioInstallment {
 PackedStringArray get_folders();
 } // namespace StudioInstallment
 
-// Universal doors (see STUDIO_SPEC.md, "Universal doors"), shared by the Story, Maps and Play tabs.
+// Universal doors (see STUDIO_SPEC.md, "Universal doors"), shared by the Side Scroll, Maps and Play tabs.
 namespace StudioDoors {
 // Every res://scenes/*.json and res://maps/*.json, scenes first, each in file-name order:
 // {kind: "scene" or "map", id, title, path, doors: PackedStringArray, start: Dictionary}.
@@ -84,16 +83,10 @@ namespace StudioDoors {
 Array list_areas(const String &p_open_path = String(), const String &p_open_kind = String(), const Dictionary &p_open_data = Dictionary());
 // Index into p_areas of the area holding door p_door_id, or -1.
 int find_area_of_door(const Array &p_areas, const String &p_door_id);
-// Messages for each door in p_exits whose ID another scene or map already uses. p_skip_paths are this
-// area's own file paths (where it was loaded from, and where it will be saved).
-PackedStringArray find_door_conflicts(const Array &p_exits, const PackedStringArray &p_skip_paths);
-// Adds p_door to the exits of the area file p_area_path and writes it back (scenes and maps keep their
-// own file layout). Returns an error message, or an empty string.
-String add_door_to_file(const String &p_area_path, const Dictionary &p_door);
 } // namespace StudioDoors
 
-// Scene and map file management (see STUDIO_SPEC.md, "Scene and map management"), shared by the Story
-// and Maps tabs. Each writes through the tab's own writer, so maps keep their one-row-per-line grids.
+// Scene and map file management (see STUDIO_SPEC.md, "Scene and map management"), shared by the Side
+// Scroll and Maps tabs. Legacy 2D maps keep their one-row-per-line grids (studio_area_io.cpp).
 namespace StudioAreas {
 // The parsed area file, or an empty Dictionary when it can't be read.
 Dictionary read(const String &p_path);
@@ -114,7 +107,7 @@ String remove(const String &p_path);
 int count_incoming_links(const PackedStringArray &p_paths);
 } // namespace StudioAreas
 
-// The Rename, Duplicate and Delete actions with their dialogs, shared by the Story and Maps tabs.
+// The Rename, Duplicate and Delete actions with their dialogs, shared by the Side Scroll and Maps tabs.
 class StudioAreaActions : public Node {
 	GDCLASS(StudioAreaActions, Node);
 
@@ -141,40 +134,6 @@ public:
 	void request_delete(const PackedStringArray &p_paths);
 
 	StudioAreaActions();
-};
-
-// The Exit popup's Target Area and Target Door dropdowns and Create Return Door button, shared by
-// the Story and Maps tabs. It never edits data itself; the owner gets callbacks.
-class StudioDoorPicker : public VBoxContainer {
-	GDCLASS(StudioDoorPicker, VBoxContainer);
-
-	Array areas; // StudioDoors::list_areas().
-	String own_door_id;
-	String own_area_path;
-	Callable door_changed_callback; // (door_id): the Target Door was picked ("" for not linked).
-	Callable create_return_callback; // (area Dictionary, new door ID): Create Return Door was confirmed.
-
-	OptionButton *area_option = nullptr;
-	OptionButton *door_option = nullptr;
-	Button *return_button = nullptr;
-	Label *hint_label = nullptr;
-	ConfirmationDialog *return_dialog = nullptr;
-	LineEdit *return_id_edit = nullptr;
-
-	Dictionary _get_selected_area() const;
-	void _fill_doors(const String &p_select);
-	void _area_selected(int p_index);
-	void _door_selected(int p_index);
-	void _return_pressed();
-	void _return_confirmed();
-
-public:
-	void set_callbacks(const Callable &p_door_changed, const Callable &p_create_return);
-	// Fills both dropdowns. p_legacy_area_id is an older exit's target scene or map, used to preselect
-	// the Target Area while target_door is still empty.
-	void set_target(const Array &p_areas, const String &p_target_door, const String &p_own_door_id, const String &p_own_area_path, const String &p_legacy_area_id);
-
-	StudioDoorPicker();
 };
 
 class StudioEditorPlugin : public EditorPlugin {
@@ -217,11 +176,9 @@ class StudioEditorPlugin : public EditorPlugin {
 	StudioCharactersPage *characters_page = nullptr;
 	StudioNpcGenerator *npc_generator = nullptr;
 
-	// Story page: Sidescroller Scene & Layer Builder.
-	StudioStoryPage *story_page = nullptr;
-
-	// Maps page: 48 px top-down RPG map editor.
-	StudioMapsPage *maps_page = nullptr;
+	// Side Scroll and Maps: the 3D editor on res://scenes and on res://maps.
+	StudioScene3DEditor *scene_editor = nullptr;
+	StudioScene3DEditor *map_editor = nullptr;
 
 	// Events page: the Event Manager (res://events).
 	StudioEventsPage *events_page = nullptr;
@@ -256,7 +213,6 @@ class StudioEditorPlugin : public EditorPlugin {
 	void _installment_id_submitted(const String &p_text);
 	void _open_dialogue(const String &p_key);
 	void _edit_event_from_trigger(const String &p_event_id, const String &p_legacy_dialogue);
-	bool _is_area_unsaved(const String &p_path) const;
 
 protected:
 	void _notification(int p_what);

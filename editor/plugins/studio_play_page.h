@@ -53,6 +53,7 @@ class Button;
 class CheckBox;
 class Label;
 class Light3D;
+class MeshInstance3D;
 class Node3D;
 class OptionButton;
 class Sprite3D;
@@ -156,6 +157,7 @@ class StudioPlayPage : public HBoxContainer {
 		Node3D *node_3d = nullptr; // The object's node from StudioScene3D::build (owned by world_3d).
 		Sprite3D *sprite_3d = nullptr; // Its Sprite3D.
 		bool sheet_3d = false; // No texture_path: the character's sheet animates the sprite.
+		String side_facing; // The last left / right, for side sheets facing up / down.
 		// Phase 2.
 		String visual_id; // Swap Character Sprite: the character drawn instead (empty: the actor's own ID).
 		String object_id; // 3D: the npc object bound now.
@@ -728,6 +730,9 @@ class StudioPlayPage : public HBoxContainer {
 	void _update_lights_3d(double p_delta);
 	// Milestone 3 QoL.
 	bool rpg_sheet_3d = false; // StudioScene3D::uses_rpg_sheet(area): sprite_sheet, or free movement on Auto.
+	String side_facing_3d = "right"; // The player's last left / right, for side sheets facing up / down.
+	String movement_override_3d; // Set 3D Movement Mode: "side" / "free" until the area changes, else "".
+	Vector<MeshInstance3D *> god_rays_3d; // The area's volumetric rays, under world_3d_root.
 	real_t walk_speed_3d = 4.2; // The area's walk_speed (m/s).
 	HashMap<String, real_t> speed_multipliers; // set_speed: "player" or a character ID -> x normal; kept across areas.
 	HashMap<String, Vector3> object_start_3d; // Object ID -> where it stood when the area loaded (attach_to offsets).
@@ -762,8 +767,11 @@ class StudioPlayPage : public HBoxContainer {
 	void _draw_overheads_3d();
 	// The sheet, frame and mirroring for a character now. p_rpg: the top-down sheet (facing rows), else the
 	// sidescroller sheet (faces right; left mirrors). False when the character has no such sheet.
-	bool _character_frame(const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg, Ref<Texture2D> &r_texture, Rect2 &r_region, bool &r_mirror) const;
-	void _apply_sprite_frame(Sprite3D *p_sprite, const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg);
+	bool _character_frame(const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg, Ref<Texture2D> &r_texture, Rect2 &r_region, bool &r_mirror, const String &p_side_facing = String()) const;
+	void _apply_sprite_frame(Sprite3D *p_sprite, const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg, const String &p_side_facing = String());
+	void _refresh_god_rays_3d();
+	void _update_god_ray_boxes_3d();
+	void _set_movement_3d(const String &p_movement); // Set 3D Movement Mode.
 
 protected:
 	void _notification(int p_what);

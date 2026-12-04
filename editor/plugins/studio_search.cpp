@@ -114,7 +114,11 @@ void StudioSearch::_index_areas() {
 			Dictionary target;
 			target["tab"] = SEARCH_AREA_TABS[k];
 			target["path"] = path;
-			_add_row(is_scene ? TTR("Scene") : TTR("Map"), title.is_empty() ? id : vformat("%s  (%s)", title, id), path, id + " " + title + " " + _search_string(data, "folder"), target);
+			String kind = is_scene ? TTR("Scene") : TTR("Map");
+			if (_search_string(data, "world") != "3d") {
+				kind += " " + TTR("(2D, no editor)"); // It still plays.
+			}
+			_add_row(kind, title.is_empty() ? id : vformat("%s  (%s)", title, id), path, id + " " + title + " " + _search_string(data, "folder"), target);
 
 			// Doors, triggers, props, lights and god rays open their popup; cast members just open the area.
 			const char *kind_keys[] = { "exits", "triggers", "props", "lights", "god_rays" };
