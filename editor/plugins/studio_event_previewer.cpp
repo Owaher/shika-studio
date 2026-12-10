@@ -35,9 +35,13 @@
 #include "core/io/json.h"
 #include "core/math/math_funcs.h"
 #include "core/object/callable_mp.h"
+#include "editor/plugins/studio_balloons.h"
+#include "editor/plugins/studio_dialogue_boxes.h"
 #include "editor/plugins/studio_dialogue_editor.h"
+#include "editor/plugins/studio_ui_fx.h"
 #include "editor/plugins/studio_prop_viewport.h"
 #include "editor/plugins/studio_scene3d_builder.h"
+#include "editor/plugins/studio_screen_layer.h"
 #include "scene/3d/sprite_3d.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/3d/camera_3d.h"
@@ -121,6 +125,9 @@ void StudioEventPreviewer::_build_world() {
 	scene = Dictionary();
 	world = nullptr;
 	movers.clear();
+	prop_motions.clear();
+	balloons.clear(); // Their sprites go with the world.
+	walk_solids.clear();
 	weather_fx.detach(); // The emitters go with the world.
 	viewport->set_prop(nullptr);
 	viewport->clear_environment_override();
@@ -154,6 +161,8 @@ void StudioEventPreviewer::_build_world() {
 	}
 	scene = StudioScene3D::normalize(scene_data);
 	world = StudioScene3D::build(scene, StudioScene3D::BuildOptions());
+	StudioScene3D::collect_walk_solids(scene, walk_solids);
+	floor_height = real_t(_ep_number(scene, "floor_height", 0.0));
 	viewport->set_prop(world);
 	viewport->set_environment_override(StudioScene3D::make_environment(scene));
 	viewport->set_default_sun_enabled(Array(scene["lights"]).is_empty());
@@ -227,6 +236,7 @@ void StudioEventPreviewer::_reset_run(int p_from) {
 	fade_to = 0;
 	fade_duration = 0;
 	fade_rect->set_color(Color(0, 0, 0, 0));
+	screen_layer->reset();
 	log_lines.clear();
 	log_label->set_text(String());
 }
@@ -238,9 +248,17 @@ void StudioEventPreviewer::_start(int p_from, bool p_paused) {
 		_update_buttons();
 		return;
 	}
+	screen_layer->preload_images("res://events"); // So a Show Image never waits on the disk.
+	// Play from a row: Transform Props above it are already done, so a door opened earlier stays open.
+	for (int i = 0; i < pc; i++) {
+		if (run_commands[i].get_type() == Variant::DICTIONARY && _ep_cmd(run_commands[i]) == "transform_prop") {
+			_start_prop_motion(run_commands[i], true);
+		}
+	}
 	play_state = p_paused ? PLAY_PAUSED : PLAY_RUNNING;
 	set_process(play_state == PLAY_RUNNING);
 	if (!p_paused) {
+		StudioUiFx::play_sfx(StudioUiFx::SFX_PLAY_START);
 		_run_until_wait();
 	}
 	_update_buttons();
@@ -278,6 +296,10 @@ void StudioEventPreviewer::stop() {
 	if (dialogue_panel) {
 		dialogue_panel->hide();
 	}
+	if (screen_layer) {
+		screen_layer->reset();
+	}
+	_clear_balloons();
 	_update_buttons();
 }
 
@@ -375,7 +397,11 @@ void StudioEventPreviewer::_update_motion(real_t p_delta) {
 		}
 		mover.time = MIN(mover.time + p_delta, mover.duration);
 		mover.node->set_position(mover.from.lerp(mover.to, mover.duration > 0 ? mover.time / mover.duration : real_t(1)));
+		StudioScene3D::place_character_shadow(mover.node, walk_solids, floor_height);
 	}
+	_update_prop_motions(p_delta);
+	screen_layer->update(p_delta);
+	_update_balloons(p_delta);
 	if (fade_duration > 0 && fade_time < fade_duration) {
 		fade_time = MIN(fade_time + p_delta, fade_duration);
 		fade_amount = Math::lerp(fade_from, fade_to, fade_time / fade_duration);
@@ -383,6 +409,34 @@ void StudioEventPreviewer::_update_motion(real_t p_delta) {
 		fade_amount = fade_to;
 	}
 	fade_rect->set_color(Color(fade_color.r, fade_color.g, fade_color.b, fade_amount));
+}
+
+void StudioEventPreviewer::_update_balloons(real_t p_delta) {
+	Vector<String> expired;
+	for (KeyValue<String, Balloon> &entry : balloons) {
+		Balloon &balloon = entry.value;
+		balloon.time += p_delta;
+		if (balloon.time >= balloon.duration) {
+			expired.push_back(entry.key);
+			continue;
+		}
+		balloon.sprite->set_visible(balloon.target->is_visible());
+		const Vector3 head = balloon.target->get_position() + Vector3(0, StudioBalloons::character_height(balloon.target), 0);
+		StudioBalloons::update_sprite(balloon.sprite, balloon.record, balloon.time, head);
+	}
+	for (const String &key : expired) {
+		world->remove_child(balloons[key].sprite);
+		balloons[key].sprite->queue_free();
+		balloons.erase(key);
+	}
+}
+
+void StudioEventPreviewer::_clear_balloons() {
+	for (const KeyValue<String, Balloon> &entry : balloons) {
+		world->remove_child(entry.value.sprite);
+		entry.value.sprite->queue_free();
+	}
+	balloons.clear();
 }
 
 bool StudioEventPreviewer::_wait_done() const {
@@ -401,8 +455,73 @@ bool StudioEventPreviewer::_wait_done() const {
 		}
 		case WAIT_FADE:
 			return fade_duration <= 0 || fade_time >= fade_duration;
+		case WAIT_PROP: {
+			const StudioPropMotion::Motion *motion = prop_motions.getptr(wait_who);
+			return !motion || motion->finished();
+		}
 	}
 	return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Transform Prop (StudioPropMotion).
+
+void StudioEventPreviewer::_place_prop(const String &p_object_id) {
+	const Dictionary object = StudioPropMotion::find_object(scene.get("objects", Array()), p_object_id);
+	Node3D *node = object.is_empty() ? nullptr : StudioScene3D::editable_object_node(world, object); // Out of its tile batch, if in one.
+	if (node) {
+		node->set_transform(StudioScene3D::object_transform(object));
+	}
+}
+
+bool StudioEventPreviewer::_start_prop_motion(const Dictionary &p_command, bool p_snap) {
+	const String target = _ep_string(p_command, "target");
+	Dictionary object = StudioPropMotion::find_object(scene.get("objects", Array()), target);
+	if (object.is_empty() || !StudioPropMotion::is_movable_kind(_ep_string(object, "kind"))) {
+		_log(vformat(TTR("Transform Prop: no prop, tile or sprite \"%s\" in this scene."), target));
+		return false;
+	}
+	StudioPropMotion::Motion motion = StudioPropMotion::start(object, p_command);
+	if (p_snap || motion.duration <= 0) {
+		StudioPropMotion::finish(motion, object);
+		_place_prop(target);
+		prop_motions.erase(target);
+		walk_solids.clear();
+		StudioScene3D::collect_walk_solids(scene, walk_solids);
+		return true;
+	}
+	prop_motions[target] = motion; // A newer motion replaces one still running, from where it got to.
+	return true;
+}
+
+void StudioEventPreviewer::_update_prop_motions(real_t p_delta) {
+	if (prop_motions.is_empty()) {
+		return;
+	}
+	const Array objects = scene.get("objects", Array());
+	Vector<String> ended;
+	for (KeyValue<String, StudioPropMotion::Motion> &entry : prop_motions) {
+		Dictionary object = StudioPropMotion::find_object(objects, entry.key);
+		if (object.is_empty()) {
+			ended.push_back(entry.key);
+			continue;
+		}
+		if (StudioPropMotion::step(entry.value, p_delta, object)) {
+			ended.push_back(entry.key);
+		}
+		_place_prop(entry.key);
+	}
+	if (!ended.is_empty()) {
+		for (const String &id : ended) {
+			prop_motions.erase(id);
+		}
+		walk_solids.clear();
+		StudioScene3D::collect_walk_solids(scene, walk_solids); // Collision follows the prop once it's done.
+	}
+}
+
+bool StudioEventPreviewer::_prop_motions_active() const {
+	return !prop_motions.is_empty();
 }
 
 // Step: jumps whatever is in progress to its end (a dialogue moves on by one line).
@@ -419,8 +538,24 @@ void StudioEventPreviewer::_complete_wait() {
 		if (mover.node && mover.time < mover.duration) {
 			mover.time = mover.duration;
 			mover.node->set_position(mover.to);
+			StudioScene3D::place_character_shadow(mover.node, walk_solids, floor_height);
 		}
 	}
+	if (!prop_motions.is_empty()) {
+		const Array objects = scene.get("objects", Array());
+		for (KeyValue<String, StudioPropMotion::Motion> &entry : prop_motions) {
+			Dictionary object = StudioPropMotion::find_object(objects, entry.key);
+			if (!object.is_empty()) {
+				StudioPropMotion::finish(entry.value, object);
+				_place_prop(entry.key);
+			}
+		}
+		prop_motions.clear();
+		walk_solids.clear();
+		StudioScene3D::collect_walk_solids(scene, walk_solids);
+	}
+	screen_layer->finish();
+	_clear_balloons();
 	fade_time = fade_duration;
 	fade_amount = fade_to;
 	fade_rect->set_color(Color(fade_color.r, fade_color.g, fade_color.b, fade_amount));
@@ -435,7 +570,7 @@ void StudioEventPreviewer::_run_until_wait() {
 	}
 	if (play_state == PLAY_RUNNING && wait_kind == WAIT_NONE && pc >= run_commands.size()) {
 		play_state = PLAY_PAUSED; // Keep the last frame on screen; Stop resets the scene.
-		set_process(weather_fx.is_fading());
+		set_process(weather_fx.is_fading() || screen_layer->is_animating() || !balloons.is_empty() || _prop_motions_active());
 		_log(TTR("The event has finished."));
 		_update_buttons();
 	}
@@ -617,6 +752,16 @@ void StudioEventPreviewer::_exec(int p_index) {
 		weather_fx.set_weather(StudioWeather3D::state_from_dict(command), transition);
 		return;
 	}
+	if (cmd == "set_speed") {
+		const Variant lock = command.get("lock_movement", Variant());
+		if (lock.get_type() == Variant::BOOL) {
+			// The preview has no player input to lock; Play does it.
+			_log(bool(lock) ? TTR("Set Move Speed: player movement locked.") : TTR("Set Move Speed: player movement unlocked."));
+		} else {
+			_log(TTR("Set Move Speed (no effect in the preview)."));
+		}
+		return;
+	}
 	if (cmd == "set_movement_3d") {
 		preview_movement = _ep_string(command, "movement") == "free" ? "free" : "side";
 		_log(vformat(TTR("3D movement: %s (until the area changes)."), preview_movement == "free" ? TTR("Free (X/Z)") : TTR("Side (X)")));
@@ -636,8 +781,50 @@ void StudioEventPreviewer::_exec(int p_index) {
 		wait_kind = WAIT_FADE;
 		return;
 	}
+	if (StudioScreenLayer::is_screen_command(cmd)) {
+		String error;
+		const real_t seconds = screen_layer->run(command, error);
+		if (!error.is_empty()) {
+			_log(error);
+		}
+		if (bool(command.get("wait", true)) && seconds > 0) {
+			wait_kind = WAIT_TIME;
+			wait_time = seconds;
+		}
+		return;
+	}
+	if (cmd == "emote") {
+		const String who = _who_key(_ep_string(command, "who"));
+		Node3D *node = _node_for(who);
+		if (!node) {
+			_log(vformat(TTR("Emote: %s isn't in this scene."), _ep_string(command, "who")));
+			return;
+		}
+		const String balloon_id = _ep_string(command, "balloon");
+		Balloon balloon;
+		balloon.record = StudioBalloons::find(balloon_id);
+		balloon.sprite = balloon.record.is_empty() ? nullptr : StudioBalloons::make_sprite(balloon.record);
+		if (!balloon.sprite) {
+			_log(vformat(balloon.record.is_empty() ? TTR("Emote: no balloon \"%s\" in the Database.") : TTR("Emote: balloon \"%s\" has no readable texture."), balloon_id));
+			return;
+		}
+		balloon.target = node;
+		balloon.duration = StudioBalloons::duration(balloon.record);
+		if (balloons.has(who)) {
+			world->remove_child(balloons[who].sprite);
+			balloons[who].sprite->queue_free();
+		}
+		world->add_child(balloon.sprite);
+		balloons[who] = balloon;
+		_update_balloons(0);
+		if (bool(command.get("wait", true))) {
+			wait_kind = WAIT_TIME;
+			wait_time = balloon.duration;
+		}
+		return;
+	}
 	if (cmd == "dialogue") {
-		if (_start_dialogue(_ep_string(command, "title"))) {
+		if (_start_dialogue(_ep_string(command, "title"), command.get("skip_dialogue", false).booleanize())) {
 			wait_kind = WAIT_DIALOGUE;
 		}
 		return;
@@ -705,6 +892,7 @@ void StudioEventPreviewer::_exec(int p_index) {
 		if (cmd == "set_position") {
 			movers.erase(who);
 			node->set_position(to);
+			StudioScene3D::place_character_shadow(node, walk_solids, floor_height);
 			return;
 		}
 		const int speed_index = CLAMP(int(_ep_number(command, "speed", 3)), 1, 6) - 1;
@@ -720,13 +908,21 @@ void StudioEventPreviewer::_exec(int p_index) {
 		}
 		return;
 	}
+	if (cmd == "transform_prop") {
+		const String target = _ep_string(command, "target");
+		if (_start_prop_motion(command, false) && prop_motions.has(target) && bool(command.get("wait", true))) {
+			wait_kind = WAIT_PROP;
+			wait_who = target;
+		}
+		return;
+	}
 	_log(vformat(TTR("Skipped %s (no effect in the preview)."), cmd));
 }
 
 // ---------------------------------------------------------------------------------------------
 // Dialogue box.
 
-bool StudioEventPreviewer::_start_dialogue(const String &p_title) {
+bool StudioEventPreviewer::_start_dialogue(const String &p_title, bool p_skip) {
 	const String key = p_title.strip_edges().to_lower();
 	const Array dialogues = StudioDialogueEditor::list_dialogues();
 	for (int i = 0; i < dialogues.size(); i++) {
@@ -736,11 +932,38 @@ bool StudioEventPreviewer::_start_dialogue(const String &p_title) {
 		}
 		dialogue_speakers.clear();
 		dialogue_texts.clear();
+		dialogue_box_ids.clear();
 		const Variant script_value = entry.get("script", Variant());
 		const Array script_lines = script_value.get_type() == Variant::ARRAY ? Array(script_value) : Array();
+		int first = 0;
+		if (p_skip) {
+			// The test placeholder, then (like the first branch of a choice) whatever follows the first @choice.
+			dialogue_speakers.push_back(String());
+			dialogue_texts.push_back(vformat(TTR("(%s) Plays Here"), String(entry.get("title", p_title))));
+			dialogue_box_ids.push_back(StudioDialogueBoxes::DEFAULT_ID);
+			first = script_lines.size();
+			for (int l = 0; l < script_lines.size(); l++) {
+				if (String(script_lines[l]).strip_edges().begins_with("@choice")) {
+					first = l;
+					_log(vformat(TTR("Skipped dialogue %s up to its choices; the preview takes the first."), p_title));
+					break;
+				}
+			}
+		}
+		// `& <BOX_ID>` lines switch the box for the spoken lines after them; every dialogue starts on DEFAULT.
+		// Lines before `first` (skipped) still set the box.
+		String box_id = StudioDialogueBoxes::DEFAULT_ID;
 		for (int l = 0; l < script_lines.size(); l++) {
 			const String line = String(script_lines[l]).strip_edges();
-			if (line.is_empty() || line.begins_with("@") || line.begins_with("#")) {
+			String directive;
+			if (StudioDialogueBoxes::parse_directive(line, directive)) {
+				box_id = directive;
+				if (!StudioDialogueBoxes::is_known(directive)) {
+					_log(vformat(TTR("Dialogue %s line %d: no dialogue box \"%s\"; the default box is used."), p_title, l + 1, directive));
+				}
+				continue;
+			}
+			if (l < first || line.is_empty() || line.begins_with("@") || line.begins_with("#")) {
 				continue; // Headers, @set / @choice and notes aren't shown.
 			}
 			const int colon = line.find(":");
@@ -754,6 +977,7 @@ bool StudioEventPreviewer::_start_dialogue(const String &p_title) {
 			if (!text.is_empty()) {
 				dialogue_speakers.push_back(speaker);
 				dialogue_texts.push_back(text);
+				dialogue_box_ids.push_back(box_id);
 			}
 		}
 		if (dialogue_texts.is_empty()) {
@@ -778,6 +1002,8 @@ void StudioEventPreviewer::_show_dialogue_line() {
 	speaker_label->set_text(speaker);
 	speaker_label->set_visible(!speaker.is_empty());
 	line_label->set_text(dialogue_texts[dialogue_index]);
+	const String box_id = dialogue_index < dialogue_box_ids.size() ? dialogue_box_ids[dialogue_index] : String(StudioDialogueBoxes::DEFAULT_ID);
+	dialogue_panel->add_theme_style_override(SceneStringName(panel), StudioDialogueBoxes::style_for(box_id, box_default_style, EDSCALE));
 	dialogue_panel->show();
 	// About the time it takes to read: a second plus 40 ms per character.
 	dialogue_time = 1.0 + 0.04 * dialogue_texts[dialogue_index].length();
@@ -807,8 +1033,16 @@ void StudioEventPreviewer::_notification(int p_what) {
 			if (!scene.is_empty()) {
 				weather_fx.update(delta, _weather_focus());
 			}
-			if (play_state != PLAY_RUNNING && !weather_fx.is_fading()) {
-				set_process(false); // A finished event's weather fade has ended.
+			if (play_state != PLAY_RUNNING) {
+				// A finished event: its last fades and balloons still play out.
+				screen_layer->update(delta);
+				_update_balloons(delta);
+				if (play_state == PLAY_PAUSED && pc >= run_commands.size()) {
+					_update_prop_motions(delta); // Props still moving without wait finish their motion.
+				}
+				if (!weather_fx.is_fading() && !screen_layer->is_animating() && balloons.is_empty() && !_prop_motions_active()) {
+					set_process(false);
+				}
 			}
 		} break;
 		case NOTIFICATION_VISIBILITY_CHANGED: {
@@ -886,6 +1120,8 @@ StudioEventPreviewer::StudioEventPreviewer() {
 	fade_rect->set_color(Color(0, 0, 0, 0));
 	fade_rect->set_mouse_filter(MOUSE_FILTER_IGNORE);
 	aspect->add_child(fade_rect);
+	screen_layer = memnew(StudioScreenLayer);
+	aspect->add_child(screen_layer);
 	Control *overlay = memnew(Control);
 	overlay->set_mouse_filter(MOUSE_FILTER_IGNORE);
 	aspect->add_child(overlay);
@@ -899,6 +1135,7 @@ StudioEventPreviewer::StudioEventPreviewer() {
 	box_style->set_border_width_all(1 * EDSCALE);
 	box_style->set_corner_radius_all(4 * EDSCALE);
 	box_style->set_content_margin_all(8 * EDSCALE);
+	box_default_style = box_style; // This preview's own compact code-drawn box: DEFAULT and image-less boxes.
 	dialogue_panel->add_theme_style_override(SceneStringName(panel), box_style);
 	overlay->add_child(dialogue_panel);
 	dialogue_panel->set_anchors_and_offsets_preset(PRESET_BOTTOM_WIDE);

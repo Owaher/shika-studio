@@ -32,7 +32,9 @@ public:
 		Vector3 size = Vector3(1, 1, 1); // What the Scale handles edit.
 		bool scalable = true; // False: Scale mode shows no handles (lights, cameras).
 		bool relative = false; // size is a multiplier of extent (props, sprites); otherwise it is the extent itself.
-		bool centered = true; // The origin is the box centre, so scaling a face also moves the origin.
+		// From the origin to the centre of the extent box, in the item's own (unrotated) axes, in metres. Zero
+		// for parts and volumes; props, sprites and wall tiles stand on their origin.
+		Vector3 center_offset;
 		bool lock_xz = false; // Round shapes: x and z always match.
 	};
 
@@ -62,6 +64,7 @@ private:
 	real_t drag_t0 = 0.0;
 	Vector3 drag_vector0;
 	State drag_start;
+	bool drag_symmetric = false; // Alt held: a Scale handle grows both ends about the centre.
 	real_t grid_snap = 0.1;
 	real_t rotation_snap = 15.0;
 
@@ -71,7 +74,7 @@ private:
 	void _geometry(int p_handle, const State &p_state, real_t p_scale, Vector3 &r_origin, Vector3 &r_dir) const;
 	int _pick(const Point2 &p_pos, const State &p_state) const;
 	void _begin(int p_handle, const Point2 &p_pos, const State &p_state);
-	void _drag(const Point2 &p_pos);
+	void _drag(const Point2 &p_pos, bool p_symmetric);
 
 public:
 	void setup(StudioPropViewport *p_viewport, Host *p_host);
@@ -82,6 +85,10 @@ public:
 		rotation_snap = p_rotation_degrees;
 	}
 	bool is_dragging() const { return drag_handle >= 0; }
+	// Where an item's origin goes while a Scale handle drag multiplies its box (p_start's rotation, extent
+	// and center_offset) by p_ratio: the end opposite the dragged handle stays put, or the centre while Alt is
+	// held. Axes the handle doesn't point along (a round shape's other diameter) grow about the centre.
+	Vector3 resize_position(const State &p_start, const Vector3 &p_ratio) const;
 	// True when the event started, continued or ended a gizmo drag, so the owner shouldn't also use it.
 	bool handle_button(const Ref<InputEventMouseButton> &p_event);
 	bool handle_motion(const Ref<InputEventMouseMotion> &p_event);

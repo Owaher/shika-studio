@@ -34,6 +34,7 @@
 #include "scene/gui/box_container.h"
 #include "scene/resources/atlas_texture.h"
 #include "scene/resources/font.h"
+#include "scene/resources/style_box.h"
 
 class AcceptDialog;
 class AudioStreamPlayer;
@@ -44,6 +45,8 @@ class EditorFileDialog;
 class ItemList;
 class Label;
 class LineEdit;
+class MenuButton;
+class PanelContainer;
 class TextEdit;
 class TextureRect;
 class Timer;
@@ -143,6 +146,11 @@ class StudioDialogueEditor : public HBoxContainer {
 	Timer *type_timer = nullptr;
 	AudioStreamPlayer *voice_player = nullptr; // Plays :VoiceTag: snippets.
 	Ref<FontVariation> thought_font; // Slanted editor font for [THOUGHT] lines.
+	// `& <BOX_ID>` dialogue boxes (see STUDIO_SPEC.md, "Dialogue boxes").
+	PanelContainer *dialogue_box_panel = nullptr;
+	Ref<StyleBox> box_default_style; // The code-drawn box: DEFAULT and every image-less box.
+	MenuButton *box_menu = nullptr; // Inserts `& <BOX_ID>` lines.
+	PackedStringArray box_menu_ids; // The menu's IDs, by item ID.
 
 	// Preview state.
 	PackedStringArray run_lines;
@@ -208,6 +216,8 @@ class StudioDialogueEditor : public HBoxContainer {
 	void _jump_to_line(int p_line);
 	void _command_activated();
 	void _insert_snippet(const String &p_text, bool p_line_start);
+	void _box_menu_about_to_popup();
+	void _box_menu_id_pressed(int p_id);
 
 	// Preview.
 	void _log(const String &p_text);
@@ -225,6 +235,7 @@ class StudioDialogueEditor : public HBoxContainer {
 	void _apply_event(const TextEvent &p_event);
 	bool _apply_due_events();
 	void _set_thought_style(bool p_thought);
+	void _apply_box(const String &p_id, int p_line_number);
 	void _finish_line();
 	void _type_tick();
 	void _show_portrait(const Dictionary &p_character, const String &p_expression);

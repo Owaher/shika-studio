@@ -84,6 +84,8 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 		T_FOG,
 		T_ITEM,
 		T_FLOOR, // The scene's "floor_texture".
+		T_SKY, // environment.sky (the gradient sky).
+		T_GLOW, // environment.glow.
 	};
 
 	enum FieldType {
@@ -105,6 +107,7 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 		AREA_RENAME = 1,
 		AREA_DUPLICATE,
 		AREA_DELETE,
+		AREA_SET_START,
 	};
 
 	// Add / context menu item IDs.
@@ -157,6 +160,7 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	Callable dirty_callback;
 	bool updating = false;
 	bool updating_tree = false;
+	bool tiles_section_collapsed = true; // The hierarchy's Tiles section; editor-only, never saved.
 	String installment_id;
 	// The selection: (SelectionType, index) pairs. sel_type / sel_index are the primary item (the last one
 	// picked), which the gizmo sits on and the inspector edits.
@@ -164,6 +168,12 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	SelectionType sel_type = SEL_NONE;
 	int sel_index = -1;
 	bool camera_mode = false;
+	// What Camera Mode looks through: "" for the scene camera, else a Camera Angle Marker ID. Only selecting
+	// the camera or a marker changes it, so objects can be picked and edited from a marker's view.
+	String camera_target_id;
+	// A plain click in the hierarchy, applied after the Tree has finished its own selection changes.
+	Array tree_click_meta;
+	bool tree_click_pending = false;
 	Vector<Dictionary> undo_stack;
 	Vector<Dictionary> redo_stack;
 	String last_undo_key;
@@ -227,6 +237,9 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	StudioSnapChoice *grid_snap = nullptr;
 	StudioSnapChoice *rotation_snap = nullptr;
 	Button *tile_stamp_button = nullptr;
+	// Lock Tiles: viewport clicks and box selects pass through tile_3d objects (the hierarchy still selects
+	// them). Bypassed while Tile Stamp is on. Remembered per project.
+	Button *lock_tiles_button = nullptr;
 	Button *palette_fold_button = nullptr;
 	Control *palette_frame = nullptr;
 	StudioTilePalette *tile_palette = nullptr;
@@ -249,6 +262,19 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	Button *environment_fold_button = nullptr;
 	Control *scene_frame = nullptr;
 	Control *environment_frame = nullptr;
+	// Lighting presets (StudioLightingPresets), at the top of Environment & Fog. preset_ids is parallel to
+	// preset_option's items.
+	OptionButton *preset_option = nullptr;
+	PackedStringArray preset_ids;
+	Button *preset_apply_button = nullptr;
+	Button *preset_overwrite_button = nullptr;
+	Button *preset_rename_button = nullptr;
+	Button *preset_delete_button = nullptr;
+	ConfirmationDialog *preset_name_dialog = nullptr; // Save Current as Preset... and Rename...
+	LineEdit *preset_name_edit = nullptr;
+	bool preset_renaming = false;
+	ConfirmationDialog *preset_confirm_dialog = nullptr; // Overwrite and Delete.
+	bool preset_deleting = false;
 
 	// Dialogs.
 	ConfirmationDialog *new_dialog = nullptr;
@@ -341,6 +367,10 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	void _apply_drop(const Array &p_items, const String &p_folder_id);
 	// Tile stamping.
 	void _stamp_toggled(bool p_pressed);
+	void _lock_tiles_toggled(bool p_pressed);
+	void _update_lock_tiles_button();
+	// True when viewport clicks should skip this object (a tile while Lock Tiles applies).
+	bool _viewport_skips(SelectionType p_type, int p_index) const;
 	bool _stamp_input(const Ref<InputEvent> &p_event);
 	bool _begin_stroke(const Point2 &p_pos, bool p_erase);
 	void _stroke_to(const Point2 &p_pos);
@@ -364,6 +394,9 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	void _update_selection_box();
 	void _apply_camera_mode();
 	void _set_camera_mode(bool p_camera_mode);
+	void _track_camera_target(); // Follows the selection when it is the camera or a marker.
+	Dictionary _active_camera() const; // The target marker, or the scene camera.
+	void _apply_tree_click();
 	void _update_aspect();
 	void _rebuild_tree();
 	void _sync_tree_selection();
@@ -408,6 +441,20 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	void _frame_selection();
 	void _fold_toggled(bool p_pressed, int p_section);
 
+	// Lighting presets. Applying one is an undoable scene edit; Save / Overwrite / Rename / Delete write
+	// res://data/lighting_presets.json straight away.
+	void _build_preset_bar();
+	void _refresh_presets(const String &p_select_id = String());
+	void _update_preset_buttons();
+	String _selected_preset_id() const;
+	void _preset_apply_pressed();
+	void _preset_save_pressed();
+	void _preset_rename_pressed();
+	void _preset_overwrite_pressed();
+	void _preset_delete_pressed();
+	void _preset_name_confirmed();
+	void _preset_confirm_confirmed();
+
 	// Inspector.
 	void _build_field(GridContainer *p_grid, int p_index);
 	void _fill_fields();
@@ -440,6 +487,8 @@ protected:
 	void _notification(int p_what);
 	// Studio hotkeys (see STUDIO_SPEC.md, "Viewport keys"); quiet while flying or typing in a field.
 	virtual void shortcut_input(const Ref<InputEvent> &p_event) override;
+	// Tab (with its key repeats) is taken here, before the GUI can move focus with it.
+	virtual void input(const Ref<InputEvent> &p_event) override;
 
 	// StudioGizmo3D::Host.
 	virtual StudioGizmo3D::State gizmo_get_state() const override;

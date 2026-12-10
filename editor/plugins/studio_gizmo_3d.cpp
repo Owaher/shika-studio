@@ -158,9 +158,10 @@ real_t StudioGizmo3D::_scale_for(const Vector3 &p_center) const {
 void StudioGizmo3D::_geometry(int p_handle, const State &p_state, real_t p_scale, Vector3 &r_origin, Vector3 &r_dir) const {
 	const Handle &handle = handles[p_handle];
 	if (mode == MODE_SCALE) {
-		r_dir = (_state_basis(p_state).get_column(handle.axis) * handle.sign).normalized();
+		const Basis basis = _state_basis(p_state);
+		r_dir = (basis.get_column(handle.axis) * handle.sign).normalized();
 		const real_t half = p_state.extent[handle.axis] * 0.5;
-		r_origin = p_state.position + r_dir * (half + 0.25 * p_scale);
+		r_origin = p_state.position + basis.xform(p_state.center_offset) + r_dir * (half + 0.25 * p_scale);
 		return;
 	}
 	if (mode == MODE_FACE) {
@@ -256,7 +257,21 @@ void StudioGizmo3D::_begin(int p_handle, const Point2 &p_pos, const State &p_sta
 	_refresh_colors();
 }
 
-void StudioGizmo3D::_drag(const Point2 &p_pos) {
+Vector3 StudioGizmo3D::resize_position(const State &p_start, const Vector3 &p_ratio) const {
+	if (drag_handle < 0 || drag_handle >= handles.size()) {
+		return p_start.position;
+	}
+	const Handle &handle = handles[drag_handle];
+	const Basis basis = _state_basis(p_start);
+	Vector3 center = p_start.position + basis.xform(p_start.center_offset);
+	if (!drag_symmetric) {
+		const real_t grown = p_start.extent[handle.axis] * (p_ratio[handle.axis] - 1.0);
+		center += basis.get_column(handle.axis).normalized() * (handle.sign * grown * 0.5);
+	}
+	return center - basis.xform(p_start.center_offset * p_ratio);
+}
+
+void StudioGizmo3D::_drag(const Point2 &p_pos, bool p_symmetric) {
 	if (drag_handle < 0 || drag_handle >= handles.size()) {
 		return;
 	}
@@ -269,19 +284,29 @@ void StudioGizmo3D::_drag(const Point2 &p_pos) {
 		const real_t delta = _gizmo_line_param(ray_origin, ray_dir, drag_start.position, drag_vector0) - drag_t0;
 		state.position[axis] = Math::snapped(drag_start.position[axis] + delta, grid_snap);
 	} else if (mode == MODE_SCALE) {
+		// The dragged edge lands on a grid line measured along the handle. The opposite edge stays, or with Alt
+		// the centre stays and both edges move.
+		drag_symmetric = p_symmetric;
 		const real_t delta = _gizmo_line_param(ray_origin, ray_dir, drag_start.position, drag_vector0) - drag_t0;
 		const real_t start_extent = MAX(drag_start.extent[axis], 0.001);
-		const real_t new_extent = MAX(Math::snapped(start_extent + delta, grid_snap), 0.01);
-		const real_t applied = new_extent - start_extent;
-		const real_t value = drag_start.relative ? MAX(drag_start.size[axis] * new_extent / start_extent, 0.01) : new_extent;
+		const real_t center = drag_vector0.dot(drag_start.position + _state_basis(drag_start).xform(drag_start.center_offset));
+		const real_t edge = Math::snapped(center + start_extent * 0.5 + delta, grid_snap);
+		const real_t wanted = MAX(p_symmetric ? (edge - center) * 2.0 : edge - (center - start_extent * 0.5), real_t(0.01));
+		const real_t start_size = MAX(drag_start.size[axis], 0.0001);
+		const real_t value = drag_start.relative ? MAX(start_size * wanted / start_extent, 0.01) : wanted;
+		const real_t factor = drag_start.relative ? value / start_size : value / start_extent;
+		Vector3 ratio(1, 1, 1);
+		ratio[axis] = factor;
 		state.size[axis] = value;
 		if (drag_start.lock_xz && axis != 1) {
 			state.size.x = value;
 			state.size.z = value;
+			ratio.x = factor;
+			ratio.z = factor;
 		}
-		if (drag_start.centered) {
-			state.position = drag_start.position + drag_vector0 * (applied * 0.5);
-		}
+		state.position = resize_position(drag_start, ratio);
+		state.extent = drag_start.extent * ratio;
+		state.center_offset = drag_start.center_offset * ratio;
 	} else if (mode == MODE_FACE) {
 		// The dragged face lands on a grid line measured along its own direction; the opposite face stays.
 		const real_t delta = _gizmo_line_param(ray_origin, ray_dir, drag_start.position, drag_vector0) - drag_t0;
@@ -340,7 +365,7 @@ bool StudioGizmo3D::handle_button(const Ref<InputEventMouseButton> &p_event) {
 bool StudioGizmo3D::handle_motion(const Ref<InputEventMouseMotion> &p_event) {
 	if (drag_handle >= 0) {
 		if (p_event->get_button_mask().has_flag(MouseButtonMask::LEFT)) {
-			_drag(p_event->get_position());
+			_drag(p_event->get_position(), p_event->is_alt_pressed());
 		}
 		return true;
 	}

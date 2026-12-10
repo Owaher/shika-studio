@@ -10,12 +10,15 @@
 
 class Light3D;
 class MeshInstance3D;
+class Node;
 class Node3D;
+class Sprite3D;
 
 // The shared 3D prop builder (Milestone 1, see STUDIO_SPEC.md, "3D props"). A prop is a JSON file,
 // res://props/<id>.json: {id, name, tags, pivot_preset, has_collision, parts: [{name, shape, position,
 // rotation_deg, scale, material, editor_locked}], lights: [{name, type, position, rotation_deg, color,
-// energy, range, spot_angle, god_ray, ray_opacity, shadow_enabled, editor_locked}]}. "scale" is the part's size in metres (every shape is 1 x 1 x 1 at
+// energy, range, spot_angle, god_ray, ray_opacity, shadow_enabled, editor_locked}], opacity}. A part has an
+// "opacity" of its own too (0..1, default 1), multiplied by the prop's. "scale" is the part's size in metres (every shape is 1 x 1 x 1 at
 // scale [1, 1, 1]); sizes go into the mesh, never into the node, so a triplanar texture keeps its
 // tiling when a part is resized. The Assets tab (Prop Maker), the Database's Prop Library and the
 // future Side Scroll and Maps editors all build their Node3D from the same JSON through build().
@@ -48,6 +51,15 @@ Dictionary read_prop(const String &p_path); // Normalized, or empty when unreada
 Error write_prop(const String &p_path, const Dictionary &p_prop);
 // Every res://props/*.json that is a prop, then every *.glb (nested folders included), sorted.
 PackedStringArray list_prop_files();
+
+// Opacity, shared by every 3D view (see STUDIO_SPEC.md, "Opacity").
+real_t read_opacity(const Dictionary &p_item); // "opacity" in 0..1; 1 when unset.
+// The sprite's alpha. Fully opaque sprites keep the alpha-cut discard pixel art needs; others blend.
+void apply_sprite_opacity(Sprite3D *p_sprite, real_t p_opacity);
+// Every Sprite3D and mesh under p_root. Below 1 a mesh gets its own see-through copy of each material (alpha
+// multiplied by p_opacity, so nested opacities multiply); at 1 nothing changes. Shadow blobs, god rays and
+// collision lines are left alone.
+void apply_opacity(Node *p_root, real_t p_opacity);
 
 // Geometry in the prop's authoring space (parts as stored, before the pivot).
 Transform3D part_transform(const Dictionary &p_part); // Position and rotation only.

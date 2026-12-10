@@ -145,6 +145,8 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 	LineEdit *id_edit = nullptr;
 	LineEdit *tags_edit = nullptr;
 	CheckBox *collision_check = nullptr;
+	SpinBox *prop_opacity_spin = nullptr;
+	SpinBox *part_opacity_spin = nullptr;
 	Tree *parts_tree = nullptr;
 
 	// Inspector: the selected part.
@@ -382,6 +384,8 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 	void _id_changed(const String &p_text);
 	void _tags_changed(const String &p_text);
 	void _collision_toggled(bool p_pressed);
+	void _prop_opacity_changed(double p_value);
+	void _part_opacity_changed(double p_value);
 	void _pivot_selected(int p_index);
 	void _part_name_changed(const String &p_text);
 	void _vec_changed(double p_value, int p_group, int p_axis);

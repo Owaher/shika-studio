@@ -105,6 +105,12 @@ String duplicate(const String &p_path, String &r_new_path, String &r_report);
 String remove(const String &p_path);
 // How many doors in other areas lead into p_paths' doors.
 int count_incoming_links(const PackedStringArray &p_paths);
+// The starting spawn (see STUDIO_SPEC.md, "Starting spawn"): "start" in res://data/config.json, which New
+// Game and the Play tab begin at. get_start() is the configured scene or map file (which may be gone), or "".
+String get_start();
+// Makes p_path the start. The old start's door is dropped unless p_keep_door (a rename); every other key of
+// config.json stays. Returns an error message, or "".
+String set_start(const String &p_path, bool p_keep_door = false);
 } // namespace StudioAreas
 
 // The Rename, Duplicate and Delete actions with their dialogs, shared by the Side Scroll and Maps tabs.
@@ -159,6 +165,7 @@ class StudioEditorPlugin : public EditorPlugin {
 	StudioSearch *search = nullptr; // Studio-wide search (Ctrl+F).
 	Label *save_status_label = nullptr; // The last Save All result; the full summary is its tooltip.
 	Button *advanced_button = nullptr;
+	Button *sfx_button = nullptr; // UI sounds on / off (StudioUiFx; the volume is in Editor Settings).
 	Vector<Control *> pages;
 	Vector<String> page_titles; // Translated tab titles, without the " *" unsaved marker.
 
@@ -204,6 +211,7 @@ class StudioEditorPlugin : public EditorPlugin {
 	void _save_all();
 	void _main_gui_input(const Ref<InputEvent> &p_event);
 	void _advanced_toggled(bool p_pressed);
+	void _sfx_toggled(bool p_pressed);
 	void _distraction_free_mode_changed(bool p_enabled);
 	void _apply_studio_docks();
 
@@ -225,4 +233,5 @@ public:
 	virtual bool handles(Object *p_object) const override { return false; }
 
 	StudioEditorPlugin();
+	~StudioEditorPlugin();
 };

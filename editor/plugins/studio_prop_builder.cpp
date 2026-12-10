@@ -10,6 +10,7 @@
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/physics/collision_shape_3d.h"
 #include "scene/3d/physics/static_body_3d.h"
+#include "scene/3d/sprite_3d.h"
 #include "scene/resources/3d/box_shape_3d.h"
 #include "scene/resources/3d/convex_polygon_shape_3d.h"
 #include "scene/resources/3d/cylinder_shape_3d.h"
@@ -138,6 +139,7 @@ Dictionary StudioPropBuilder::default_part(const String &p_shape, const String &
 	part["rotation_deg"] = _vec3_array(Vector3());
 	part["scale"] = _vec3_array(Vector3(1, 1, 1));
 	part["material"] = default_material();
+	part["opacity"] = 1.0;
 	part["editor_locked"] = false;
 	return part;
 }
@@ -264,6 +266,7 @@ static Dictionary _normalize_part(const Variant &p_source) {
 	part["rotation_deg"] = _vec3_array(_read_vec3(source.get("rotation_deg", Variant()), Vector3()));
 	part["scale"] = _vec3_array(size);
 	part["material"] = _normalize_material(source.get("material", Variant()));
+	part["opacity"] = CLAMP(_num(source.get("opacity", Variant()), 1.0), 0.0, 1.0);
 	part["editor_locked"] = source.get("editor_locked", false).booleanize();
 	return part;
 }
@@ -335,6 +338,7 @@ Dictionary StudioPropBuilder::normalize(const Variant &p_data) {
 	prop["tags"] = tags;
 	prop["pivot_preset"] = pivot;
 	prop["has_collision"] = source.get("has_collision", true).booleanize();
+	prop["opacity"] = CLAMP(_num(source.get("opacity", Variant()), 1.0), 0.0, 1.0);
 	Array parts;
 	const Array source_parts = source["parts"];
 	for (const Variant &part : source_parts) {
@@ -664,6 +668,86 @@ static Ref<Shape3D> _make_shape(const String &p_shape, const Vector3 &p_size, co
 }
 
 // ---------------------------------------------------------------------------------------------
+// Opacity.
+
+static constexpr real_t FULL_OPACITY = real_t(0.999);
+
+real_t StudioPropBuilder::read_opacity(const Dictionary &p_item) {
+	return CLAMP(real_t(_num(p_item.get("opacity", Variant()), 1.0)), real_t(0), real_t(1));
+}
+
+void StudioPropBuilder::apply_sprite_opacity(Sprite3D *p_sprite, real_t p_opacity) {
+	Color modulate = p_sprite->get_modulate();
+	modulate.a = CLAMP(p_opacity, real_t(0), real_t(1));
+	p_sprite->set_modulate(modulate);
+	p_sprite->set_alpha_cut_mode(p_opacity >= FULL_OPACITY ? SpriteBase3D::ALPHA_CUT_DISCARD : SpriteBase3D::ALPHA_CUT_DISABLED);
+}
+
+// A see-through copy of p_material (a plain white one when there is none), so the shared original stays opaque.
+static Ref<BaseMaterial3D> _faded_material(const Ref<Material> &p_material, real_t p_opacity) {
+	Ref<BaseMaterial3D> source = p_material;
+	Ref<BaseMaterial3D> faded;
+	if (source.is_valid()) {
+		faded = source->duplicate();
+	} else {
+		Ref<StandardMaterial3D> plain;
+		plain.instantiate();
+		faded = plain;
+	}
+	faded->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+	Color albedo = faded->get_albedo();
+	albedo.a *= p_opacity;
+	faded->set_albedo(albedo);
+	return faded;
+}
+
+static void _apply_mesh_opacity(MeshInstance3D *p_instance, real_t p_opacity) {
+	const Ref<Material> whole = p_instance->get_material_override();
+	if (whole.is_valid()) {
+		if (Object::cast_to<BaseMaterial3D>(whole.ptr())) {
+			p_instance->set_material_override(_faded_material(whole, p_opacity));
+		} else {
+			p_instance->set_transparency(1.0 - p_opacity); // A shader's alpha can't be edited here.
+		}
+		return;
+	}
+	const Ref<Mesh> mesh = p_instance->get_mesh();
+	if (mesh.is_null()) {
+		return;
+	}
+	bool shaded = false;
+	for (int s = 0; s < mesh->get_surface_count(); s++) {
+		const Ref<Material> material = p_instance->get_active_material(s);
+		if (material.is_null() || Object::cast_to<BaseMaterial3D>(material.ptr())) {
+			p_instance->set_surface_override_material(s, _faded_material(material, p_opacity));
+		} else {
+			shaded = true;
+		}
+	}
+	if (shaded) {
+		p_instance->set_transparency(1.0 - p_opacity);
+	}
+}
+
+void StudioPropBuilder::apply_opacity(Node *p_root, real_t p_opacity) {
+	if (!p_root || p_opacity >= FULL_OPACITY) {
+		return;
+	}
+	const String node_name = p_root->get_name();
+	if (node_name == "Shadow" || node_name == "GodRay" || node_name == "CollisionDebug") {
+		return;
+	}
+	if (Sprite3D *sprite = Object::cast_to<Sprite3D>(p_root)) {
+		apply_sprite_opacity(sprite, sprite->get_modulate().a * p_opacity);
+	} else if (MeshInstance3D *instance = Object::cast_to<MeshInstance3D>(p_root)) {
+		_apply_mesh_opacity(instance, MAX(p_opacity, real_t(0)));
+	}
+	for (int i = 0; i < p_root->get_child_count(); i++) {
+		apply_opacity(p_root->get_child(i), p_opacity);
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
 // Lights.
 
 Light3D *StudioPropBuilder::make_light(const Dictionary &p_light) {
@@ -745,6 +829,7 @@ Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_opti
 		} else {
 			instance->set_surface_override_material(0, base);
 		}
+		apply_opacity(instance, read_opacity(prop) * read_opacity(part));
 
 		if (has_collision && (p_options.collision || p_options.wireframe)) {
 			Ref<Shape3D> shape_resource = _make_shape(shape, size, mesh);

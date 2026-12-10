@@ -4,6 +4,8 @@
 #include "core/io/image.h"
 #include "core/io/json.h"
 #include "core/math/math_funcs.h"
+#include "core/templates/hash_map.h"
+#include "core/templates/hash_set.h"
 #include "editor/plugins/studio_god_rays.h"
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_tiles_3d.h"
@@ -11,15 +13,19 @@
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/light_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
+#include "scene/3d/multimesh_instance_3d.h"
 #include "scene/3d/physics/area_3d.h"
 #include "scene/3d/physics/collision_shape_3d.h"
 #include "scene/3d/sprite_3d.h"
 #include "scene/3d/world_environment.h"
 #include "scene/resources/3d/box_shape_3d.h"
 #include "scene/resources/3d/primitive_meshes.h"
+#include "scene/resources/3d/sky_material.h"
+#include "scene/resources/sky.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/immediate_mesh.h"
 #include "scene/resources/material.h"
+#include "scene/resources/multimesh.h"
 #include "core/io/resource_loader.h"
 
 static constexpr double SPRITE_PIXEL_SIZE = 0.01;
@@ -151,6 +157,9 @@ Dictionary StudioScene3D::default_object(const String &p_kind) {
 	}
 	object["position"] = _vec_array(Vector3());
 	object["rotation_deg"] = _vec_array(Vector3());
+	if (p_kind != "trigger_3d") {
+		object["opacity"] = 1.0; // Crowd zones fade their walkers with it.
+	}
 	if (p_kind == "trigger_3d") {
 		object["size"] = _vec_array(Vector3(1, 2, 1));
 	} else if (p_kind == "crowd_zone_3d") {
@@ -218,12 +227,32 @@ static Dictionary _default_environment() {
 	fog["density"] = 0.02;
 	fog["start"] = 8.0;
 	fog["end"] = 40.0;
+	// A gradient sky (ProceduralSkyMaterial) in place of the flat background_color, when enabled.
+	Dictionary sky;
+	sky["enabled"] = false;
+	sky["top_color"] = "#3b5b8c";
+	sky["horizon_color"] = "#c9d6e8";
+	sky["ground_color"] = "#2a2a2a";
+	sky["energy"] = 1.0;
+	// Glow (bloom) on bright pixels.
+	Dictionary glow;
+	glow["enabled"] = false;
+	glow["intensity"] = 0.8;
+	glow["strength"] = 1.0;
+	glow["bloom"] = 0.0;
+	glow["hdr_threshold"] = 1.0;
 	Dictionary environment;
 	environment["background_color"] = "#2a2f3d";
 	environment["ambient_color"] = "#a0a8c0";
 	environment["ambient_energy"] = 0.6;
 	environment["fog"] = fog;
+	environment["sky"] = sky;
+	environment["glow"] = glow;
 	return environment;
+}
+
+Dictionary StudioScene3D::default_environment() {
+	return _default_environment();
 }
 
 Dictionary StudioScene3D::default_scene(const String &p_id, const String &p_title) {
@@ -238,6 +267,7 @@ Dictionary StudioScene3D::default_scene(const String &p_id, const String &p_titl
 	scene["sprite_sheet"] = "auto";
 	scene["walk_speed"] = 4.2;
 	scene["floor_height"] = 0.0;
+	scene["character_shadows"] = true;
 	scene["weather_preset"] = "none";
 	scene["weather_intensity"] = 1.0;
 	scene["camera_follow_player"] = true;
@@ -293,6 +323,7 @@ Dictionary StudioScene3D::normalize(const Dictionary &p_scene) {
 	// The baseline floor, and the weather the area starts with.
 	const Variant floor_height = scene.get("floor_height", Variant());
 	scene["floor_height"] = (floor_height.get_type() == Variant::INT || floor_height.get_type() == Variant::FLOAT) ? CLAMP(double(floor_height), -10000.0, 10000.0) : 0.0;
+	scene["character_shadows"] = has_character_shadows(scene);
 	const String weather_preset = String(scene.get("weather_preset", "none"));
 	scene["weather_preset"] = StudioWeather3D::is_preset(weather_preset) ? weather_preset : String("none");
 	const Variant weather_intensity = scene.get("weather_intensity", Variant());
@@ -316,9 +347,22 @@ Dictionary StudioScene3D::normalize(const Dictionary &p_scene) {
 	scene["camera"] = camera;
 	Dictionary environment = scene.get("environment", Dictionary());
 	_fill_defaults(environment, _default_environment());
-	Dictionary fog = environment.get("fog", Dictionary());
-	_fill_defaults(fog, Dictionary(_default_environment()["fog"]));
-	environment["fog"] = fog;
+	// Each nested block gets its missing keys (older files have no sky or glow: both default to off).
+	const Dictionary environment_defaults = _default_environment();
+	static const char *ENVIRONMENT_BLOCKS[] = { "fog", "sky", "glow" };
+	for (const char *block_key : ENVIRONMENT_BLOCKS) {
+		const Variant existing = environment.get(block_key, Variant());
+		Dictionary block = existing.get_type() == Variant::DICTIONARY ? Dictionary(existing) : Dictionary();
+		_fill_defaults(block, Dictionary(environment_defaults[block_key]));
+		environment[block_key] = block;
+	}
+	Dictionary sky = environment["sky"];
+	sky["energy"] = CLAMP(double(sky.get("energy", 1.0)), 0.0, 16.0);
+	Dictionary glow = environment["glow"];
+	glow["intensity"] = CLAMP(double(glow.get("intensity", 0.8)), 0.0, 8.0);
+	glow["strength"] = CLAMP(double(glow.get("strength", 1.0)), 0.0, 2.0);
+	glow["bloom"] = CLAMP(double(glow.get("bloom", 0.0)), 0.0, 1.0);
+	glow["hdr_threshold"] = CLAMP(double(glow.get("hdr_threshold", 1.0)), 0.0, 4.0);
 	scene["environment"] = environment;
 
 	Array lights = scene.get("lights", Array());
@@ -573,7 +617,7 @@ static Dictionary _sheet_animation(const Array &p_list, const String &p_name) {
 	return Dictionary();
 }
 
-bool StudioScene3D::character_frame(const Dictionary &p_record, const Ref<Texture2D> &p_sheet, bool p_rpg, const String &p_facing, bool p_moving, const String &p_animation, real_t p_time, Rect2 &r_region, bool &r_mirror, const String &p_side_facing) {
+bool StudioScene3D::character_frame(const Dictionary &p_record, const Ref<Texture2D> &p_sheet, bool p_rpg, const String &p_facing, bool p_moving, const String &p_animation, real_t p_time, Rect2 &r_region, bool &r_mirror, const String &p_side_facing, bool p_rested) {
 	r_mirror = false;
 	if (p_sheet.is_null()) {
 		return false;
@@ -628,6 +672,9 @@ bool StudioScene3D::character_frame(const Dictionary &p_record, const Ref<Textur
 		}
 	}
 	r_mirror = facing == "left"; // Sprites face right; facing left mirrors the frame.
+	if (p_rested && !p_moving && p_animation.is_empty() && animation.is_empty()) {
+		r_mirror = false; // The main idle after a walk (not idle_up / idle_down).
+	}
 	if (animation.is_empty()) {
 		animation = _sheet_animation(animations, !p_animation.is_empty() ? p_animation : String(p_moving ? "walk" : "idle"));
 	}
@@ -863,8 +910,14 @@ static Vector<Vector<Vector3>> _cylinder_faces(const Vector3 &p_half) {
 }
 
 void StudioScene3D::append_walk_solids(const Dictionary &p_object, Vector<WalkSolid> &r_solids) {
+	// Transform Prop's collision option (StudioPropMotion): in the area's in-memory copy only, never saved.
+	const Variant collision_override = p_object.get("collision_override", Variant());
+	if (collision_override.get_type() == Variant::BOOL && !bool(collision_override)) {
+		return;
+	}
+	const bool forced = collision_override.get_type() == Variant::BOOL && bool(collision_override);
 	if (String(p_object.get("kind", "")) == "tile_3d") {
-		if (p_object.get("has_collision", false).booleanize()) {
+		if (forced || p_object.get("has_collision", false).booleanize()) {
 			_add_walk_solid(_box_faces(StudioTiles::local_bounds(p_object)), object_transform(p_object), true, r_solids);
 		}
 		return;
@@ -882,7 +935,7 @@ void StudioScene3D::append_walk_solids(const Dictionary &p_object, Vector<WalkSo
 			prop = StudioPropBuilder::read_prop(path);
 		}
 	}
-	if (!prop.is_empty() && !bool(prop.get("has_collision", true))) {
+	if (!forced && !prop.is_empty() && !bool(prop.get("has_collision", true))) {
 		return;
 	}
 	const Array parts = prop.get("parts", Array());
@@ -899,7 +952,8 @@ void StudioScene3D::append_walk_solids(const Dictionary &p_object, Vector<WalkSo
 		const String shape = String(part.get("shape", "box"));
 		const Vector3 half = StudioPropBuilder::part_size(part) * 0.5;
 		const Transform3D part_xf = to_object * StudioPropBuilder::part_transform(part);
-		const bool occludes = double(Dictionary(part.get("material", Dictionary())).get("alpha", 1.0)) >= 0.5;
+		const double see_through = double(Dictionary(part.get("material", Dictionary())).get("alpha", 1.0)) * StudioPropBuilder::read_opacity(part) * StudioPropBuilder::read_opacity(prop) * StudioPropBuilder::read_opacity(p_object);
+		const bool occludes = see_through >= 0.5; // God rays pass through faint parts.
 		if (shape == "wedge") {
 			_add_walk_solid(_wedge_faces(half), part_xf, true, r_solids, occludes);
 		} else if (shape == "cylinder") {
@@ -1037,10 +1091,30 @@ StudioScene3D::WalkProbe StudioScene3D::probe_walk(const Vector<WalkSolid> &p_so
 Ref<Environment> StudioScene3D::make_environment(const Dictionary &p_scene) {
 	const Dictionary settings = p_scene.get("environment", Dictionary());
 	const Dictionary fog = settings.get("fog", Dictionary());
+	const Dictionary sky_settings = settings.get("sky", Dictionary());
+	const Dictionary glow = settings.get("glow", Dictionary());
 	Ref<Environment> environment;
 	environment.instantiate();
-	environment->set_background(Environment::BG_COLOR);
 	environment->set_bg_color(Color::html(String(settings.get("background_color", "#2a2f3d"))));
+	if (bool(sky_settings.get("enabled", false))) {
+		// A gradient sky; the ground half fades from the horizon colour to ground_color.
+		Ref<ProceduralSkyMaterial> sky_material;
+		sky_material.instantiate();
+		const Color horizon = Color::html(String(sky_settings.get("horizon_color", "#c9d6e8")));
+		sky_material->set_sky_top_color(Color::html(String(sky_settings.get("top_color", "#3b5b8c"))));
+		sky_material->set_sky_horizon_color(horizon);
+		sky_material->set_ground_horizon_color(horizon);
+		sky_material->set_ground_bottom_color(Color::html(String(sky_settings.get("ground_color", "#2a2a2a"))));
+		sky_material->set_sky_energy_multiplier(double(sky_settings.get("energy", 1.0)));
+		Ref<Sky> sky;
+		sky.instantiate();
+		sky->set_material(sky_material);
+		environment->set_sky(sky);
+		environment->set_background(Environment::BG_SKY);
+	} else {
+		environment->set_background(Environment::BG_COLOR);
+	}
+	// Ambient light stays the scene's ambient_color either way, so presets control it exactly.
 	environment->set_ambient_source(Environment::AMBIENT_SOURCE_COLOR);
 	environment->set_ambient_light_color(Color::html(String(settings.get("ambient_color", "#a0a8c0"))));
 	environment->set_ambient_light_energy(double(settings.get("ambient_energy", 0.6)));
@@ -1053,6 +1127,14 @@ Ref<Environment> StudioScene3D::make_environment(const Dictionary &p_scene) {
 		environment->set_fog_density(double(fog.get("density", 0.02)));
 		environment->set_fog_depth_begin(double(fog.get("start", 8.0)));
 		environment->set_fog_depth_end(double(fog.get("end", 40.0)));
+	}
+	const bool glow_on = bool(glow.get("enabled", false));
+	environment->set_glow_enabled(glow_on);
+	if (glow_on) {
+		environment->set_glow_intensity(double(glow.get("intensity", 0.8)));
+		environment->set_glow_strength(double(glow.get("strength", 1.0)));
+		environment->set_glow_bloom(double(glow.get("bloom", 0.0)));
+		environment->set_glow_hdr_bleed_threshold(double(glow.get("hdr_threshold", 1.0)));
 	}
 	return environment;
 }
@@ -1121,17 +1203,69 @@ void StudioScene3D::set_god_ray_color(Node3D *p_light, const Color &p_color) {
 	StudioGodRays::set_color(p_light, p_color);
 }
 
-// Character sprites write depth where they're opaque, so god rays fade against them.
-static void _discard_sprite_alpha(Node *p_node) {
-	if (Sprite3D *sprite = Object::cast_to<Sprite3D>(p_node)) {
-		sprite->set_alpha_cut_mode(SpriteBase3D::ALPHA_CUT_DISCARD);
-	}
-	for (int i = 0; i < p_node->get_child_count(); i++) {
-		_discard_sprite_alpha(p_node->get_child(i));
-	}
+void StudioScene3D::configure_sprite(Sprite3D *p_sprite, bool p_nearest) {
+	// Opaque pixels write depth, so god rays fade against them; the rest of the quad is thrown away.
+	p_sprite->set_alpha_cut_mode(SpriteBase3D::ALPHA_CUT_DISCARD);
+	p_sprite->set_texture_filter(p_nearest ? StandardMaterial3D::TEXTURE_FILTER_NEAREST : StandardMaterial3D::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS);
 }
 
-static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Dictionary &p_scene) {
+static constexpr int SHADOW_PIXELS = 16;
+static constexpr real_t SHADOW_SIZE = real_t(0.7); // Metres across.
+static constexpr real_t SHADOW_ALPHA = real_t(0.45);
+static constexpr real_t SHADOW_LIFT = real_t(0.015); // Above the surface, against z-fighting.
+
+bool StudioScene3D::has_character_shadows(const Dictionary &p_scene) {
+	return p_scene.get("character_shadows", true).booleanize();
+}
+
+MeshInstance3D *StudioScene3D::make_character_shadow() {
+	Ref<Image> image = Image::create_empty(SHADOW_PIXELS, SHADOW_PIXELS, false, Image::FORMAT_RGBA8);
+	const real_t radius = SHADOW_PIXELS * real_t(0.5);
+	for (int y = 0; y < SHADOW_PIXELS; y++) {
+		for (int x = 0; x < SHADOW_PIXELS; x++) {
+			const bool inside = Vector2(x + 0.5 - radius, y + 0.5 - radius).length() <= radius;
+			image->set_pixel(x, y, Color(0, 0, 0, inside ? SHADOW_ALPHA : real_t(0)));
+		}
+	}
+	Ref<StandardMaterial3D> material;
+	material.instantiate();
+	material->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+	material->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+	material->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, ImageTexture::create_from_image(image));
+	material->set_texture_filter(BaseMaterial3D::TEXTURE_FILTER_NEAREST);
+	material->set_render_priority(-1); // Under the other see-through things.
+	Ref<QuadMesh> quad;
+	quad.instantiate();
+	quad->set_size(Size2(SHADOW_SIZE, SHADOW_SIZE));
+	quad->set_orientation(PlaneMesh::FACE_Y);
+	MeshInstance3D *shadow = memnew(MeshInstance3D);
+	shadow->set_name("Shadow");
+	shadow->set_mesh(quad);
+	shadow->set_material_override(material);
+	shadow->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+	shadow->set_position(Vector3(0, SHADOW_LIFT, 0));
+	return shadow;
+}
+
+real_t StudioScene3D::shadow_height(const Vector<WalkSolid> &p_solids, const Vector3 &p_feet, real_t p_floor) {
+	const WalkProbe probe = probe_walk(p_solids, p_feet, p_floor);
+	return (probe.has_ground ? probe.ground : p_floor) + SHADOW_LIFT;
+}
+
+void StudioScene3D::place_character_shadow(Node3D *p_character, const Vector<WalkSolid> &p_solids, real_t p_floor) {
+	Node3D *shadow = p_character ? Object::cast_to<Node3D>(p_character->get_node_or_null(NodePath("Shadow"))) : nullptr;
+	if (!shadow) {
+		return;
+	}
+	const Vector3 feet = p_character->get_position();
+	const real_t scale = p_character->get_scale().y;
+	Vector3 local = shadow->get_position();
+	local.y = (shadow_height(p_solids, feet, p_floor) - feet.y) / (Math::is_zero_approx(scale) ? real_t(1) : scale);
+	shadow->set_position(local);
+}
+
+// p_batched: a tile drawn by a TileBatch, so its holder gets no mesh of its own.
+static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Dictionary &p_scene, bool p_batched = false) {
 	const String kind = String(p_object.get("kind", "prop_3d"));
 	Node3D *holder = memnew(Node3D);
 	const String object_name = String(p_object.get("name", ""));
@@ -1194,7 +1328,9 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 			holder->add_child(_make_lines(Transform3D(), lines));
 		}
 	} else if (kind == "tile_3d") {
-		holder->add_child(StudioTiles::make_tile(p_object));
+		if (!p_batched) {
+			holder->add_child(StudioTiles::make_tile(p_object));
+		}
 	} else {
 		bool placeholder = false;
 		const Ref<Texture2D> texture = _object_texture(p_object, placeholder);
@@ -1205,7 +1341,7 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 		sprite->set_pixel_size(pixel);
 		const String billboard = String(p_object.get("billboard_mode", "fixed_y"));
 		sprite->set_billboard_mode(billboard == "enabled" ? StandardMaterial3D::BILLBOARD_ENABLED : (billboard == "fixed_y" ? StandardMaterial3D::BILLBOARD_FIXED_Y : StandardMaterial3D::BILLBOARD_DISABLED));
-		sprite->set_texture_filter(bool(p_object.get("filter_nearest", true)) ? StandardMaterial3D::TEXTURE_FILTER_NEAREST : StandardMaterial3D::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS);
+		StudioScene3D::configure_sprite(sprite, bool(p_object.get("filter_nearest", true)));
 		sprite->set_draw_flag(SpriteBase3D::FLAG_SHADED, true);
 		sprite->set_centered(true);
 		sprite->set_position(Vector3(0, texture->get_height() * pixel * 0.5, 0)); // Feet at the object's origin.
@@ -1221,6 +1357,16 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 			sprite->set_position(Vector3(0, region.size.y * pixel * 0.5, 0));
 		}
 		holder->add_child(sprite);
+		if ((kind == "npc" || kind == "player_spawn") && StudioScene3D::has_character_shadows(p_scene)) {
+			holder->add_child(StudioScene3D::make_character_shadow());
+		}
+	}
+	if (kind != "trigger_3d" && kind != "crowd_zone_3d") {
+		const real_t opacity = StudioPropBuilder::read_opacity(p_object);
+		StudioPropBuilder::apply_opacity(holder, opacity);
+		if (GeometryInstance3D *shadow = Object::cast_to<GeometryInstance3D>(holder->get_node_or_null(NodePath("Shadow")))) {
+			shadow->set_transparency(1.0 - opacity);
+		}
 	}
 	return holder;
 }
@@ -1254,6 +1400,25 @@ Node3D *StudioScene3D::find_object_node(Node3D *p_root, const String &p_object_i
 		}
 	}
 	return nullptr;
+}
+
+Node3D *StudioScene3D::editable_object_node(Node3D *p_root, const Dictionary &p_object) {
+	Node3D *holder = find_object_node(p_root, String(p_object.get("id", "")));
+	if (!holder || !holder->has_meta(SNAME("studio_batch_node"))) {
+		return holder;
+	}
+	MultiMeshInstance3D *batch = Object::cast_to<MultiMeshInstance3D>(holder->get_meta(SNAME("studio_batch_node")).get_validated_object());
+	const int index = holder->get_meta(SNAME("studio_batch_index"), -1);
+	holder->remove_meta(SNAME("studio_batch_node"));
+	holder->remove_meta(SNAME("studio_batch_index"));
+	if (batch) {
+		const Ref<MultiMesh> multimesh = batch->get_multimesh();
+		if (multimesh.is_valid() && index >= 0 && index < multimesh->get_instance_count()) {
+			multimesh->set_instance_transform(index, Transform3D(Basis().scaled(Vector3()), Vector3())); // Hidden.
+		}
+	}
+	holder->add_child(StudioTiles::make_tile(p_object));
+	return holder;
 }
 
 Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p_options) {
@@ -1326,18 +1491,67 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 	}
 
 	const Array objects = scene["objects"];
+	// Identical, fully opaque tiles share one MultiMesh (one draw call) instead of a mesh each.
+	HashMap<String, Vector<int>> tile_groups; // batch_key -> object indices, in scene order.
 	for (int i = 0; i < objects.size(); i++) {
-		root->add_child(_build_object(objects[i], p_options.editor, scene));
+		const Dictionary object = objects[i];
+		if (String(object.get("kind", "")) == "tile_3d" && StudioPropBuilder::read_opacity(object) >= real_t(1.0)) {
+			tile_groups[StudioTiles::batch_key(object)].push_back(i);
+		}
+	}
+	HashSet<int> batched;
+	for (const KeyValue<String, Vector<int>> &group : tile_groups) {
+		if (group.value.size() >= 2) {
+			for (const int index : group.value) {
+				batched.insert(index);
+			}
+		}
+	}
+	Vector<Node3D *> holders;
+	for (int i = 0; i < objects.size(); i++) {
+		Node3D *holder = _build_object(objects[i], p_options.editor, scene, batched.has(i));
+		holders.push_back(holder);
+		root->add_child(holder);
+	}
+	int batch_count = 0;
+	for (const KeyValue<String, Vector<int>> &group : tile_groups) {
+		if (group.value.size() < 2) {
+			continue;
+		}
+		Ref<Mesh> mesh;
+		Ref<StandardMaterial3D> material;
+		StudioTiles::build_tile(objects[group.value[0]], mesh, material);
+		Ref<MultiMesh> multimesh;
+		multimesh.instantiate();
+		multimesh->set_transform_format(MultiMesh::TRANSFORM_3D);
+		multimesh->set_mesh(mesh);
+		multimesh->set_instance_count(group.value.size());
+		MultiMeshInstance3D *instance = memnew(MultiMeshInstance3D);
+		instance->set_name(vformat("TileBatch%d", batch_count++));
+		instance->set_meta(SNAME("studio_tile_batch"), true);
+		for (int k = 0; k < group.value.size(); k++) {
+			multimesh->set_instance_transform(k, object_transform(objects[group.value[k]]));
+			holders[group.value[k]]->set_meta(SNAME("studio_batch_node"), instance);
+			holders[group.value[k]]->set_meta(SNAME("studio_batch_index"), k);
+		}
+		instance->set_multimesh(multimesh);
+		instance->set_material_override(material);
+		root->add_child(instance);
+	}
+
+	Vector<WalkSolid> solids;
+	collect_walk_solids(scene, solids);
+	if (has_character_shadows(scene)) {
+		for (int i = 0; i < objects.size(); i++) {
+			place_character_shadow(find_object_node(root, Dictionary(objects[i]).get("id", String())), solids, floor_height);
+		}
 	}
 
 	// God rays stop at solid geometry; this covers scene lights and the lights of placed props.
 	Vector<MeshInstance3D *> rays;
 	StudioGodRays::collect(root, rays);
 	if (!rays.is_empty()) {
-		Vector<WalkSolid> solids;
-		collect_walk_solids(scene, solids);
 		StudioGodRays::apply_occlusion(root, solids, true, floor_height);
-		_discard_sprite_alpha(root);
 	}
 
 	if (p_options.editor) {

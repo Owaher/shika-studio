@@ -275,8 +275,8 @@ void StudioSearch::_index_database() {
 		}
 	}
 	// Stage 4D Part 2: the list registries (Items, Quests, Music, SFX, Custom Shaders, Prop Library).
-	const StudioDatabasePage::Registry lists[] = { StudioDatabasePage::REG_ITEMS, StudioDatabasePage::REG_QUESTS, StudioDatabasePage::REG_MUSIC, StudioDatabasePage::REG_SFX, StudioDatabasePage::REG_SHADERS, StudioDatabasePage::REG_PROPS };
-	const String list_labels[] = { TTR("Item"), TTR("Quest"), TTR("Music"), TTR("SFX"), TTR("Shader"), TTR("Library Prop") };
+	const StudioDatabasePage::Registry lists[] = { StudioDatabasePage::REG_ITEMS, StudioDatabasePage::REG_QUESTS, StudioDatabasePage::REG_MUSIC, StudioDatabasePage::REG_SFX, StudioDatabasePage::REG_SHADERS, StudioDatabasePage::REG_PROPS, StudioDatabasePage::REG_BALLOONS, StudioDatabasePage::REG_DIALOGUE_BOXES };
+	const String list_labels[] = { TTR("Item"), TTR("Quest"), TTR("Music"), TTR("SFX"), TTR("Shader"), TTR("Library Prop"), TTR("Balloon"), TTR("Dialogue Box") };
 	for (int r = 0; r < int(std_size(lists)); r++) {
 		const Array rows = StudioDatabasePage::list_entries(lists[r]);
 		for (int i = 0; i < rows.size(); i++) {
@@ -286,7 +286,7 @@ void StudioSearch::_index_database() {
 			if (name.is_empty()) {
 				name = _search_string(row, "title");
 			}
-			const String file = _search_string(row, lists[r] == StudioDatabasePage::REG_PROPS ? "texture" : (lists[r] == StudioDatabasePage::REG_ITEMS ? "icon" : "path"));
+			const String file = _search_string(row, lists[r] == StudioDatabasePage::REG_PROPS ? "texture" : (lists[r] == StudioDatabasePage::REG_ITEMS ? "icon" : (lists[r] == StudioDatabasePage::REG_BALLOONS ? "texture_path" : (lists[r] == StudioDatabasePage::REG_DIALOGUE_BOXES ? "image" : "path"))));
 			Dictionary target;
 			target["tab"] = "database";
 			target["registry"] = int(lists[r]);

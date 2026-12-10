@@ -35,11 +35,13 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "editor/plugins/studio_camera_director.h"
+#include "editor/plugins/studio_prop_motion.h"
 #include "editor/plugins/studio_scene3d_builder.h"
 #include "editor/plugins/studio_weather_3d.h"
 #include "scene/gui/box_container.h"
 #include "scene/resources/atlas_texture.h"
 #include "scene/resources/font.h"
+#include "scene/resources/style_box.h"
 #include "scene/resources/texture.h"
 
 class AcceptDialog;
@@ -58,6 +60,7 @@ class Node3D;
 class OptionButton;
 class Sprite3D;
 class StudioPropViewport;
+class StudioScreenLayer;
 class PanelContainer;
 class RichTextLabel;
 class ScrollContainer;
@@ -128,6 +131,7 @@ class StudioPlayPage : public HBoxContainer {
 		WAIT_CUTSCENE, // `cutscene`.
 		WAIT_SAVE_SCREEN, // `save_screen`, until the Save / Load popup closes.
 		WAIT_CAMERA, // Milestone 3: a `camera_move` Smooth Slide with wait_for_completion.
+		WAIT_PROP, // A `transform_prop` with wait (event_wait_who is the object ID).
 	};
 
 	// One running event (or common event) and its next command. Common events stack on top.
@@ -162,6 +166,7 @@ class StudioPlayPage : public HBoxContainer {
 		String visual_id; // Swap Character Sprite: the character drawn instead (empty: the actor's own ID).
 		String object_id; // 3D: the npc object bound now.
 		bool present = true; // 3D: false while no npc object of this actor passes its condition.
+		StudioScene3D::IdleRest rest; // Side Scroll: unmirrored idle after walking.
 	};
 
 	// Phase 2, 3D areas: every npc object; the actor with its handle binds to the first whose condition passes.
@@ -181,6 +186,7 @@ class StudioPlayPage : public HBoxContainer {
 		bool rpg = false;
 		Sprite3D *sprite = nullptr; // A child of world_3d_root.
 		Color tint = Color(1, 1, 1);
+		real_t opacity = 1; // The zone's, multiplied into the walker's fade.
 		Vector3 feet; // Zone-local.
 		Vector<Vector3> path; // Zone-local waypoints still to walk.
 		String facing = "right";
@@ -190,6 +196,8 @@ class StudioPlayPage : public HBoxContainer {
 		real_t alpha = 1;
 		real_t phase = 0;
 		bool leaving = false; // Fading out where it is.
+		StudioScene3D::IdleRest rest;
+		MeshInstance3D *shadow = nullptr; // A child of world_3d_root (Character Shadows).
 	};
 
 	// Phase 2: Set Light on a 3D light.
@@ -234,6 +242,7 @@ class StudioPlayPage : public HBoxContainer {
 		real_t offscreen_time = 0; // Seconds spent out of view on its last leg.
 		Size2 size; // Sprite size in world pixels, for the off-screen tests.
 		Vector2 exit_dir; // Where it's heading; an exit spot that ended up in view is extended this way.
+		StudioScene3D::IdleRest rest; // Scenes: unmirrored idle after walking.
 	};
 
 	// Set Light / Ray color and intensity blends (Stage 4D Part 2).
@@ -248,11 +257,19 @@ class StudioPlayPage : public HBoxContainer {
 		real_t duration = 0;
 	};
 
-	// A Quick Bubble or Emote Balloon over a character's head.
+	// A Quick Bubble over a character's head.
 	struct Overhead {
 		String text;
 		real_t time = 0;
-		bool balloon = false;
+	};
+
+	// An Emote Balloon from the Database's Balloons registry over a character's head.
+	struct EmoteBalloon {
+		Dictionary record;
+		Ref<Texture2D> texture;
+		real_t time = 0; // Seconds shown.
+		real_t duration = 1;
+		Sprite3D *sprite = nullptr; // 3D areas: a child of world_3d_root.
 	};
 
 	// A character's record from characters.json plus its loaded textures.
@@ -269,6 +286,7 @@ class StudioPlayPage : public HBoxContainer {
 	Dictionary flag_defaults; // "flags" from res://data/flags.json.
 	Dictionary counter_defaults; // "counters" from res://data/flags.json (optional).
 	Array start_targets; // {kind: "scene"/"map", id} for each start target item.
+	bool target_picked = false; // A Start Target chosen here overrides the starting spawn until Studio closes.
 
 	// Playtest state.
 	bool playing = false;
@@ -327,6 +345,9 @@ class StudioPlayPage : public HBoxContainer {
 	String player_animation;
 	real_t player_anim_until = 0;
 	HashMap<String, Overhead> overheads; // "player" or a character ID.
+	HashMap<String, EmoteBalloon> balloons; // The same keys.
+	StudioScene3D::IdleRest player_rest;
+	StudioScreenLayer *screen_layer = nullptr; // Show Image and Screen Fades, under the dialogue box.
 
 	// Event runtime.
 	Vector<EventFrame> event_stack;
@@ -381,6 +402,9 @@ class StudioPlayPage : public HBoxContainer {
 	// Dialogue state.
 	bool dialogue_active = false;
 	bool lock_movement = true;
+	bool input_locked = false; // Set Move Speed's Lock Movement: stays until one turns it off; saved in slots.
+	real_t placeholder_time = 0; // Skip Dialogue: seconds the "Plays Here" box still shows.
+	bool skip_to_choice = false; // Skip Dialogue: spoken lines are passed over up to a @choice.
 	PackedStringArray run_lines;
 	int run_pc = 0;
 	int run_line_number = 0;
@@ -417,6 +441,7 @@ class StudioPlayPage : public HBoxContainer {
 	// Main runtime viewport.
 	Control *canvas = nullptr;
 	PanelContainer *dialogue_panel = nullptr;
+	Ref<StyleBox> box_default_style; // The code-drawn box: DEFAULT and every image-less `& <BOX_ID>` box.
 	TextureRect *portrait_rect = nullptr;
 	Ref<AtlasTexture> portrait_atlas;
 	Label *speaker_label = nullptr;
@@ -596,7 +621,7 @@ class StudioPlayPage : public HBoxContainer {
 	void _canvas_draw();
 	void _draw_scene(real_t p_scale);
 	void _draw_map(real_t p_scale);
-	void _draw_character(const String &p_character_id, const Vector2 &p_feet, const String &p_facing, bool p_moving, real_t p_scale, real_t p_character_scale = 1.0, const String &p_animation = String(), const Color &p_modulate = Color(1, 1, 1));
+	void _draw_character(const String &p_character_id, const Vector2 &p_feet, const String &p_facing, bool p_moving, real_t p_scale, real_t p_character_scale = 1.0, const String &p_animation = String(), const Color &p_modulate = Color(1, 1, 1), bool p_rested = false);
 	void _draw_overheads(real_t p_scale);
 	void _draw_screen_effects();
 	Vector2 _get_focus_point() const;
@@ -646,11 +671,13 @@ class StudioPlayPage : public HBoxContainer {
 	void _set_mood_target(int p_effect, real_t p_amount, int p_frames);
 
 	// Dialogue.
-	void _start_dialogue(const String &p_dialogue_id);
+	void _start_dialogue(const String &p_dialogue_id, bool p_skip = false);
+	void _end_placeholder();
 	bool _is_free_walk_dialogue() const;
 	void _close_free_walk_dialogue(const String &p_reason);
 	bool _check_free_walk_exits();
 	void _show_message(const String &p_text);
+	void _apply_box(const String &p_id, int p_line_number); // `& <BOX_ID>` (0: a reset to DEFAULT).
 	void _end_dialogue();
 	void _advance();
 	void _run_until_pause();
@@ -706,6 +733,9 @@ class StudioPlayPage : public HBoxContainer {
 	Array crowd_presets; // npc_presets.json, loaded per area.
 	bool crowd_fill_now = true; // The area just loaded under its fade: the first crowd starts in place.
 	Vector<LightBlend3D> light_blends_3d;
+	// Transform Prop, by object ID (StudioPropMotion). They move this area's copy of the objects; leaving the
+	// area builds it from the file again.
+	HashMap<String, StudioPropMotion::Motion> prop_motions_3d;
 	int click_walk_index = -1; // Walking to this object of area["objects"] after an out-of-reach click.
 	String click_walk_name;
 	Vector2 click_walk_point; // Where the click was, for the "out of reach" hint.
@@ -728,6 +758,10 @@ class StudioPlayPage : public HBoxContainer {
 	void _apply_walker_3d(Walker3D &r_walker, const Transform3D &p_zone, bool p_moving);
 	void _set_light_3d(const Dictionary &p_command, real_t p_seconds);
 	void _update_lights_3d(double p_delta);
+	void _transform_prop_3d(const Dictionary &p_command);
+	void _update_prop_motions_3d(double p_delta);
+	void _place_prop_3d(const Dictionary &p_object);
+	void _refresh_walk_solids_3d(); // Again from the area's objects, after a prop moved or changed collision.
 	// Milestone 3 QoL.
 	bool rpg_sheet_3d = false; // StudioScene3D::uses_rpg_sheet(area): sprite_sheet, or free movement on Auto.
 	String side_facing_3d = "right"; // The player's last left / right, for side sheets facing up / down.
@@ -767,8 +801,12 @@ class StudioPlayPage : public HBoxContainer {
 	void _draw_overheads_3d();
 	// The sheet, frame and mirroring for a character now. p_rpg: the top-down sheet (facing rows), else the
 	// sidescroller sheet (faces right; left mirrors). False when the character has no such sheet.
-	bool _character_frame(const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg, Ref<Texture2D> &r_texture, Rect2 &r_region, bool &r_mirror, const String &p_side_facing = String()) const;
-	void _apply_sprite_frame(Sprite3D *p_sprite, const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg, const String &p_side_facing = String());
+	bool _character_frame(const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg, Ref<Texture2D> &r_texture, Rect2 &r_region, bool &r_mirror, const String &p_side_facing = String(), bool p_rested = false) const;
+	void _apply_sprite_frame(Sprite3D *p_sprite, const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg, const String &p_side_facing = String(), bool p_rested = false);
+	void _show_balloon(const String &p_who_key, const Dictionary &p_record, const Ref<Texture2D> &p_texture);
+	void _update_balloons(real_t p_delta);
+	void _draw_balloons(real_t p_scale);
+	void _sync_balloons_3d();
 	void _refresh_god_rays_3d();
 	void _update_god_ray_boxes_3d();
 	void _set_movement_3d(const String &p_movement); // Set 3D Movement Mode.

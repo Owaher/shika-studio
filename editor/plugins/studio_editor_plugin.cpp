@@ -53,6 +53,7 @@
 #include "editor/plugins/studio_problem_checker.h"
 #include "editor/plugins/studio_scene3d_editor.h"
 #include "editor/plugins/studio_search.h"
+#include "editor/plugins/studio_ui_fx.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/box_container.h"
 #include "scene/gui/button.h"
@@ -312,6 +313,7 @@ String StudioAreas::rename(const String &p_path, const String &p_new_id, String 
 		return vformat(TTR("%s already exists."), new_path);
 	}
 	data["id"] = p_new_id;
+	const bool was_start = get_start() == p_path;
 	Error err = write(new_path, data);
 	if (err != OK) {
 		return vformat(TTR("Couldn't write %s (error %d)."), new_path, err);
@@ -375,6 +377,10 @@ String StudioAreas::rename(const String &p_path, const String &p_new_id, String 
 	r_report = vformat(TTR("Renamed %s to %s."), p_path, new_path);
 	if (exits_updated > 0 || presets_updated > 0) {
 		r_report += "\n" + vformat(TTR("Updated %d older exit target(s) and %d test preset(s) that named %s."), exits_updated, presets_updated, old_id);
+	}
+	if (was_start) {
+		const String error = set_start(new_path, true);
+		r_report += "\n" + (error.is_empty() ? TTR("It is still the starting spawn.") : error);
 	}
 	return String();
 }
@@ -596,6 +602,7 @@ void StudioAreaActions::duplicate(const String &p_path) {
 	if (done_callback.is_valid()) {
 		done_callback.call(String(), new_path, report);
 	}
+	StudioUiFx::show_toast(Object::cast_to<Control>(get_parent()), vformat(TTR("Duplicated as %s."), new_path.get_file()), StudioUiFx::TOAST_SUCCESS);
 }
 
 void StudioAreaActions::request_delete(const PackedStringArray &p_paths) {
@@ -793,6 +800,7 @@ void StudioEditorPlugin::_refresh_tab_titles() {
 void StudioEditorPlugin::_save_all() {
 	const int order[] = { PAGE_STORY, PAGE_MAPS, PAGE_EVENTS, PAGE_DIALOGUE, PAGE_DATABASE, PAGE_CHARACTERS, PAGE_ASSETS, PAGE_PLAY };
 	PackedStringArray saved;
+	bool refused = false;
 	for (const int page : order) {
 		if (!_is_page_unsaved(page)) {
 			continue;
@@ -831,6 +839,7 @@ void StudioEditorPlugin::_save_all() {
 		if (!ok) {
 			nav_tabs->set_current_tab(page); // Show the tab whose save was refused.
 			saved.push_back(vformat(TTR("%s: not saved; fix the problem shown, then press Save All again."), page_titles[page]));
+			refused = true;
 			break;
 		}
 		saved.push_back(vformat("%s: %s", page_titles[page], summary.get_slicec('\n', 0)));
@@ -838,12 +847,20 @@ void StudioEditorPlugin::_save_all() {
 	if (saved.is_empty()) {
 		save_status_label->set_text(TTR("Nothing to save."));
 		save_status_label->set_tooltip_text(String());
+		StudioUiFx::show_toast(main_vbox, TTR("Nothing to save."), StudioUiFx::TOAST_INFO);
 		return;
 	}
 	const String full = String("\n").join(saved);
 	save_status_label->set_text(saved.size() == 1 ? saved[0] : vformat(TTR("%d results (hover for details)"), saved.size()));
 	save_status_label->set_tooltip_text(full);
 	_refresh_tab_titles();
+	// A refused save keeps its warning popup; the toast only says how it went.
+	if (refused) {
+		StudioUiFx::show_toast(main_vbox, saved[saved.size() - 1], StudioUiFx::TOAST_WARNING);
+	} else {
+		StudioUiFx::show_toast(main_vbox, saved.size() == 1 ? saved[0] : vformat(TTR("Saved %d tabs."), saved.size()), StudioUiFx::TOAST_SUCCESS);
+		StudioUiFx::play_sfx(StudioUiFx::SFX_SAVE_SUCCESS);
+	}
 }
 
 // Ctrl+S anywhere inside the Studio (key events bubble up from the focused control) runs Save All
@@ -863,6 +880,18 @@ void StudioEditorPlugin::_nav_tab_changed(int p_tab) {
 	for (int i = 0; i < pages.size(); i++) {
 		pages[i]->set_visible(i == p_tab);
 	}
+	if (main_vbox->is_visible_in_tree()) {
+		StudioUiFx::play_sfx(StudioUiFx::SFX_TAB_SWITCH); // Not while the Studio is being built or opened.
+	}
+}
+
+void StudioEditorPlugin::_sfx_toggled(bool p_pressed) {
+	StudioUiFx::set_sfx_enabled(p_pressed);
+	StudioUiFx::play_sfx(StudioUiFx::SFX_BUTTON_CLICK); // Heard only when turning sounds on.
+}
+
+StudioEditorPlugin::~StudioEditorPlugin() {
+	StudioUiFx::shutdown(); // Frees the synthesised sounds before the engine shuts down.
 }
 
 void StudioEditorPlugin::_apply_studio_docks() {
@@ -1099,6 +1128,7 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	EditorNode::get_singleton()->get_editor_main_screen()->get_control()->add_child(main_vbox);
 	main_vbox->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT);
 	main_vbox->hide();
+	StudioUiFx::init(main_vbox); // Settings, and the synthesised UI sounds.
 
 	// Top navigation bar: sub-tabs on the left, "Godot Advanced" toggle on the right.
 	HBoxContainer *nav_bar = memnew(HBoxContainer);
@@ -1142,6 +1172,14 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	advanced_button->set_tooltip_text(TTRC("Show Godot's side docks (Scene, Inspector, FileSystem) while in the Studio tab."));
 	advanced_button->connect(SceneStringName(toggled), callable_mp(this, &StudioEditorPlugin::_advanced_toggled));
 	nav_bar->add_child(advanced_button);
+
+	sfx_button = memnew(Button);
+	sfx_button->set_text(TTRC("SFX"));
+	sfx_button->set_toggle_mode(true);
+	sfx_button->set_pressed_no_signal(StudioUiFx::sfx_enabled());
+	sfx_button->set_tooltip_text(TTRC("Studio UI sounds (tab switch, popups, save, play). The volume and popup / panel animations are in Editor Settings > Studio > UI Fx."));
+	sfx_button->connect(SceneStringName(toggled), callable_mp(this, &StudioEditorPlugin::_sfx_toggled));
+	nav_bar->add_child(sfx_button);
 
 	// Installment status bar: active installment, or an ID box and "Initialize Installment".
 	HBoxContainer *installment_bar = memnew(HBoxContainer);

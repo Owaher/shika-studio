@@ -220,6 +220,7 @@ void StudioAssetsPage::_refresh_all() {
 	}
 	tags_edit->set_text(String(", ").join(tag_texts));
 	collision_check->set_pressed_no_signal(prop.get("has_collision", true));
+	prop_opacity_spin->set_value_no_signal(StudioPropBuilder::read_opacity(prop));
 	const String pivot = prop.get("pivot_preset", "bottom_center");
 	for (int i = 0; i < 3; i++) {
 		if (pivot == PIVOT_VALUES[i]) {
@@ -800,7 +801,8 @@ static Vector3 _basis_degrees(const Basis &p_basis) {
 }
 
 // The primary part takes the gizmo's state; the rest of the selection follows: Move adds the same offset,
-// Rotate turns them about the primary's position, Scale multiplies each one's own size in place.
+// Rotate turns them about the primary's position, Scale multiplies each one's own size and anchors each one's
+// end opposite the dragged handle (its centre with Alt).
 void StudioAssetsPage::gizmo_set_state(const StudioGizmo3D::State &p_state) {
 	const StudioGizmo3D::Mode mode = gizmo.get_mode();
 	if (_has_light()) {
@@ -832,7 +834,7 @@ void StudioAssetsPage::gizmo_set_state(const StudioGizmo3D::State &p_state) {
 				// The gizmo sits on the pivot (the part's centre unless one is snapped), so the part orbits it.
 				position = group_start_state.position + turn.xform(_get_vec3(group_start_parts[k], "position") - group_start_state.position);
 			}
-			if (mode == StudioGizmo3D::MODE_FACE && String(target_part.get("shape", "")) == "quad" && !Math::is_equal_approx(size.z, group_start_state.size.z)) {
+			if ((mode == StudioGizmo3D::MODE_FACE || mode == StudioGizmo3D::MODE_SCALE) && String(target_part.get("shape", "")) == "quad" && !Math::is_equal_approx(size.z, group_start_state.size.z)) {
 				continue; // A quad has no thickness to pull on.
 			}
 			_set_vec3(target_part, "position", position);
@@ -855,7 +857,15 @@ void StudioAssetsPage::gizmo_set_state(const StudioGizmo3D::State &p_state) {
 			if (_is_round_shape(String(start_part.get("shape", "")))) {
 				new_size.z = new_size.x; // Round shapes keep one diameter.
 			}
+			StudioGizmo3D::State follower;
+			follower.position = start_position;
+			follower.rotation_deg = _get_vec3(start_part, "rotation_deg");
+			follower.extent = StudioPropBuilder::part_size(start_part);
+			Dictionary resized = start_part.duplicate();
+			_set_vec3(resized, "scale", new_size);
+			const Vector3 grown = StudioPropBuilder::part_size(resized); // A quad's thickness never changes.
 			_set_vec3(target_part, "scale", new_size);
+			_set_vec3(target_part, "position", gizmo.resize_position(follower, Vector3(grown.x / MAX(follower.extent.x, 0.0001), grown.y / MAX(follower.extent.y, 0.0001), grown.z / MAX(follower.extent.z, 0.0001))));
 		}
 	}
 	_sync_twins(selection, group_twins, true, false);
@@ -1378,6 +1388,8 @@ void StudioAssetsPage::_fill_part_fields() {
 		const bool round = _is_round_shape(shape);
 		vec_spins[GROUP_SCALE][2]->set_editable(!round);
 
+		part_opacity_spin->set_value_no_signal(StudioPropBuilder::read_opacity(part));
+
 		const Dictionary part_mat = part["material"];
 		texture_edit->set_text(part_mat["texture_path"]);
 		triplanar_check->set_pressed_no_signal(part_mat["triplanar"]);
@@ -1448,6 +1460,31 @@ void StudioAssetsPage::_collision_toggled(bool p_pressed) {
 	_push_undo();
 	prop["has_collision"] = p_pressed;
 	_set_dirty(true);
+}
+
+void StudioAssetsPage::_prop_opacity_changed(double p_value) {
+	if (updating) {
+		return;
+	}
+	_push_undo("prop_opacity");
+	prop["opacity"] = p_value;
+	_set_dirty(true);
+	_rebuild_preview();
+}
+
+void StudioAssetsPage::_part_opacity_changed(double p_value) {
+	if (updating || !_has_selection() || _is_part_locked(selected)) {
+		return;
+	}
+	_push_undo("part_opacity");
+	Vector<int> edited;
+	edited.push_back(selected);
+	const Vector<int> twins = _find_twins(edited);
+	Dictionary part = _part(selected);
+	part["opacity"] = p_value;
+	_sync_twins(edited, twins, false, true);
+	_set_dirty(true);
+	_rebuild_preview();
 }
 
 void StudioAssetsPage::_pivot_selected(int p_index) {
@@ -1798,6 +1835,14 @@ StudioAssetsPage::StudioAssetsPage() {
 	collision_check->set_text(TTRC("Has Collision"));
 	collision_check->connect(SceneStringName(toggled), callable_mp(this, &StudioAssetsPage::_collision_toggled));
 	_add_row(prop_grid, TTRC("Collision"), collision_check);
+	prop_opacity_spin = memnew(SpinBox);
+	prop_opacity_spin->set_min(0);
+	prop_opacity_spin->set_max(1);
+	prop_opacity_spin->set_step(0.05);
+	prop_opacity_spin->set_value_no_signal(1.0);
+	prop_opacity_spin->set_tooltip_text(TTRC("How solid the whole prop looks (multiplied with each part's Opacity). Collision doesn't change."));
+	prop_opacity_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_prop_opacity_changed));
+	_add_row(prop_grid, TTRC("Opacity"), prop_opacity_spin);
 	pivot_option = memnew(OptionButton);
 	for (const char *label : PIVOT_LABELS) {
 		pivot_option->add_item(TTRGET(label));
@@ -1857,6 +1902,15 @@ StudioAssetsPage::StudioAssetsPage() {
 		}
 		_add_row(part_grid, group_labels[group], row);
 	}
+
+	part_opacity_spin = memnew(SpinBox);
+	part_opacity_spin->set_min(0);
+	part_opacity_spin->set_max(1);
+	part_opacity_spin->set_step(0.05);
+	part_opacity_spin->set_value_no_signal(1.0);
+	part_opacity_spin->set_tooltip_text(TTRC("How solid this part looks. Collision doesn't change."));
+	part_opacity_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_part_opacity_changed));
+	_add_row(part_grid, TTRC("Opacity"), part_opacity_spin);
 
 	Label *material_heading = memnew(Label);
 	material_heading->set_text(TTRC("Material"));

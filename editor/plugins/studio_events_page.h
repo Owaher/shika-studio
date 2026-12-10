@@ -45,6 +45,7 @@ class LineEdit;
 class OptionButton;
 class PopupMenu;
 class TextEdit;
+class Timer;
 class CheckBox;
 class StudioEventPreviewer;
 class StudioFolderTree;
@@ -100,6 +101,9 @@ public:
 		PARAM_MARKER, // A Camera Angle Marker ID, with a picker of the event's Preview Scene markers.
 		PARAM_CHARACTER, // A character ID, with a picker from characters.json (Phase 2).
 		PARAM_VEC2, // [x, z] (two spin boxes). def_text is "x,z".
+		PARAM_OFFSET, // [x, y] screen pixels (two spin boxes). def_text is "x,y".
+		PARAM_BALLOON, // A balloon ID from the Database's Balloons registry (a dropdown).
+		PARAM_PROP, // An object ID (prop, tile or sprite), with a picker of the event's Preview Scene objects.
 	};
 
 	struct ParamSpec {
@@ -121,13 +125,6 @@ public:
 	};
 
 private:
-	enum PendingAction {
-		PENDING_NONE,
-		PENDING_OPEN, // Open event_files[pending_index].
-		PENDING_NEW,
-		PENDING_PREPARE, // Open or prepare pending_event_id.
-	};
-
 	// Event Contents right-click menu.
 	enum ContextAction {
 		CONTEXT_DUPLICATE,
@@ -158,7 +155,18 @@ private:
 	Callable dirty_callback; // Tells the Studio plugin to refresh this tab's " *" marker.
 	bool updating_fields = false;
 	String installment_id;
-	PackedStringArray event_files; // res://events/*.json, in list order.
+	// The event list's keys, in list order: a res://events/*.json path, or "unsaved:<id>" for an event that
+	// was never saved (see STUDIO_SPEC.md, "Switching events and Auto-Save").
+	PackedStringArray event_files;
+	PackedStringArray event_labels; // Each entry's label without the " *" unsaved marker.
+	String current_key; // The open event's key in event_files.
+	// Unsaved edits of the events that aren't open, by key: {event, commands, loaded_path, folded (Array)}.
+	// Save All writes them all; switching back restores them.
+	Dictionary buffers;
+	// Auto-Save: writes the open event 0.5 s after the last edit (on by default, remembered per project).
+	bool autosave_enabled = true;
+	Timer *autosave_timer = nullptr;
+	Button *autosave_toggle = nullptr;
 	Vector<Row> rows;
 	HashSet<int> folded; // Command indexes of folded block heads.
 
@@ -174,10 +182,6 @@ private:
 	PackedStringArray light_ids; // Stage 4D Part 2: every light and god ray ID in scenes and maps.
 	Array dialogues; // StudioDialogueEditor::list_dialogues().
 
-	PendingAction pending_action = PENDING_NONE;
-	int pending_index = -1;
-	String pending_event_id;
-	String pending_legacy_dialogue; // An older trigger's dialogue_id, for the new event's first command.
 	Callable open_dialogue_callback; // (title): shows the Dialogue tab with that dialogue.
 
 	// Left column: event browser, with folders (see STUDIO_SPEC.md, "Folders and sorting").
@@ -228,9 +232,9 @@ private:
 	TextEdit *picker_notes_view = nullptr; // Read-only, scrollable.
 	TextEdit *picker_script_view = nullptr;
 	CheckBox *picker_lock_check = nullptr; // The command's lock_movement.
+	CheckBox *picker_skip_check = nullptr; // The command's skip_dialogue.
 	int picker_edit_index = -1; // -1: inserting at insert_at.
 
-	ConfirmationDialog *discard_dialog = nullptr;
 	ConfirmationDialog *delete_command_dialog = nullptr;
 	ConfirmationDialog *delete_event_dialog = nullptr;
 	int delete_index = -1;
@@ -253,14 +257,27 @@ private:
 	void _move_events(const PackedInt32Array &p_indices, const String &p_folder);
 	void _duplicate_events(const PackedInt32Array &p_indices); // The tree's Duplicate (Ctrl+D).
 	void _delete_events(const PackedInt32Array &p_indices); // The tree's Delete, already confirmed.
-	void _open_event_file(const String &p_path);
+	bool _open_event_file(const String &p_path); // False when it can't be read (nothing changes then).
 	void _create_event(const String &p_id);
 	String _next_free_event_id() const;
 	void _open_or_prepare_now(const String &p_event_id, const String &p_legacy_dialogue);
 	void _event_list_selected(int p_index);
 	void _new_pressed();
-	void _discard_confirmed();
-	bool _save_event(); // False when saving was refused; the reason is already shown.
+	// Switching: the open event's unsaved edits go into buffers (true if they did), and a key is opened
+	// from its buffer or its file (false if the file can't be read; nothing changes then).
+	bool _stash_current();
+	bool _open_key(const String &p_key);
+	void _switch_to(const String &p_key);
+	String _list_label(int p_index) const; // event_labels[p_index], with " *" when it has unsaved edits.
+	void _refresh_current_label();
+	// Writes one event to res://events/<id>.json. Returns the problem (empty on success); r_loaded_path
+	// becomes the written path.
+	String _write_event(Dictionary &r_event, const Array &p_commands, String &r_loaded_path);
+	// Saves the open event. p_quiet (Auto-Save): problems go to the status line, not a popup.
+	bool _save_event(bool p_quiet = false);
+	void _autosave_toggled(bool p_pressed);
+	void _autosave_timeout();
+	void _id_focus_exited();
 	void _delete_event_pressed();
 	void _delete_event_confirmed();
 
@@ -328,6 +345,7 @@ private:
 	void _preview_auto_pressed();
 	void _previewer_toggled(bool p_pressed);
 	Array _preview_markers() const;
+	Array _preview_objects() const; // The Preview Scene's props, tiles and sprites (Transform Prop's picker).
 	void _param_use_preview_camera();
 	Array _previewer_commands() const;
 	int _previewer_selected_command() const;
@@ -350,10 +368,11 @@ public:
 	// Problem Checker: opens res://events/<p_event_id>.json and selects command p_command (-1: none).
 	void reveal(const String &p_event_id, int p_command);
 
-	// Studio > Save All (Ctrl+S): saves this tab's open file(s) if they have unsaved edits. Returns false
-	// when saving was refused (the reason is already shown); r_summary gets the status line of what was saved.
+	// Studio > Save All (Ctrl+S): saves every event with unsaved edits (the open one and the switched-away
+	// ones). Returns false when any was refused (listed in one warning; those stay unsaved, the rest are
+	// saved); r_summary gets the status line of what was saved.
 	bool save_if_dirty(String &r_summary);
-	bool has_unsaved_changes() const { return dirty; }
+	bool has_unsaved_changes() const { return dirty || !buffers.is_empty(); }
 	// Called with no arguments whenever the unsaved state changes.
 	void set_dirty_callback(const Callable &p_callback);
 

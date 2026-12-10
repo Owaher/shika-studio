@@ -44,9 +44,11 @@ class Control;
 class EditorFileDialog;
 class InputEvent;
 class LineEdit;
+class Mesh;
 class MeshInstance3D;
 class OptionButton;
 class SpinBox;
+class StandardMaterial3D;
 
 // 3D tiles (see STUDIO_SPEC.md, "3D tilesets"). res://data/tilesets.json:
 // {"schema_version": 1, "tilesets": [{id, name, path, tile_width, tile_height, margin, spacing}]}.
@@ -75,6 +77,11 @@ Vector2 tile_metres(const Dictionary &p_object);
 AABB local_bounds(const Dictionary &p_object);
 // The textured quad of a tile object, filtered Nearest (magenta when its texture is missing).
 MeshInstance3D *make_tile(const Dictionary &p_object);
+// make_tile()'s mesh and material, for sharing one pair across a batch of identical tiles.
+void build_tile(const Dictionary &p_object, Ref<Mesh> &r_mesh, Ref<StandardMaterial3D> &r_material);
+// Tiles with the same key draw the same quad (texture, region, size and orientation), so they can share
+// one MultiMesh. Placement is not part of the key.
+String batch_key(const Dictionary &p_object);
 // The repeating ground of a scene's "floor_texture", or nullptr when it is off or its texture is missing.
 MeshInstance3D *make_ground(const Dictionary &p_floor_texture, real_t p_floor_height);
 

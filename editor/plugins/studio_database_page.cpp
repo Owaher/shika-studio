@@ -40,6 +40,7 @@
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
 #include "editor/plugins/studio_cutscenes_page.h"
+#include "editor/plugins/studio_dialogue_boxes.h"
 #include "editor/plugins/studio_folder_tree.h"
 #include "editor/plugins/studio_prop_library.h"
 #include "editor/plugins/studio_raw_assets_page.h"
@@ -48,12 +49,14 @@
 #include "scene/audio/audio_stream_player.h"
 #include "scene/gui/button.h"
 #include "scene/gui/check_box.h"
+#include "scene/gui/color_picker.h"
 #include "scene/gui/dialogs.h"
 #include "scene/gui/grid_container.h"
 #include "scene/gui/item_list.h"
 #include "scene/gui/tree.h"
 #include "scene/gui/label.h"
 #include "scene/gui/line_edit.h"
+#include "scene/gui/option_button.h"
 #include "scene/gui/panel_container.h"
 #include "scene/gui/scroll_container.h"
 #include "scene/gui/tab_container.h"
@@ -66,14 +69,14 @@
 #include "servers/audio/audio_stream.h"
 
 static constexpr const char *DATA_DIR = "res://data";
-static constexpr const char *DB_FILE_PATHS[] = { "res://data/flags.json", "res://data/items.json", "res://data/quests.json", "res://data/mood_presets.json", "res://data/music.json", "res://data/sfx.json", "res://data/shaders.json", "res://data/prop_library.json" };
-static constexpr const char *DB_LIST_KEYS[] = { "", "items", "quests", "presets", "tracks", "sounds", "shaders", "props" }; // flags.json uses "flags" and "counters".
+static constexpr const char *DB_FILE_PATHS[] = { "res://data/flags.json", "res://data/items.json", "res://data/quests.json", "res://data/mood_presets.json", "res://data/music.json", "res://data/sfx.json", "res://data/shaders.json", "res://data/prop_library.json", "res://data/balloons.json", "res://data/dialogue_boxes.json" };
+static constexpr const char *DB_LIST_KEYS[] = { "", "items", "quests", "presets", "tracks", "sounds", "shaders", "props", "balloons", "boxes" }; // flags.json uses "flags" and "counters".
 static constexpr int DB_SCHEMA_VERSION = 1;
 static constexpr int COUNTER_LIMIT = 999999;
 
 // RPG Maker MZ names: flags are Switches and counters are Variables (flags.json keeps its keys).
-static constexpr const char *REGISTRY_TITLES[] = { TTRC("Switches"), TTRC("Variables"), TTRC("Items"), TTRC("Quests"), TTRC("Mood Presets"), TTRC("Music"), TTRC("SFX"), TTRC("Custom Shaders"), TTRC("Prop Presets (2D)") };
-static constexpr const char *REGISTRY_ID_KINDS[] = { "switch", "variable", "item", "quest", "mood", "music", "sfx", "shader", "prop" };
+static constexpr const char *REGISTRY_TITLES[] = { TTRC("Switches"), TTRC("Variables"), TTRC("Items"), TTRC("Quests"), TTRC("Mood Presets"), TTRC("Music"), TTRC("SFX"), TTRC("Custom Shaders"), TTRC("Prop Presets (2D)"), TTRC("Balloons"), TTRC("Dialogue Boxes") };
+static constexpr const char *REGISTRY_ID_KINDS[] = { "switch", "variable", "item", "quest", "mood", "music", "sfx", "shader", "prop", "balloon", "dialogue_box" };
 
 // Stage 4D Part 2: the fields of the generic list registries, in inspector order. Every row is written
 // into the entry under `key`; a new entry starts with `def`.
@@ -83,6 +86,9 @@ enum DbFieldType {
 	DBF_PATH, // A res:// file with Browse...; `hint` is the filter, `folder` the Browse folder.
 	DBF_FLOAT,
 	DBF_BOOL,
+	DBF_INT,
+	DBF_ENUM, // `hint` holds the values ("a|b").
+	DBF_COLOR, // A ColorPickerButton; stored as "#rrggbb" ("#rrggbbaa" when see-through).
 };
 
 struct DbFieldSpec {
@@ -120,6 +126,29 @@ static const DbFieldSpec DB_FIELDS[] = {
 	{ StudioDatabasePage::REG_PROPS, "scale", TTRC("Scale (scenes)"), DBF_FLOAT, "1", 0.1, 8, "", "" },
 	{ StudioDatabasePage::REG_PROPS, "passable", TTRC("Passable"), DBF_BOOL, "false", 0, 0, "", "" },
 	{ StudioDatabasePage::REG_PROPS, "description", TTRC("Notes"), DBF_MULTILINE, "", 0, 0, "", "" },
+	{ StudioDatabasePage::REG_BALLOONS, "name", TTRC("Name"), DBF_TEXT, "", 0, 0, "", "" },
+	{ StudioDatabasePage::REG_BALLOONS, "texture_path", TTRC("Texture"), DBF_PATH, "", 0, 0, "*.png, *.webp, *.svg", "res://balloons" },
+	{ StudioDatabasePage::REG_BALLOONS, "mode", TTRC("Mode"), DBF_ENUM, "animated", 0, 0, "animated|static", "" },
+	{ StudioDatabasePage::REG_BALLOONS, "hframes", TTRC("Columns (hframes)"), DBF_INT, "1", 1, 256, "", "" },
+	{ StudioDatabasePage::REG_BALLOONS, "vframes", TTRC("Rows (vframes)"), DBF_INT, "1", 1, 256, "", "" },
+	{ StudioDatabasePage::REG_BALLOONS, "frame_count", TTRC("Frame Count"), DBF_INT, "1", 1, 1024, "", "" },
+	{ StudioDatabasePage::REG_BALLOONS, "fps", TTRC("Frames per Second"), DBF_FLOAT, "8", 0.1, 60, "", "" },
+	{ StudioDatabasePage::REG_BALLOONS, "offset_y", TTRC("Height Above Head (m)"), DBF_FLOAT, "0.2", -5, 5, "", "" },
+	{ StudioDatabasePage::REG_BALLOONS, "scale", TTRC("Scale"), DBF_FLOAT, "1", 0.1, 16, "", "" },
+	{ StudioDatabasePage::REG_BALLOONS, "duration", TTRC("Duration (seconds)"), DBF_FLOAT, "1", 0.05, 60, "", "" },
+	{ StudioDatabasePage::REG_BALLOONS, "description", TTRC("Notes"), DBF_MULTILINE, "", 0, 0, "", "" },
+	// Dialogue boxes: an MZ-style square frame drawn 9-slice. No image: the code-drawn box.
+	{ StudioDatabasePage::REG_DIALOGUE_BOXES, "name", TTRC("Name"), DBF_TEXT, "", 0, 0, "", "" },
+	{ StudioDatabasePage::REG_DIALOGUE_BOXES, "image", TTRC("Frame Image"), DBF_PATH, "", 0, 0, "*.png, *.webp, *.svg", "res://dialogue_boxes" },
+	{ StudioDatabasePage::REG_DIALOGUE_BOXES, "slice_top", TTRC("Slice Top (px)"), DBF_INT, "16", 0, 1024, "", "" },
+	{ StudioDatabasePage::REG_DIALOGUE_BOXES, "slice_right", TTRC("Slice Right (px)"), DBF_INT, "16", 0, 1024, "", "" },
+	{ StudioDatabasePage::REG_DIALOGUE_BOXES, "slice_bottom", TTRC("Slice Bottom (px)"), DBF_INT, "16", 0, 1024, "", "" },
+	{ StudioDatabasePage::REG_DIALOGUE_BOXES, "slice_left", TTRC("Slice Left (px)"), DBF_INT, "16", 0, 1024, "", "" },
+	{ StudioDatabasePage::REG_DIALOGUE_BOXES, "margin_top", TTRC("Padding Top (px)"), DBF_INT, "12", 0, 512, "", "" },
+	{ StudioDatabasePage::REG_DIALOGUE_BOXES, "margin_right", TTRC("Padding Right (px)"), DBF_INT, "12", 0, 512, "", "" },
+	{ StudioDatabasePage::REG_DIALOGUE_BOXES, "margin_bottom", TTRC("Padding Bottom (px)"), DBF_INT, "12", 0, 512, "", "" },
+	{ StudioDatabasePage::REG_DIALOGUE_BOXES, "margin_left", TTRC("Padding Left (px)"), DBF_INT, "12", 0, 512, "", "" },
+	{ StudioDatabasePage::REG_DIALOGUE_BOXES, "tint", TTRC("Tint"), DBF_COLOR, "#ffffff", 0, 0, "", "" },
 };
 
 static bool _db_is_generic(int p_registry) {
@@ -130,6 +159,8 @@ static Variant _db_field_default(const DbFieldSpec &p_spec) {
 	switch (p_spec.type) {
 		case DBF_FLOAT:
 			return String(p_spec.def).to_float();
+		case DBF_INT:
+			return String(p_spec.def).to_int();
 		case DBF_BOOL:
 			return String(p_spec.def) == "true";
 		default:
@@ -209,6 +240,10 @@ StudioDatabasePage::DataFile StudioDatabasePage::_file_of(int p_registry) {
 			return FILE_SHADERS;
 		case REG_PROPS:
 			return FILE_PROPS;
+		case REG_BALLOONS:
+			return FILE_BALLOONS;
+		case REG_DIALOGUE_BOXES:
+			return FILE_DIALOGUE_BOXES;
 		default:
 			return FILE_MOODS;
 	}
@@ -228,6 +263,10 @@ int StudioDatabasePage::_registry_of_file(int p_file) {
 			return REG_SHADERS;
 		case FILE_PROPS:
 			return REG_PROPS;
+		case FILE_BALLOONS:
+			return REG_BALLOONS;
+		case FILE_DIALOGUE_BOXES:
+			return REG_DIALOGUE_BOXES;
 		default:
 			return -1;
 	}
@@ -375,6 +414,8 @@ PackedStringArray StudioDatabasePage::list_referenced_paths() {
 	add(REG_SFX, "path");
 	add(REG_SHADERS, "path");
 	add(REG_PROPS, "texture");
+	add(REG_BALLOONS, "texture_path");
+	add(REG_DIALOGUE_BOXES, "image");
 	return paths;
 }
 
@@ -474,9 +515,10 @@ String StudioDatabasePage::_entry_label(int p_registry, const Dictionary &p_entr
 		case REG_MUSIC:
 		case REG_SFX:
 		case REG_SHADERS:
-		case REG_PROPS: {
+		case REG_PROPS:
+		case REG_BALLOONS: {
 			const String name = _db_string(p_entry, "name");
-			const String file = _db_string(p_entry, p_registry == REG_PROPS ? "texture" : "path").get_file();
+			const String file = _db_string(p_entry, p_registry == REG_PROPS ? "texture" : (p_registry == REG_BALLOONS ? "texture_path" : "path")).get_file();
 			String label = name.is_empty() ? id : vformat("%s (%s)", id, name);
 			if (!file.is_empty()) {
 				label += "  - " + file;
@@ -486,15 +528,31 @@ String StudioDatabasePage::_entry_label(int p_registry, const Dictionary &p_entr
 			}
 			return label;
 		}
+		case REG_DIALOGUE_BOXES: {
+			const String name = _db_string(p_entry, "name");
+			const String file = _db_string(p_entry, "image").strip_edges().get_file();
+			String label = name.is_empty() ? id : vformat("%s (%s)", id, name);
+			label += "  - " + (file.is_empty() ? TTR("code-drawn") : file);
+			return _is_protected(p_registry, p_entry) ? label + " " + TTR("[built-in]") : label;
+		}
 		default:
 			return bool(p_entry.get("builtin", false)) ? vformat(TTR("%s (built-in)"), id) : id;
 	}
 }
 
 // <installment>_ch01_<kind>_<NN> (mood presets: <installment>_mood_<NN>), unused in that registry.
+bool StudioDatabasePage::_is_protected(int p_registry, const Dictionary &p_entry) {
+	if (p_registry == REG_MOODS) {
+		return bool(p_entry.get("builtin", false));
+	}
+	return p_registry == REG_DIALOGUE_BOXES && _db_string(p_entry, "id").to_upper() == StudioDialogueBoxes::DEFAULT_ID;
+}
+
+// <installment>_ch01_<kind>_<NN> (mood presets: <installment>_mood_<NN>; dialogue boxes: BOX_<NN>), unused
+// in that registry.
 String StudioDatabasePage::_next_free_id(int p_registry) const {
 	const String installment = installment_id.is_empty() ? String("story") : installment_id;
-	const String prefix = (p_registry == REG_MOODS || _db_is_generic(p_registry)) ? vformat("%s_%s_", installment, REGISTRY_ID_KINDS[p_registry]) : vformat("%s_ch01_%s_", installment, REGISTRY_ID_KINDS[p_registry]);
+	const String prefix = p_registry == REG_DIALOGUE_BOXES ? String("BOX_") : ((p_registry == REG_MOODS || _db_is_generic(p_registry)) ? vformat("%s_%s_", installment, REGISTRY_ID_KINDS[p_registry]) : vformat("%s_ch01_%s_", installment, REGISTRY_ID_KINDS[p_registry]));
 	for (int n = 1;; n++) {
 		const String id = prefix + String::num_int64(n).pad_zeros(2);
 		bool used = false;
@@ -608,6 +666,23 @@ void StudioDatabasePage::_load_all() {
 			entries[r].push_back(row);
 		}
 	}
+	// The built-in DEFAULT dialogue box is always listed first, even before dialogue_boxes.json exists.
+	{
+		Array &boxes = entries[REG_DIALOGUE_BOXES];
+		int default_index = -1;
+		for (int i = 0; i < boxes.size() && default_index < 0; i++) {
+			if (_is_protected(REG_DIALOGUE_BOXES, boxes[i])) {
+				default_index = i;
+			}
+		}
+		if (default_index < 0) {
+			boxes.insert(0, StudioDialogueBoxes::make_default_row());
+		} else if (default_index > 0) {
+			const Variant row = boxes[default_index];
+			boxes.remove_at(default_index);
+			boxes.insert(0, row);
+		}
+	}
 
 	loaded = true;
 	_set_dirty(false);
@@ -647,6 +722,15 @@ bool StudioDatabasePage::_save_database() {
 		for (int i = 0; i < entries[r].size(); i++) {
 			const Dictionary row = entries[r][i];
 			const String id = _db_string(row, "id");
+			if (r == REG_DIALOGUE_BOXES) {
+				if (!StudioDialogueBoxes::is_valid_id(id)) {
+					problems.push_back(vformat(TTR("%s %d: \"%s\" isn't a valid box ID. Use UPPERCASE letters, digits and _, and don't start with a digit."), TTRGET(REGISTRY_TITLES[r]), i + 1, id));
+				} else if (seen.has(id)) {
+					problems.push_back(vformat(TTR("%s %d: the ID \"%s\" is used more than once."), TTRGET(REGISTRY_TITLES[r]), i + 1, id));
+				}
+				seen.push_back(id);
+				continue;
+			}
 			if (!_db_is_valid_id(id)) {
 				problems.push_back(vformat(TTR("%s %d: \"%s\" isn't a valid ID. Use lowercase letters, digits and _, and don't start with a digit."), TTRGET(REGISTRY_TITLES[r]), i + 1, id));
 			} else if (seen.has(id)) {
@@ -778,7 +862,7 @@ void StudioDatabasePage::_duplicate_entries(const PackedInt32Array &p_indices) {
 			continue;
 		}
 		Dictionary copy = Dictionary(rows[index]).duplicate(true);
-		const String base = _db_string(copy, "id") + "_copy";
+		const String base = _db_string(copy, "id") + (current_registry == REG_DIALOGUE_BOXES ? "_COPY" : "_copy");
 		String id = base;
 		for (int n = 2; _db_has_id(rows, id); n++) {
 			id = base + "_" + itos(n);
@@ -812,7 +896,7 @@ void StudioDatabasePage::_delete_entries(const PackedInt32Array &p_indices) {
 		if (index < 0 || index >= rows.size()) {
 			continue;
 		}
-		if (current_registry == REG_MOODS && rows[index].get_type() == Variant::DICTIONARY && bool(Dictionary(rows[index]).get("builtin", false))) {
+		if (rows[index].get_type() == Variant::DICTIONARY && _is_protected(current_registry, rows[index])) {
 			kept++;
 			continue;
 		}
@@ -829,7 +913,7 @@ void StudioDatabasePage::_delete_entries(const PackedInt32Array &p_indices) {
 		_mark_edited(current_registry);
 	}
 	if (kept > 0) {
-		_set_status(vformat(TTR("%d built-in mood preset(s) can't be deleted and were kept. Adjust their effects instead."), kept));
+		_set_status(current_registry == REG_DIALOGUE_BOXES ? TTR("The built-in DEFAULT box can't be deleted and was kept. Use Reset to Code-Drawn Default instead.") : vformat(TTR("%d built-in mood preset(s) can't be deleted and were kept. Adjust their effects instead."), kept));
 	}
 }
 
@@ -875,7 +959,7 @@ void StudioDatabasePage::_fill_fields() {
 	if (preview_player && (current_registry != REG_MUSIC && current_registry != REG_SFX)) {
 		_preview_stop();
 	}
-	const bool builtin = current_registry == REG_MOODS && bool(entry.get("builtin", false));
+	const bool builtin = _is_protected(current_registry, entry);
 	delete_button->set_disabled(entry.is_empty() || builtin);
 	insert_button->set_disabled(!loaded);
 	if (entry.is_empty()) {
@@ -924,6 +1008,13 @@ void StudioDatabasePage::_fill_fields() {
 				const Variant value = entry.get(spec.key, _db_field_default(spec));
 				if (LineEdit *edit = Object::cast_to<LineEdit>(widget)) {
 					edit->set_text(value.get_type() == Variant::STRING ? String(value) : String());
+				} else if (ColorPickerButton *picker = Object::cast_to<ColorPickerButton>(widget)) {
+					const String html = value.get_type() == Variant::STRING ? String(value) : String(spec.def);
+					picker->set_pick_color(Color::html_is_valid(html) ? Color::html(html) : Color::html(spec.def));
+				} else if (OptionButton *option = Object::cast_to<OptionButton>(widget)) {
+					// Before CheckBox: an OptionButton is a Button too.
+					const PackedStringArray choices = String(spec.hint).split("|");
+					option->select(MAX(0, choices.find(value.get_type() == Variant::STRING ? String(value) : String(spec.def))));
 				} else if (TextEdit *text = Object::cast_to<TextEdit>(widget)) {
 					text->set_text(value.get_type() == Variant::STRING ? String(value) : String());
 				} else if (SpinBox *spin = Object::cast_to<SpinBox>(widget)) {
@@ -931,6 +1022,9 @@ void StudioDatabasePage::_fill_fields() {
 				} else if (CheckBox *check = Object::cast_to<CheckBox>(widget)) {
 					check->set_pressed_no_signal(value.get_type() == Variant::BOOL ? bool(value) : String(spec.def) == "true");
 				}
+			}
+			if (current_registry == REG_DIALOGUE_BOXES) {
+				_update_box_preview();
 			}
 			break;
 	}
@@ -989,8 +1083,8 @@ void StudioDatabasePage::_delete_pressed() {
 	if (entry.is_empty()) {
 		return;
 	}
-	if (current_registry == REG_MOODS && bool(entry.get("builtin", false))) {
-		_set_status(TTR("Built-in mood presets can't be deleted. Adjust their effects instead."));
+	if (_is_protected(current_registry, entry)) {
+		_set_status(current_registry == REG_DIALOGUE_BOXES ? TTR("The built-in DEFAULT box can't be deleted. Use Reset to Code-Drawn Default instead.") : TTR("Built-in mood presets can't be deleted. Adjust their effects instead."));
 		return;
 	}
 	delete_target = DELETE_ENTRY;
@@ -1034,10 +1128,16 @@ void StudioDatabasePage::_entry_list_gui_input(const Ref<InputEvent> &p_event) {
 
 void StudioDatabasePage::_id_changed(const String &p_text) {
 	Dictionary entry = _get_entry();
-	if (updating || entry.is_empty() || (current_registry == REG_MOODS && bool(entry.get("builtin", false)))) {
+	if (updating || entry.is_empty() || _is_protected(current_registry, entry)) {
 		return;
 	}
-	entry["id"] = p_text.strip_edges();
+	// Dialogue box IDs are uppercase (`& THOUGHT`); a typed "thought" is stored as THOUGHT.
+	const String id = current_registry == REG_DIALOGUE_BOXES ? p_text.strip_edges().to_upper() : p_text.strip_edges();
+	if (current_registry == REG_DIALOGUE_BOXES && id == StudioDialogueBoxes::DEFAULT_ID) {
+		_set_status(TTR("DEFAULT is the built-in box's ID. Pick another one."));
+		return;
+	}
+	entry["id"] = id;
 	entry_tree->set_entry_label(current_entry, _entry_label(current_registry, entry));
 	_mark_edited(current_registry);
 }
@@ -1225,6 +1325,9 @@ void StudioDatabasePage::_generic_text_changed(const String &p_text, int p_field
 	entry[spec.key] = spec.type == DBF_PATH ? p_text.strip_edges() : p_text;
 	entry_tree->set_entry_label(current_entry, _entry_label(current_registry, entry));
 	_mark_edited(current_registry);
+	if (current_registry == REG_DIALOGUE_BOXES) {
+		_update_box_preview();
+	}
 }
 
 void StudioDatabasePage::_generic_text_edit_changed(int p_field) {
@@ -1249,9 +1352,40 @@ void StudioDatabasePage::_generic_value_changed(double p_value, int p_field) {
 	if (updating || entry.is_empty() || p_field < 0 || p_field >= int(std_size(DB_FIELDS))) {
 		return;
 	}
-	entry[DB_FIELDS[p_field].key] = p_value;
+	if (DB_FIELDS[p_field].type == DBF_INT) {
+		entry[DB_FIELDS[p_field].key] = int(p_value);
+	} else {
+		entry[DB_FIELDS[p_field].key] = p_value;
+	}
 	entry_tree->set_entry_label(current_entry, _entry_label(current_registry, entry));
 	_mark_edited(current_registry);
+	if (current_registry == REG_DIALOGUE_BOXES) {
+		_update_box_preview();
+	}
+}
+
+void StudioDatabasePage::_generic_color_changed(const Color &p_color, int p_field) {
+	Dictionary entry = _get_entry();
+	if (updating || entry.is_empty() || p_field < 0 || p_field >= int(std_size(DB_FIELDS))) {
+		return;
+	}
+	entry[DB_FIELDS[p_field].key] = "#" + p_color.to_html(p_color.a < 1.0);
+	_mark_edited(current_registry);
+	if (current_registry == REG_DIALOGUE_BOXES) {
+		_update_box_preview();
+	}
+}
+
+void StudioDatabasePage::_generic_option_selected(int p_index, int p_field) {
+	Dictionary entry = _get_entry();
+	if (updating || entry.is_empty() || p_field < 0 || p_field >= int(std_size(DB_FIELDS))) {
+		return;
+	}
+	const PackedStringArray choices = String(DB_FIELDS[p_field].hint).split("|");
+	if (p_index >= 0 && p_index < choices.size()) {
+		entry[DB_FIELDS[p_field].key] = choices[p_index];
+		_mark_edited(current_registry);
+	}
 }
 
 void StudioDatabasePage::_generic_browse(int p_field) {
@@ -1311,6 +1445,62 @@ void StudioDatabasePage::_preview_stop() {
 	if (preview_label) {
 		preview_label->set_text(String());
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Dialogue Boxes: the live preview stage (see STUDIO_SPEC.md, "Dialogue boxes").
+
+// Draws the selected box as the Dialogue tab does: its 9-slice frame, or the code-drawn box without an image.
+void StudioDatabasePage::_update_box_preview() {
+	if (!box_preview_panel) {
+		return;
+	}
+	const Dictionary entry = current_registry == REG_DIALOGUE_BOXES ? _get_entry() : Dictionary();
+	const String image = _db_string(entry, "image").strip_edges();
+	const Ref<StyleBox> style = StudioDialogueBoxes::make_style(entry, box_preview_default, EDSCALE);
+	box_preview_panel->add_theme_style_override(SceneStringName(panel), style);
+	if (image.is_empty()) {
+		box_hint_label->set_text(TTR("No frame image: the code-drawn box is used, and Slice, Padding and Tint are ignored until an image is set."));
+	} else if (style == box_preview_default) {
+		box_hint_label->set_text(vformat(TTR("Can't load %s: the code-drawn box is shown instead."), image));
+	} else {
+		box_hint_label->set_text(TTR("Slices are image pixels: the corners keep their size and the edges stretch. Padding is game pixels between the frame and the text."));
+	}
+	box_reset_button->set_visible(_is_protected(REG_DIALOGUE_BOXES, entry));
+}
+
+// The built-in DEFAULT back to the code-drawn box (no image, default slices, padding and tint).
+void StudioDatabasePage::_box_reset_pressed() {
+	Dictionary entry = _get_entry();
+	if (current_registry != REG_DIALOGUE_BOXES || !_is_protected(current_registry, entry)) {
+		return;
+	}
+	const Dictionary defaults = StudioDialogueBoxes::make_default_row();
+	const Array keys = defaults.keys();
+	for (int i = 0; i < keys.size(); i++) {
+		entry[keys[i]] = defaults[keys[i]];
+	}
+	_fill_fields();
+	entry_tree->set_entry_label(current_entry, _entry_label(current_registry, entry));
+	_mark_edited(current_registry);
+	_set_status(TTR("DEFAULT uses the code-drawn box again. Save All (Ctrl+S) keeps it."));
+}
+
+void StudioDatabasePage::_box_width_changed(double p_width) {
+	box_preview_fill = false;
+	box_preview_panel->set_h_size_flags(SIZE_SHRINK_BEGIN);
+	box_preview_panel->set_custom_minimum_size(Size2(real_t(p_width) * EDSCALE, 0));
+}
+
+void StudioDatabasePage::_box_width_preset(int p_width) {
+	if (p_width <= 0) {
+		box_preview_fill = true;
+		box_preview_panel->set_h_size_flags(SIZE_EXPAND_FILL);
+		box_preview_panel->set_custom_minimum_size(Size2());
+		return;
+	}
+	box_width_slider->set_value(p_width); // Calls _box_width_changed (also when it was already there).
+	_box_width_changed(p_width);
 }
 
 // ---------------------------------------------------------------------------
@@ -1466,7 +1656,7 @@ StudioDatabasePage::StudioDatabasePage() {
 		grid->set_columns(2);
 		box->add_child(StudioUI::frame(grid));
 		id_edits[r] = memnew(LineEdit);
-		id_edits[r]->set_placeholder(r == REG_MOODS ? String("rm_mood_dusk") : (_db_is_generic(r) ? vformat("rm_%s_example", REGISTRY_ID_KINDS[r]) : vformat("rm_ch01_%s_example", REGISTRY_ID_KINDS[r])));
+		id_edits[r]->set_placeholder(r == REG_DIALOGUE_BOXES ? String("THOUGHT") : r == REG_MOODS ? String("rm_mood_dusk") : (_db_is_generic(r) ? vformat("rm_%s_example", REGISTRY_ID_KINDS[r]) : vformat("rm_ch01_%s_example", REGISTRY_ID_KINDS[r])));
 		id_edits[r]->connect(SceneStringName(text_changed), callable_mp(this, &StudioDatabasePage::_id_changed));
 		_db_add_row(grid, TTRC("ID"), id_edits[r]);
 
@@ -1645,10 +1835,32 @@ StudioDatabasePage::StudioDatabasePage() {
 							widget = spin;
 							cell = _db_with_slider(spin);
 						} break;
+						case DBF_INT: {
+							SpinBox *spin = memnew(SpinBox);
+							spin->set_min(spec.min);
+							spin->set_max(spec.max);
+							spin->set_step(1);
+							spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioDatabasePage::_generic_value_changed).bind(f));
+							widget = spin;
+						} break;
+						case DBF_ENUM: {
+							OptionButton *option = memnew(OptionButton);
+							for (const String &choice : String(spec.hint).split("|")) {
+								option->add_item(choice);
+							}
+							option->connect(SceneStringName(item_selected), callable_mp(this, &StudioDatabasePage::_generic_option_selected).bind(f));
+							widget = option;
+						} break;
 						case DBF_BOOL: {
 							CheckBox *check = memnew(CheckBox);
 							check->connect(SceneStringName(toggled), callable_mp(this, &StudioDatabasePage::_generic_toggled).bind(f));
 							widget = check;
+						} break;
+						case DBF_COLOR: {
+							ColorPickerButton *picker = memnew(ColorPickerButton);
+							picker->set_custom_minimum_size(Size2(64, 0) * EDSCALE);
+							picker->connect("color_changed", callable_mp(this, &StudioDatabasePage::_generic_color_changed).bind(f));
+							widget = picker;
 						} break;
 					}
 					generic_fields.write[f] = widget;
@@ -1681,6 +1893,71 @@ StudioDatabasePage::StudioDatabasePage() {
 					hint->set_text(TTRC("A .gdshader preset for the Stage 5 runtime. Parameters are applied as shader uniforms."));
 					hint->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 					box->add_child(hint);
+				} else if (r == REG_DIALOGUE_BOXES) {
+					// Dialogue scripts switch boxes with a standalone `& <BOX_ID>` line.
+					box_reset_button = memnew(Button);
+					box_reset_button->set_text(TTRC("Reset to Code-Drawn Default"));
+					box_reset_button->set_tooltip_text(TTRC("DEFAULT goes back to the built-in code-drawn box: no image, default slices, padding and tint."));
+					box_reset_button->connect(SceneStringName(pressed), callable_mp(this, &StudioDatabasePage::_box_reset_pressed));
+					box->add_child(box_reset_button);
+					box_hint_label = memnew(Label);
+					box_hint_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+					box->add_child(box_hint_label);
+
+					VBoxContainer *preview_box = memnew(VBoxContainer);
+					box->add_child(StudioUI::frame(preview_box));
+					Label *preview_heading = memnew(Label);
+					preview_heading->set_text(TTRC("Preview (\"& <ID>\" in a dialogue script)"));
+					preview_box->add_child(preview_heading);
+					HBoxContainer *width_row = memnew(HBoxContainer);
+					preview_box->add_child(width_row);
+					Label *width_label = memnew(Label);
+					width_label->set_text(TTRC("Width"));
+					width_row->add_child(width_label);
+					box_width_slider = memnew(HSlider);
+					box_width_slider->set_min(160);
+					box_width_slider->set_max(1200);
+					box_width_slider->set_step(10);
+					box_width_slider->set_value(480);
+					box_width_slider->set_h_size_flags(SIZE_EXPAND_FILL);
+					box_width_slider->set_v_size_flags(SIZE_SHRINK_CENTER);
+					box_width_slider->connect(SceneStringName(value_changed), callable_mp(this, &StudioDatabasePage::_box_width_changed));
+					width_row->add_child(box_width_slider);
+					const int presets[] = { 320, 640, 960, 0 };
+					for (int width : presets) {
+						Button *preset = memnew(Button);
+						preset->set_text(width > 0 ? itos(width) : TTR("Fill"));
+						preset->connect(SceneStringName(pressed), callable_mp(this, &StudioDatabasePage::_box_width_preset).bind(width));
+						width_row->add_child(preset);
+					}
+					// Its own horizontal scroll, so a wide test box never widens the inspector column.
+					ScrollContainer *stage = memnew(ScrollContainer);
+					stage->set_vertical_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
+					stage->set_custom_minimum_size(Size2(0, 150) * EDSCALE);
+					preview_box->add_child(stage);
+					HBoxContainer *stage_row = memnew(HBoxContainer);
+					stage_row->set_h_size_flags(SIZE_EXPAND_FILL);
+					stage->add_child(stage_row);
+					box_preview_default = StudioDialogueBoxes::make_editor_default_style();
+					box_preview_panel = memnew(PanelContainer);
+					box_preview_panel->add_theme_style_override(SceneStringName(panel), box_preview_default);
+					box_preview_panel->set_h_size_flags(SIZE_SHRINK_BEGIN);
+					box_preview_panel->set_v_size_flags(SIZE_SHRINK_BEGIN);
+					box_preview_panel->set_custom_minimum_size(Size2(480, 0) * EDSCALE);
+					stage_row->add_child(box_preview_panel);
+					VBoxContainer *sample = memnew(VBoxContainer);
+					box_preview_panel->add_child(sample);
+					Label *sample_speaker = memnew(Label);
+					sample_speaker->set_text(TTRC("Speaker"));
+					sample_speaker->add_theme_color_override(SceneStringName(font_color), Color(1.0, 0.85, 0.4));
+					sample->add_child(sample_speaker);
+					Label *sample_text = memnew(Label);
+					sample_text->set_text(TTRC("The frame's corners keep their size while its edges stretch to fit. Padding keeps this text clear of the border, even on a long second line."));
+					sample_text->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+					sample_text->set_custom_minimum_size(Size2(120, 48) * EDSCALE);
+					sample_text->set_vertical_alignment(VERTICAL_ALIGNMENT_TOP);
+					sample_text->add_theme_color_override(SceneStringName(font_color), Color(1, 1, 1));
+					sample->add_child(sample_text);
 				}
 			} break;
 		}

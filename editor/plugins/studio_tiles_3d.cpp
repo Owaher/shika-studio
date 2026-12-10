@@ -222,7 +222,14 @@ static Ref<ImmediateMesh> _tile_quad(const Vector3 (&p_corners)[4], const Vector
 	return mesh;
 }
 
-MeshInstance3D *StudioTiles::make_tile(const Dictionary &p_object) {
+String StudioTiles::batch_key(const Dictionary &p_object) {
+	const Vector2 size = tile_metres(p_object);
+	const Rect2 region = _tile_region(p_object);
+	return vformat("%s|%s|%s %s %s %s|%s %s", String(p_object.get("texture_path", "")), String(p_object.get("orientation", "floor")) == "wall" ? "wall" : "floor",
+			region.position.x, region.position.y, region.size.x, region.size.y, size.x, size.y);
+}
+
+void StudioTiles::build_tile(const Dictionary &p_object, Ref<Mesh> &r_mesh, Ref<StandardMaterial3D> &r_material) {
 	const Vector2 size = tile_metres(p_object);
 	const bool wall = String(p_object.get("orientation", "floor")) == "wall";
 	const Ref<Texture2D> texture = load_texture(String(p_object.get("texture_path", "")));
@@ -253,6 +260,14 @@ MeshInstance3D *StudioTiles::make_tile(const Dictionary &p_object) {
 	}
 	mat->set_texture_filter(BaseMaterial3D::TEXTURE_FILTER_NEAREST);
 	mat->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+	r_mesh = mesh;
+	r_material = mat;
+}
+
+MeshInstance3D *StudioTiles::make_tile(const Dictionary &p_object) {
+	Ref<Mesh> mesh;
+	Ref<StandardMaterial3D> mat;
+	build_tile(p_object, mesh, mat);
 	MeshInstance3D *instance = memnew(MeshInstance3D);
 	instance->set_name("Tile");
 	instance->set_mesh(mesh);

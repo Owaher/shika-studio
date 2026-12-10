@@ -32,8 +32,11 @@
 
 #include "core/templates/hash_map.h"
 #include "editor/plugins/studio_camera_director.h"
+#include "editor/plugins/studio_prop_motion.h"
+#include "editor/plugins/studio_scene3d_builder.h"
 #include "editor/plugins/studio_weather_3d.h"
 #include "scene/gui/box_container.h"
+#include "scene/resources/style_box.h"
 
 class Button;
 class ColorRect;
@@ -41,12 +44,15 @@ class InputEvent;
 class Label;
 class Node3D;
 class PanelContainer;
+class Sprite3D;
+class StudioScreenLayer;
 class StudioPropViewport;
 
 // The Event Previewer embedded in Studio > Events (Milestone 3, see STUDIO_SPEC.md, "Event Previewer"):
 // plays the open event in its Preview Scene (a 3D scene built by StudioScene3D::build) through the
 // shared StudioCameraDirector. It runs Camera Move / Follow / Reset / Zoom, Move / Set Position /
-// Show-Hide on placed objects, Weather, Wait, Fade and a simple dialogue box. If and choices take their first
+// Show-Hide on placed objects, Transform Prop, Weather, Wait, Fade, Screen Fade Out / In, Show / Hide Image, Emote Balloons
+// and a simple dialogue box. If and choices take their first
 // branch; every other command is listed as skipped. Nothing is written: switches, items and files are
 // never touched.
 class StudioEventPreviewer : public VBoxContainer {
@@ -65,6 +71,7 @@ class StudioEventPreviewer : public VBoxContainer {
 		WAIT_DIALOGUE,
 		WAIT_MOVE,
 		WAIT_FADE,
+		WAIT_PROP, // A Transform Prop with wait (wait_who is the object ID).
 	};
 
 	struct Mover {
@@ -75,12 +82,23 @@ class StudioEventPreviewer : public VBoxContainer {
 		real_t duration = 0.0;
 	};
 
+	struct Balloon {
+		Dictionary record;
+		Node3D *target = nullptr;
+		Sprite3D *sprite = nullptr; // A child of world.
+		real_t time = 0.0;
+		real_t duration = 1.0;
+	};
+
 	// The scene.
 	String scene_id;
 	bool world_dirty = true; // scene_id changed since the world was built.
 	Dictionary scene; // Normalized; empty when there is no 3D scene to show.
 	Node3D *world = nullptr; // Owned by the viewport.
 	StudioWeather3D weather_fx; // Its emitters live under world.
+	Vector<StudioScene3D::WalkSolid> walk_solids; // Where moved characters' shadows lie.
+	real_t floor_height = 0.0;
+	HashMap<String, Balloon> balloons; // By who key.
 	String preview_movement; // Set 3D Movement Mode during this run: "side" / "free", else "".
 	HashMap<String, String> character_names; // Lowercase display name -> character ID.
 
@@ -96,11 +114,16 @@ class StudioEventPreviewer : public VBoxContainer {
 	StudioCameraDirector director;
 	bool camera_view = true;
 	HashMap<String, Mover> movers; // By who key ("player" or an object ID).
+	// Transform Prop, by object ID. They move the scene's in-memory objects; the world is rebuilt from the
+	// file on every Play, Restart and Stop, so props go back to where they were placed.
+	HashMap<String, StudioPropMotion::Motion> prop_motions;
 	PackedStringArray log_lines;
 
 	// Dialogue box: one speaker and text per line, shown for a time or until clicked.
 	PackedStringArray dialogue_speakers;
 	PackedStringArray dialogue_texts;
+	PackedStringArray dialogue_box_ids; // Each spoken line's `& <BOX_ID>` box (DEFAULT until one switches it).
+	Ref<StyleBox> box_default_style; // This preview's compact code-drawn box.
 	int dialogue_index = -1;
 	real_t dialogue_time = 0.0;
 
@@ -128,6 +151,7 @@ class StudioEventPreviewer : public VBoxContainer {
 	Label *time_label = nullptr;
 	StudioPropViewport *viewport = nullptr;
 	ColorRect *fade_rect = nullptr;
+	StudioScreenLayer *screen_layer = nullptr; // Show Image and Screen Fades, under the dialogue box.
 	PanelContainer *dialogue_panel = nullptr;
 	Label *speaker_label = nullptr;
 	Label *line_label = nullptr;
@@ -150,6 +174,13 @@ class StudioEventPreviewer : public VBoxContainer {
 	Vector3 _weather_focus() const;
 	void _tick(real_t p_delta);
 	void _update_motion(real_t p_delta);
+	// Transform Prop: starts (or, p_snap, jumps to the end of) a motion; true if the object was found.
+	bool _start_prop_motion(const Dictionary &p_command, bool p_snap);
+	void _update_prop_motions(real_t p_delta);
+	bool _prop_motions_active() const;
+	void _place_prop(const String &p_object_id); // Puts the object's node where its in-memory copy says.
+	void _update_balloons(real_t p_delta);
+	void _clear_balloons();
 	bool _wait_done() const;
 	void _complete_wait();
 	void _run_until_wait();
@@ -160,7 +191,7 @@ class StudioEventPreviewer : public VBoxContainer {
 	Node3D *_node_for(const String &p_who_key) const;
 	Vector3 _target_position(const String &p_who_key) const;
 	Vector3 _spawn_position() const; // The scene's Player Spawn (where the scene camera's offset is measured from).
-	bool _start_dialogue(const String &p_title);
+	bool _start_dialogue(const String &p_title, bool p_skip = false); // p_skip: the test placeholder.
 	void _show_dialogue_line();
 	void _advance_dialogue();
 	void _viewport_input(const Ref<InputEvent> &p_event);

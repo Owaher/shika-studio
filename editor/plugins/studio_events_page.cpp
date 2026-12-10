@@ -45,7 +45,10 @@
 #include "editor/plugins/studio_event_previewer.h"
 #include "editor/plugins/studio_folder_tree.h"
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc::list_pools() for Set Ambience Crowd.
+#include "editor/plugins/studio_prop_motion.h"
+#include "editor/plugins/studio_ui_fx.h"
 #include "editor/plugins/studio_scene3d_builder.h"
+#include "editor/settings/editor_settings.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/button.h"
 #include "scene/gui/check_box.h"
@@ -64,6 +67,7 @@
 #include "scene/gui/split_container.h"
 #include "scene/gui/text_edit.h"
 #include "scene/gui/tree.h"
+#include "scene/main/timer.h"
 #include "scene/resources/style_box_flat.h"
 #include "scene/scene_string_names.h"
 
@@ -113,12 +117,17 @@ static const CommandSpec COMMANDS[] = {
 	{ "set_speed", TTRC("Set Move Speed..."), TTRC("Set Move Speed"), StudioEventsPage::CATEGORY_CHARACTERS }, // Milestone 3 QoL.
 	{ "set_movement_3d", TTRC("Set 3D Movement Mode..."), TTRC("3D Movement Mode"), StudioEventsPage::CATEGORY_CHARACTERS },
 	{ "set_character", TTRC("Swap Character Sprite..."), TTRC("Swap Character Sprite"), StudioEventsPage::CATEGORY_CHARACTERS }, // Phase 2.
+	{ "transform_prop", TTRC("Transform Prop (Move / Rotate / Scale)..."), TTRC("Transform Prop"), StudioEventsPage::CATEGORY_CHARACTERS }, // 3D areas.
 	{ "animation", TTRC("Play Character Animation..."), TTRC("Animation"), StudioEventsPage::CATEGORY_CHARACTERS },
 	{ "emote", TTRC("Show Emote Balloon..."), TTRC("Emote Balloon"), StudioEventsPage::CATEGORY_CHARACTERS },
 	{ "visibility", TTRC("Show / Hide Character..."), TTRC("Show / Hide"), StudioEventsPage::CATEGORY_CHARACTERS },
 	{ "collision", TTRC("Set Character Collision..."), TTRC("Set Collision"), StudioEventsPage::CATEGORY_CHARACTERS },
 	{ "ambience", TTRC("Set Ambience Crowd..."), TTRC("Ambience Crowd"), StudioEventsPage::CATEGORY_CHARACTERS },
 	{ "change_area", TTRC("Change Area (Door Transfer)..."), TTRC("Change Area"), StudioEventsPage::CATEGORY_AUDIO },
+	{ "screen_fade_out", TTRC("Screen Fade Out..."), TTRC("Screen Fade Out"), StudioEventsPage::CATEGORY_AUDIO },
+	{ "screen_fade_in", TTRC("Screen Fade In..."), TTRC("Screen Fade In"), StudioEventsPage::CATEGORY_AUDIO },
+	{ "show_image", TTRC("Show Image..."), TTRC("Show Image"), StudioEventsPage::CATEGORY_AUDIO },
+	{ "hide_image", TTRC("Hide Image..."), TTRC("Hide Image"), StudioEventsPage::CATEGORY_AUDIO },
 	{ "music", TTRC("Play/Fade Music..."), TTRC("Music"), StudioEventsPage::CATEGORY_AUDIO },
 	{ "sfx", TTRC("Play SFX..."), TTRC("Play SFX"), StudioEventsPage::CATEGORY_AUDIO },
 	{ "cutscene", TTRC("Play Cutscene Video..."), TTRC("Cutscene"), StudioEventsPage::CATEGORY_AUDIO },
@@ -153,6 +162,7 @@ static const Color STRIPE_COLORS[] = { Color(0.12, 0.12, 0.15), Color(0.155, 0.1
 static const ParamSpec PARAMS[] = {
 	{ "dialogue", "title", TTRC("Title"), StudioEventsPage::PARAM_STRING, "", 0, 0, "" },
 	{ "dialogue", "lock_movement", TTRC("Lock Movement"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "dialogue", "skip_dialogue", TTRC("Skip Dialogue (Test Placeholder)"), StudioEventsPage::PARAM_BOOL, "false", 0, 0, "" },
 	{ "choice", "options", TTRC("Options (one per line)"), StudioEventsPage::PARAM_OPTIONS, "Yes\nNo", 0, 0, "" },
 	{ "choice", "cancel", TTRC("Esc Picks (-1: none)"), StudioEventsPage::PARAM_INT, "-1", -1, MAX_CHOICE_OPTIONS - 1, "" },
 	{ "bubble", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
@@ -227,6 +237,20 @@ static const ParamSpec PARAMS[] = {
 	{ "set_light", "change_ray", TTRC("Change God Ray (3D spot / omni)"), StudioEventsPage::PARAM_BOOL, "false", 0, 0, "" },
 	{ "set_light", "god_ray", TTRC("God Ray On"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
 	{ "set_light", "ray_opacity", TTRC("Ray Opacity (-1: keep)"), StudioEventsPage::PARAM_FLOAT, "-1", -1, 1, "" },
+	// Transform Prop (StudioPropMotion): absolute targets, or offsets from where the prop is (scale multiplies).
+	{ "transform_prop", "target", TTRC("Prop / Object ID"), StudioEventsPage::PARAM_PROP, "", 0, 0, "" },
+	{ "transform_prop", "mode", TTRC("Mode"), StudioEventsPage::PARAM_ENUM, "relative", 0, 0, "relative|absolute" },
+	{ "transform_prop", "change_position", TTRC("Change Position"), StudioEventsPage::PARAM_BOOL, "false", 0, 0, "" },
+	{ "transform_prop", "position", TTRC("Position (m; Relative: offset)"), StudioEventsPage::PARAM_VEC3, "0,0,0", -10000, 10000, "" },
+	{ "transform_prop", "change_rotation", TTRC("Change Rotation"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "transform_prop", "rotation_deg", TTRC("Rotation (degrees; Relative: offset)"), StudioEventsPage::PARAM_VEC3, "0,90,0", -3600, 3600, "" },
+	{ "transform_prop", "change_scale", TTRC("Change Scale"), StudioEventsPage::PARAM_BOOL, "false", 0, 0, "" },
+	{ "transform_prop", "scale", TTRC("Scale (Relative: multiplies)"), StudioEventsPage::PARAM_VEC3, "1,1,1", 0, 100, "" },
+	{ "transform_prop", "hinge", TTRC("Hinge (m from the prop's pivot)"), StudioEventsPage::PARAM_VEC3, "0,0,0", -1000, 1000, "" },
+	{ "transform_prop", "duration", TTRC("Duration (seconds, 0: instant)"), StudioEventsPage::PARAM_FLOAT, "0.5", 0, 600, "" },
+	{ "transform_prop", "ease", TTRC("Easing"), StudioEventsPage::PARAM_ENUM, "in_out", 0, 0, "linear|in_out|out|in" },
+	{ "transform_prop", "wait", TTRC("Wait for Completion"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "transform_prop", "collision", TTRC("Collision on Finish"), StudioEventsPage::PARAM_ENUM, "keep", 0, 0, "keep|disable|enable" },
 	// 3D areas only: switches between Side (X) and Free (X/Z) until the area changes.
 	{ "set_movement_3d", "movement", TTRC("Movement"), StudioEventsPage::PARAM_ENUM, "free", 0, 0, "side|free" },
 	{ "set_atmosphere", "blur", TTRC("Blur"), StudioEventsPage::PARAM_FLOAT, "0", 0, 1, "" },
@@ -257,13 +281,14 @@ static const ParamSpec PARAMS[] = {
 	// Milestone 3 QoL: a multiplier of the area's walking speed (1 = normal), kept across areas until set back.
 	{ "set_speed", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
 	{ "set_speed", "speed", TTRC("Speed (x normal)"), StudioEventsPage::PARAM_FLOAT, "1", 0.1, 10, "" },
+	{ "set_speed", "lock_movement", TTRC("Lock Movement"), StudioEventsPage::PARAM_BOOL, "false", 0, 0, "" },
 	{ "set_character", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
 	{ "set_character", "character_id", TTRC("New Character"), StudioEventsPage::PARAM_CHARACTER, "", 0, 0, "" },
 	{ "animation", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
 	{ "animation", "animation", TTRC("Animation"), StudioEventsPage::PARAM_STRING, "idle", 0, 0, "" },
 	{ "animation", "wait", TTRC("Wait Until Done"), StudioEventsPage::PARAM_BOOL, "false", 0, 0, "" },
 	{ "emote", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
-	{ "emote", "balloon", TTRC("Balloon"), StudioEventsPage::PARAM_ENUM, "exclamation", 0, 0, "exclamation|question|music|heart|anger|sweat|frustration|silence|light|zzz" },
+	{ "emote", "balloon", TTRC("Balloon"), StudioEventsPage::PARAM_BALLOON, "", 0, 0, "" },
 	{ "emote", "wait", TTRC("Wait Until Done"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
 	{ "visibility", "who", TTRC("Who"), StudioEventsPage::PARAM_WHO, "player", 0, 0, "" },
 	{ "visibility", "visible", TTRC("Visible"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
@@ -282,6 +307,24 @@ static const ParamSpec PARAMS[] = {
 	{ "cutscene", "path", TTRC("Video"), StudioEventsPage::PARAM_PATH, "res://cutscenes", 0, 0, "*.ogv" },
 	{ "cutscene", "skippable", TTRC("Skippable"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
 	{ "minigame", "minigame_id", TTRC("Minigame ID"), StudioEventsPage::PARAM_STRING, "", 0, 0, "" },
+	// Screen fades and images (see STUDIO_SPEC.md, "Screen fades and images"). 60 frames = 1 second.
+	{ "screen_fade_out", "style", TTRC("Style"), StudioEventsPage::PARAM_ENUM, "black", 0, 0, "black" },
+	{ "screen_fade_out", "frames", TTRC("Frames"), StudioEventsPage::PARAM_INT, "30", 0, 600, "" },
+	{ "screen_fade_out", "wait", TTRC("Wait Until Done"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "screen_fade_in", "style", TTRC("Style"), StudioEventsPage::PARAM_ENUM, "black", 0, 0, "black" },
+	{ "screen_fade_in", "frames", TTRC("Frames"), StudioEventsPage::PARAM_INT, "30", 0, 600, "" },
+	{ "screen_fade_in", "wait", TTRC("Wait Until Done"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "show_image", "slot", TTRC("Slot (higher draws on top)"), StudioEventsPage::PARAM_INT, "1", 1, 99, "" },
+	{ "show_image", "path", TTRC("Image"), StudioEventsPage::PARAM_PATH, "res://", 0, 0, "*.png, *.jpg, *.jpeg, *.webp, *.svg" },
+	{ "show_image", "layout", TTRC("Layout"), StudioEventsPage::PARAM_ENUM, "centered", 0, 0, "centered|fit|custom" },
+	{ "show_image", "offset", TTRC("Offset (custom, 1920x1080 px)"), StudioEventsPage::PARAM_OFFSET, "0,0", -4096, 4096, "" },
+	{ "show_image", "scale", TTRC("Scale (custom)"), StudioEventsPage::PARAM_FLOAT, "1", 0.05, 20, "" },
+	{ "show_image", "frames", TTRC("Fade In Frames"), StudioEventsPage::PARAM_INT, "15", 0, 600, "" },
+	{ "show_image", "wait", TTRC("Wait Until Done"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	{ "hide_image", "slot", TTRC("Slot"), StudioEventsPage::PARAM_INT, "1", 1, 99, "" },
+	{ "hide_image", "all", TTRC("Clear All Images"), StudioEventsPage::PARAM_BOOL, "false", 0, 0, "" },
+	{ "hide_image", "frames", TTRC("Fade Out Frames"), StudioEventsPage::PARAM_INT, "15", 0, 600, "" },
+	{ "hide_image", "wait", TTRC("Wait Until Done"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
 };
 
 static String _get_string(const Dictionary &p_dict, const String &p_key) {
@@ -410,9 +453,10 @@ Variant StudioEventsPage::_param_default(const ParamSpec &p_spec) {
 		case PARAM_ENUM:
 			return text.is_empty() ? String(p_spec.choices).get_slice("|", 0) : text;
 		case PARAM_VEC2:
+		case PARAM_OFFSET:
 		case PARAM_VEC3: {
 			Array vec;
-			for (int axis = 0; axis < (p_spec.type == PARAM_VEC2 ? 2 : 3); axis++) {
+			for (int axis = 0; axis < (p_spec.type == PARAM_VEC3 ? 3 : 2); axis++) {
 				vec.push_back(text.get_slice(",", axis).strip_edges().to_float());
 			}
 			return vec;
@@ -546,8 +590,20 @@ Array StudioEventsPage::_normalize_commands(const Array &p_commands, PackedStrin
 // ---------------------------------------------------------------------------
 // Helpers.
 
+// Every edit of the open event comes through here: it marks the list entry and (re)starts Auto-Save.
 void StudioEventsPage::_set_dirty(bool p_dirty) {
+	const bool changed = dirty != p_dirty;
 	dirty = p_dirty;
+	if (changed) {
+		_refresh_current_label();
+	}
+	if (autosave_timer) {
+		if (dirty && autosave_enabled && event_open) {
+			autosave_timer->start(); // Restarts the 0.5 s debounce.
+		} else if (!dirty) {
+			autosave_timer->stop();
+		}
+	}
 	if (dirty_callback.is_valid()) {
 		dirty_callback.call();
 	}
@@ -557,15 +613,48 @@ void StudioEventsPage::set_dirty_callback(const Callable &p_callback) {
 	dirty_callback = p_callback;
 }
 
+// Save All: the open event and every switched-away event with unsaved edits. A refused one stays unsaved
+// and is listed in one warning; the others are still written.
 bool StudioEventsPage::save_if_dirty(String &r_summary) {
-	if (!dirty) {
+	if (!has_unsaved_changes()) {
 		return true;
 	}
-	if (!_save_event()) {
-		return false;
+	PackedStringArray saved;
+	PackedStringArray problems;
+	if (event_open && dirty) {
+		const String problem = _write_event(event, commands, loaded_path);
+		if (problem.is_empty()) {
+			saved.push_back(loaded_path);
+			current_key = loaded_path;
+			dirty = false;
+		} else {
+			problems.push_back(problem);
+		}
 	}
-	r_summary = status_label->get_text();
-	return true;
+	const Array keys = buffers.keys();
+	for (int i = 0; i < keys.size(); i++) {
+		Dictionary buffer = buffers[keys[i]];
+		Dictionary buffered_event = buffer["event"];
+		String path = buffer["loaded_path"];
+		const String problem = _write_event(buffered_event, buffer["commands"], path);
+		if (problem.is_empty()) {
+			buffers.erase(keys[i]);
+			saved.push_back(path);
+		} else {
+			problems.push_back(problem);
+		}
+	}
+	_load_project_lists();
+	_refresh_event_list();
+	_set_dirty(dirty); // Tells the Studio plugin, and stops Auto-Save if the open event was saved.
+	String status = saved.is_empty() ? String() : vformat(TTR("Saved %d event(s): %s"), saved.size(), String(", ").join(saved));
+	if (!problems.is_empty()) {
+		EditorNode::get_singleton()->show_warning(String("\n").join(problems), TTR("Some Events Not Saved"));
+		status += (status.is_empty() ? String() : String("\n")) + vformat(TTR("%d event(s) weren't saved and keep their edits (marked *)."), problems.size());
+	}
+	_set_status(status);
+	r_summary = status;
+	return problems.is_empty();
 }
 
 void StudioEventsPage::_set_status(const String &p_text) {
@@ -685,7 +774,8 @@ String StudioEventsPage::_row_text(int p_index) const {
 			found = String(Dictionary(dialogues[i])["title"]).strip_edges().to_lower() == title.strip_edges().to_lower();
 		}
 		const bool free_walk = command.has("lock_movement") && !bool(command["lock_movement"]);
-		return vformat("%s: %s", label, title.is_empty() ? TTR("(no title)") : title) + (free_walk ? "   " + TTR("[player can walk]") : String()) + (found || title.is_empty() ? String() : "   " + TTR("(no dialogue with this title yet)"));
+		const bool skipped = command.get("skip_dialogue", false).booleanize();
+		return vformat("%s: %s", label, title.is_empty() ? TTR("(no title)") : title) + (free_walk ? "   " + TTR("[player can walk]") : String()) + (skipped ? "   " + TTR("[skipped: test placeholder]") : String()) + (found || title.is_empty() ? String() : "   " + TTR("(no dialogue with this title yet)"));
 	}
 	if (cmd == "choice") {
 		const Variant options = command.get("options", Array());
@@ -705,6 +795,9 @@ String StudioEventsPage::_row_text(int p_index) const {
 			weights.push_back(itos(MAX(0, int(command.get(vformat("weight_%d", b + 1), 50)))));
 		}
 		return vformat(TTR("%s: %d ways (weights %s)"), label, count, String(" / ").join(weights));
+	}
+	if (cmd == "transform_prop") {
+		return vformat("%s: %s", label, StudioPropMotion::describe(command));
 	}
 	if (cmd == "set_light") {
 		PackedStringArray parts;
@@ -760,6 +853,22 @@ String StudioEventsPage::_row_text(int p_index) const {
 	if (cmd == "wait") {
 		return vformat(TTR("%s: %s frames"), label, num("frames"));
 	}
+	const String dont_wait = bool(command.get("wait", true)) ? String() : "   " + TTR("[don't wait]");
+	if (cmd == "emote") {
+		const String balloon = str("balloon");
+		return vformat("%s: %s, %s", label, str("who").is_empty() ? String("player") : str("who"), balloon.is_empty() ? TTR("(no balloon)") : balloon) + dont_wait;
+	}
+	if (cmd == "screen_fade_out" || cmd == "screen_fade_in") {
+		return vformat(TTR("%s: %s, %d frames"), label, str("style"), int(command.get("frames", 30))) + dont_wait;
+	}
+	if (cmd == "show_image") {
+		const String path = str("path");
+		return vformat(TTR("%s: slot %d, %s (%s), %d frames"), label, int(command.get("slot", 1)), path.is_empty() ? TTR("(no image)") : path.get_file(), str("layout"), int(command.get("frames", 15))) + dont_wait;
+	}
+	if (cmd == "hide_image") {
+		const String what = bool(command.get("all", false)) ? TTR("all images") : vformat(TTR("slot %d"), int(command.get("slot", 1)));
+		return vformat(TTR("%s: %s, %d frames"), label, what, int(command.get("frames", 15))) + dont_wait;
+	}
 	if (cmd == "bubble") {
 		return vformat("%s: %s \"%s\"", label, str("who"), str("text").get_slice("\n", 0));
 	}
@@ -799,7 +908,8 @@ String StudioEventsPage::_row_text(int p_index) const {
 		return vformat("%s: %s -> %s", label, str("who").is_empty() ? String("player") : str("who"), str("character_id").is_empty() ? TTR("(no character)") : str("character_id"));
 	}
 	if (cmd == "set_speed") {
-		return vformat(TTR("%s: %s x%s"), label, str("who").is_empty() ? String("player") : str("who"), String::num(double(command.get("speed", 1.0)), 2));
+		const String locks = command.get("lock_movement", false).booleanize() ? "   " + TTR("[locks player movement]") : String();
+		return vformat(TTR("%s: %s x%s"), label, str("who").is_empty() ? String("player") : str("who"), String::num(double(command.get("speed", 1.0)), 2)) + locks;
 	}
 	if (cmd == "camera_follow") {
 		if (!bool(command.get("enabled", true))) {
@@ -837,9 +947,34 @@ Color StudioEventsPage::_row_color(int p_index) const {
 // ---------------------------------------------------------------------------
 // Event files.
 
+static constexpr const char *UNSAVED_KEY_PREFIX = "unsaved:";
+
+static String _event_file_label(const String &p_title, const String &p_path) {
+	const String base = p_path.get_file().get_basename();
+	return p_title.is_empty() ? base : vformat("%s  (%s)", p_title, base);
+}
+
+static String _unsaved_event_label(const String &p_id) {
+	return vformat(TTR("%s  (unsaved)"), p_id);
+}
+
+// Event files, then events that were never saved. Entries with unsaved edits (open or switched away from)
+// end in " *" and show their edited title and folder.
 void StudioEventsPage::_refresh_event_list() {
 	event_files.clear();
+	event_labels.clear();
 	Array entries;
+	const auto add_entry = [&](const String &p_key, const String &p_label, const Dictionary &p_shown, int64_t p_created, const String &p_tooltip) {
+		event_files.push_back(p_key);
+		event_labels.push_back(p_label);
+		Dictionary entry;
+		entry["label"] = _list_label(event_files.size() - 1);
+		entry["key"] = p_key;
+		entry["folder"] = _get_string(p_shown, "folder");
+		entry["created"] = p_created;
+		entry["tooltip"] = p_tooltip;
+		entries.push_back(entry);
+	};
 	const bool folder_exists = DirAccess::dir_exists_absolute(EVENTS_DIR);
 	if (folder_exists) {
 		PackedStringArray files = DirAccess::get_files_at(EVENTS_DIR);
@@ -850,25 +985,60 @@ void StudioEventsPage::_refresh_event_list() {
 			}
 			const String path = String(EVENTS_DIR).path_join(file);
 			const Dictionary data = _read_json_object(path);
-			const String title = _get_string(data, "title");
-			event_files.push_back(path);
-			Dictionary entry;
-			entry["label"] = title.is_empty() ? file.get_basename() : vformat("%s  (%s)", title, file.get_basename());
-			entry["key"] = path;
-			entry["folder"] = _get_string(data, "folder");
-			entry["created"] = StudioFolders::get_created(data, int64_t(FileAccess::get_modified_time(path)));
-			entry["tooltip"] = path;
-			entries.push_back(entry);
+			Dictionary shown = data;
+			if (buffers.has(path)) {
+				shown = Dictionary(buffers[path])["event"];
+			} else if (event_open && path == current_key) {
+				shown = event;
+			}
+			add_entry(path, _event_file_label(_get_string(shown, "title"), path), shown, StudioFolders::get_created(data, int64_t(FileAccess::get_modified_time(path))), path);
 		}
 	} else {
 		_set_status(TTR("There's no res://events folder yet. It's created when you save the first event."));
+	}
+	PackedStringArray unsaved_keys;
+	const Array keys = buffers.keys();
+	for (int i = 0; i < keys.size(); i++) {
+		if (String(keys[i]).begins_with(UNSAVED_KEY_PREFIX)) {
+			unsaved_keys.push_back(keys[i]);
+		}
+	}
+	if (event_open && current_key.begins_with(UNSAVED_KEY_PREFIX) && !unsaved_keys.has(current_key)) {
+		unsaved_keys.push_back(current_key);
+	}
+	for (const String &key : unsaved_keys) {
+		const Dictionary shown = buffers.has(key) ? Dictionary(Dictionary(buffers[key])["event"]) : event;
+		add_entry(key, _unsaved_event_label(_get_string(shown, "id")), shown, StudioFolders::get_created(shown, StudioFolders::now()), TTR("Not saved yet: Save All (Ctrl+S) writes it to res://events."));
 	}
 	event_tree->set_entries(entries);
 	_select_loaded_in_list();
 }
 
 void StudioEventsPage::_select_loaded_in_list() {
-	event_tree->select_index(loaded_path.is_empty() ? -1 : event_files.find(loaded_path));
+	event_tree->select_index(event_open ? event_files.find(current_key) : -1);
+}
+
+String StudioEventsPage::_list_label(int p_index) const {
+	if (p_index < 0 || p_index >= event_files.size()) {
+		return String();
+	}
+	const String key = event_files[p_index];
+	const bool unsaved = buffers.has(key) || (event_open && dirty && key == current_key) || key.begins_with(UNSAVED_KEY_PREFIX);
+	return event_labels[p_index] + (unsaved ? String(" *") : String());
+}
+
+// The open event's entry: its " *" marker, and (before it's first saved) its ID.
+void StudioEventsPage::_refresh_current_label() {
+	const int index = event_open ? event_files.find(current_key) : -1;
+	if (index < 0) {
+		return;
+	}
+	if (current_key.begins_with(UNSAVED_KEY_PREFIX)) {
+		event_labels.write[index] = _unsaved_event_label(_get_string(event, "id"));
+	} else {
+		event_labels.write[index] = _event_file_label(_get_string(event, "title"), current_key);
+	}
+	event_tree->set_entry_label(index, _list_label(index));
 }
 
 // Moving writes "folder" straight to each file; the open event gets it in memory too, so its other
@@ -897,6 +1067,10 @@ void StudioEventsPage::_duplicate_events(const PackedInt32Array &p_indices) {
 			continue;
 		}
 		const String path = event_files[index];
+		if (path.begins_with(UNSAVED_KEY_PREFIX)) {
+			errors.push_back(vformat(TTR("%s was never saved, so it wasn't copied. Save it first."), event_labels[index]));
+			continue;
+		}
 		Dictionary data = _read_json_object(path);
 		if (data.is_empty()) {
 			errors.push_back(vformat(TTR("%s can't be read, so it wasn't copied."), path));
@@ -918,7 +1092,7 @@ void StudioEventsPage::_duplicate_events(const PackedInt32Array &p_indices) {
 		const String error = _write_event_json(new_path, data);
 		if (error.is_empty()) {
 			made.push_back(new_path);
-			unsaved = unsaved || (dirty && path == loaded_path);
+			unsaved = unsaved || buffers.has(path) || (dirty && path == current_key);
 		} else {
 			errors.push_back(error);
 		}
@@ -927,12 +1101,15 @@ void StudioEventsPage::_duplicate_events(const PackedInt32Array &p_indices) {
 	_refresh_event_list();
 	String status = vformat(TTR("Duplicated %d event(s): %s"), made.size(), String(", ").join(made));
 	if (unsaved) {
-		status += "\n" + TTR("The open event's unsaved edits weren't copied; the copy is its saved file.");
+		status += "\n" + TTR("Unsaved edits weren't copied; each copy is the saved file.");
 	}
 	if (!errors.is_empty()) {
 		status += "\n" + String("\n").join(errors);
 	}
 	_set_status(status);
+	if (!made.is_empty()) {
+		StudioUiFx::show_toast(this, vformat(TTR("Duplicated %d event(s)."), made.size()), errors.is_empty() ? StudioUiFx::TOAST_SUCCESS : StudioUiFx::TOAST_WARNING);
+	}
 }
 
 // Deletes each event file (to the system trash when it can). The open event closes if it was deleted.
@@ -943,24 +1120,26 @@ void StudioEventsPage::_delete_events(const PackedInt32Array &p_indices) {
 			paths.push_back(event_files[index]);
 		}
 	}
-	PackedStringArray deleted;
+	PackedStringArray deleted; // Keys: files removed, and never-saved events dropped.
 	PackedStringArray errors;
 	for (const String &path : paths) {
-		const String error = StudioAreas::remove(path);
+		const String error = path.begins_with(UNSAVED_KEY_PREFIX) ? String() : StudioAreas::remove(path);
 		if (error.is_empty()) {
 			deleted.push_back(path);
+			buffers.erase(path); // Its unsaved edits go with it.
 		} else {
 			errors.push_back(error);
 		}
 	}
-	if (event_open && !loaded_path.is_empty() && deleted.has(loaded_path)) {
+	if (event_open && deleted.has(current_key)) {
 		event = Dictionary();
 		commands = Array();
 		loaded_path = String();
+		current_key = String();
 		event_open = false;
-		_set_dirty(false);
 		_fill_fields();
 	}
+	_set_dirty(event_open && dirty);
 	_load_project_lists();
 	_refresh_event_list();
 	String status = vformat(TTR("Deleted %d event(s)."), deleted.size());
@@ -978,12 +1157,23 @@ void StudioEventsPage::_move_events(const PackedInt32Array &p_indices, const Str
 			continue;
 		}
 		const String path = event_files[index];
-		if (event_open && path == loaded_path) {
+		// The open event and switched-away edits get it in memory too, so a later save keeps the folder.
+		Dictionary in_memory;
+		if (event_open && path == current_key) {
+			in_memory = event;
+		} else if (buffers.has(path)) {
+			in_memory = Dictionary(buffers[path])["event"];
+		}
+		if (!in_memory.is_empty()) {
 			if (p_folder.is_empty()) {
-				event.erase("folder");
+				in_memory.erase("folder");
 			} else {
-				event["folder"] = p_folder;
+				in_memory["folder"] = p_folder;
 			}
+		}
+		if (path.begins_with(UNSAVED_KEY_PREFIX)) {
+			moved++; // Never saved: the folder is written with it.
+			continue;
 		}
 		const String error = StudioFolders::set_file_folder(path, p_folder);
 		if (error.is_empty()) {
@@ -1000,7 +1190,7 @@ void StudioEventsPage::_move_events(const PackedInt32Array &p_indices, const Str
 	_set_status(status);
 }
 
-void StudioEventsPage::_open_event_file(const String &p_path) {
+bool StudioEventsPage::_open_event_file(const String &p_path) {
 	Ref<JSON> json;
 	json.instantiate();
 	const Error err = json->parse(FileAccess::get_file_as_string(p_path));
@@ -1016,7 +1206,7 @@ void StudioEventsPage::_open_event_file(const String &p_path) {
 		// Never edit (and later overwrite) a file that couldn't be read.
 		_set_status(vformat(TTR("%s can't be opened (%s). Fix it, then select it again."), p_path, problem));
 		_select_loaded_in_list();
-		return;
+		return false;
 	}
 
 	// Rebuilt in spec key order, then any unknown keys.
@@ -1037,16 +1227,22 @@ void StudioEventsPage::_open_event_file(const String &p_path) {
 	}
 
 	loaded_path = p_path;
+	current_key = p_path;
 	event_open = true;
 	folded.clear();
 	_fill_fields();
+	dirty = false;
 	_set_dirty(!problems.is_empty()); // Repairs count as edits, so saving keeps them.
+	if (autosave_timer) {
+		autosave_timer->stop(); // Repairs wait for a real edit or Save All, so opening never rewrites a file.
+	}
 	_select_loaded_in_list();
 	String status = vformat(TTR("Opened %s."), p_path);
 	if (!problems.is_empty()) {
 		status += "\n" + String("\n").join(problems);
 	}
 	_set_status(status);
+	return true;
 }
 
 void StudioEventsPage::_create_event(const String &p_id) {
@@ -1060,19 +1256,22 @@ void StudioEventsPage::_create_event(const String &p_id) {
 	event["created"] = StudioFolders::now(); // For the Most Recent sort.
 
 	loaded_path = String();
+	current_key = UNSAVED_KEY_PREFIX + p_id;
 	event_open = true;
 	folded.clear();
 	_fill_fields();
+	dirty = false;
 	_set_dirty(true);
-	_select_loaded_in_list();
-	_set_status(vformat(TTR("New event %s. It's saved to res://events/%s.json when you press Save All (Ctrl+S)."), p_id, p_id));
+	_refresh_event_list(); // Lists it as "(unsaved)" until it's written.
+	_set_status(autosave_enabled ? vformat(TTR("New event %s. Auto-Save writes it to res://events/%s.json."), p_id, p_id) : vformat(TTR("New event %s. It's saved to res://events/%s.json when you press Save All (Ctrl+S)."), p_id, p_id));
 }
 
 String StudioEventsPage::_next_free_event_id() const {
 	const String prefix = (installment_id.is_empty() ? String("story") : installment_id) + "_ch01_evt_";
 	for (int n = 1;; n++) {
 		const String id = prefix + String::num_int64(n).pad_zeros(2);
-		if (!FileAccess::exists(String(EVENTS_DIR).path_join(id + ".json"))) {
+		const String key = UNSAVED_KEY_PREFIX + id;
+		if (!FileAccess::exists(String(EVENTS_DIR).path_join(id + ".json")) && !buffers.has(key) && key != current_key) {
 			return id;
 		}
 	}
@@ -1081,9 +1280,10 @@ String StudioEventsPage::_next_free_event_id() const {
 void StudioEventsPage::_open_or_prepare_now(const String &p_event_id, const String &p_legacy_dialogue) {
 	const String path = String(EVENTS_DIR).path_join(p_event_id + ".json");
 	if (FileAccess::exists(path)) {
-		_open_event_file(path);
+		_switch_to(path);
 		return;
 	}
+	_stash_current();
 	_create_event(p_event_id);
 	if (p_legacy_dialogue.is_empty()) {
 		return;
@@ -1109,89 +1309,178 @@ void StudioEventsPage::_open_or_prepare_now(const String &p_event_id, const Stri
 }
 
 void StudioEventsPage::_event_list_selected(int p_index) {
-	if (p_index < 0 || p_index >= event_files.size() || event_files[p_index] == loaded_path) {
+	if (p_index < 0 || p_index >= event_files.size()) {
 		return;
 	}
-	if (dirty) {
-		pending_action = PENDING_OPEN;
-		pending_index = p_index;
-		_select_loaded_in_list(); // Keep showing the open event until the user decides.
-		discard_dialog->popup_centered();
-		return;
-	}
-	_open_event_file(event_files[p_index]);
+	_switch_to(event_files[p_index]); // Never blocks: unsaved edits stay with their event.
 }
 
 void StudioEventsPage::_new_pressed() {
-	if (dirty) {
-		pending_action = PENDING_NEW;
-		discard_dialog->popup_centered();
-		return;
-	}
+	_stash_current();
 	_create_event(_next_free_event_id());
 }
 
-void StudioEventsPage::_discard_confirmed() {
-	const PendingAction action = pending_action;
-	pending_action = PENDING_NONE;
-	_set_dirty(false);
-	if (action == PENDING_OPEN && pending_index >= 0 && pending_index < event_files.size()) {
-		_open_event_file(event_files[pending_index]);
-	} else if (action == PENDING_NEW) {
-		_create_event(_next_free_event_id());
-	} else if (action == PENDING_PREPARE) {
-		_open_or_prepare_now(pending_event_id, pending_legacy_dialogue);
+// ---------------------------------------------------------------------------
+// Switching events (see STUDIO_SPEC.md, "Switching events and Auto-Save").
+
+bool StudioEventsPage::_stash_current() {
+	if (autosave_timer) {
+		autosave_timer->stop(); // Only the open event is auto-saved.
 	}
+	if (!event_open || !dirty) {
+		return false;
+	}
+	Dictionary buffer;
+	buffer["event"] = event;
+	buffer["commands"] = commands;
+	buffer["loaded_path"] = loaded_path;
+	Array folds;
+	for (int fold : folded) {
+		folds.push_back(fold);
+	}
+	buffer["folded"] = folds;
+	buffers[current_key] = buffer;
+	return true;
 }
 
-bool StudioEventsPage::_save_event() {
-	if (!event_open) {
+bool StudioEventsPage::_open_key(const String &p_key) {
+	if (buffers.has(p_key)) {
+		const Dictionary buffer = buffers[p_key];
+		buffers.erase(p_key);
+		event = buffer["event"];
+		commands = buffer["commands"];
+		loaded_path = buffer["loaded_path"];
+		folded.clear();
+		const Array folds = buffer.get("folded", Array());
+		for (int i = 0; i < folds.size(); i++) {
+			folded.insert(int(folds[i]));
+		}
+		current_key = p_key;
+		event_open = true;
+		_fill_fields();
+		dirty = false;
+		_set_dirty(true); // Its edits are still unsaved; Auto-Save picks them up now that it's open.
+		_select_loaded_in_list();
+		_set_status(vformat(TTR("Opened %s with its unsaved edits."), loaded_path.is_empty() ? _get_string(event, "id") : loaded_path));
+		return true;
+	}
+	if (p_key.begins_with(UNSAVED_KEY_PREFIX)) {
 		return false;
 	}
-	const String id = event["id"];
+	return _open_event_file(p_key);
+}
+
+// The open event's unsaved edits are kept in buffers, then p_key opens. If it can't, the open event stays.
+void StudioEventsPage::_switch_to(const String &p_key) {
+	if (event_open && p_key == current_key) {
+		return;
+	}
+	const String previous = current_key;
+	const bool stashed = _stash_current();
+	if (_open_key(p_key)) {
+		return;
+	}
+	if (stashed) {
+		buffers.erase(previous); // Still open, unchanged.
+	}
+	_set_dirty(dirty); // Restarts Auto-Save for the event that stayed open.
+	_select_loaded_in_list();
+}
+
+String StudioEventsPage::_write_event(Dictionary &r_event, const Array &p_commands, String &r_loaded_path) {
+	const String id = _get_string(r_event, "id");
 	if (!_is_valid_id(id)) {
-		EditorNode::get_singleton()->show_warning(vformat(TTR("Event ID \"%s\" isn't valid. Use lowercase letters, digits and _, and don't start with a digit."), id), TTR("Event Not Saved"));
-		return false;
+		return vformat(TTR("Event ID \"%s\" isn't valid. Use lowercase letters, digits and _, and don't start with a digit."), id);
 	}
 	const String path = String(EVENTS_DIR).path_join(id + ".json");
-	if (FileAccess::exists(path) && path != loaded_path) {
-		EditorNode::get_singleton()->show_warning(vformat(TTR("%s already exists. Choose another Event ID."), path), TTR("Event Not Saved"));
-		return false;
+	if (FileAccess::exists(path) && path != r_loaded_path) {
+		return vformat(TTR("%s already exists. Choose another Event ID."), path);
 	}
 	if (!DirAccess::dir_exists_absolute(EVENTS_DIR)) {
 		const Error dir_err = DirAccess::make_dir_recursive_absolute(EVENTS_DIR);
 		if (dir_err != OK) {
-			EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't create the folder %s (error %d)."), EVENTS_DIR, dir_err));
-			return false;
+			return vformat(TTR("Couldn't create the folder %s (error %d)."), EVENTS_DIR, dir_err);
 		}
 	}
-	event["commands"] = commands;
+	r_event["commands"] = p_commands;
+	const String error = _write_event_json(path, r_event);
+	if (!error.is_empty()) {
+		return error;
+	}
+	r_loaded_path = path;
+	return String();
+}
 
-	Error err = OK;
-	Ref<FileAccess> file = FileAccess::open(path, FileAccess::WRITE, &err);
-	if (file.is_null() || !file->store_string(JSON::stringify(event, "\t", false) + "\n")) {
-		EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't write %s (error %d)."), path, file.is_null() ? err : ERR_FILE_CANT_WRITE));
+bool StudioEventsPage::_save_event(bool p_quiet) {
+	if (!event_open) {
 		return false;
 	}
-	file->close();
-	if (EditorFileSystem::get_singleton()) {
-		EditorFileSystem::get_singleton()->update_file(path);
+	const String before = loaded_path;
+	const String problem = _write_event(event, commands, loaded_path);
+	if (!problem.is_empty()) {
+		if (p_quiet) {
+			_set_status(vformat(TTR("Auto-Save skipped: %s"), problem));
+		} else {
+			EditorNode::get_singleton()->show_warning(problem, TTR("Event Not Saved"));
+		}
+		return false;
 	}
-
-	String status = vformat(TTR("Saved %s."), path);
-	if (!loaded_path.is_empty() && loaded_path != path) {
-		status += "\n" + vformat(TTR("The ID changed, so this was saved as a new file. %s is still there."), loaded_path);
+	const String id = event["id"];
+	String status = vformat(p_quiet ? TTR("Auto-saved %s.") : TTR("Saved %s."), loaded_path);
+	if (!before.is_empty() && before != loaded_path) {
+		status += "\n" + vformat(TTR("The ID changed, so this was saved as a new file. %s is still there."), before);
 	}
 	if (!_matches_event_pattern(id, installment_id)) {
 		// The naming rule is a convention, so it's a reminder and doesn't block saving.
 		status += "\n" + vformat(TTR("The ID doesn't follow the %s_ch<NN>_evt_<slug> naming rule."), installment_id.is_empty() ? String("<installment>") : installment_id);
 	}
-	loaded_path = path;
+	current_key = loaded_path;
 	_set_dirty(false);
-	_load_project_lists();
-	_refresh_event_list();
+	if (before != loaded_path) {
+		// A new file: the list and the pickers' event IDs change.
+		_load_project_lists();
+		_refresh_event_list();
+	}
 	_set_status(status);
 	return true;
+}
+
+// ---------------------------------------------------------------------------
+// Auto-Save: the open event is written 0.5 s after its last edit. It waits while the Event ID is being
+// typed, and never renames a saved event's file (Save All does that, leaving the old file).
+
+void StudioEventsPage::_autosave_timeout() {
+	if (!autosave_enabled || !event_open || !dirty) {
+		return;
+	}
+	if (id_edit->has_focus()) {
+		return; // _id_focus_exited() starts it again.
+	}
+	const String path = String(EVENTS_DIR).path_join(_get_string(event, "id") + ".json");
+	if (!loaded_path.is_empty() && path != loaded_path) {
+		_set_status(TTR("The Event ID changed, so Auto-Save waits: Save All (Ctrl+S) saves it under the new ID and keeps the old file."));
+		return;
+	}
+	_save_event(true);
+}
+
+void StudioEventsPage::_id_focus_exited() {
+	if (autosave_enabled && event_open && dirty) {
+		autosave_timer->start();
+	}
+}
+
+void StudioEventsPage::_autosave_toggled(bool p_pressed) {
+	autosave_enabled = p_pressed;
+	if (EditorSettings::get_singleton()) {
+		EditorSettings::get_singleton()->set_project_metadata("studio_events", "auto_save", p_pressed);
+	}
+	if (!p_pressed) {
+		autosave_timer->stop();
+	} else if (event_open && dirty) {
+		autosave_timer->start();
+	}
+	_set_status(p_pressed ? TTR("Auto-Save on: the open event is saved 0.5 s after each edit.") : TTR("Auto-Save off: Save All (Ctrl+S) saves your edits."));
 }
 
 void StudioEventsPage::_delete_event_pressed() {
@@ -1221,6 +1510,7 @@ void StudioEventsPage::_delete_event_confirmed() {
 	event = Dictionary();
 	commands = Array();
 	loaded_path = String();
+	current_key = String();
 	event_open = false;
 	_set_dirty(false);
 	_fill_fields();
@@ -1257,6 +1547,7 @@ void StudioEventsPage::_info_text_changed(const String &p_text) {
 	event["title"] = title_edit->get_text().strip_edges();
 	event["notes"] = notes_edit->get_text().strip_edges();
 	_set_dirty(true);
+	_refresh_current_label(); // The list shows the new title (or, before the first save, the new ID).
 }
 
 // Builds the rows from the flat list, RPG Maker style: a head row, its indented body, ": Else" /
@@ -1923,22 +2214,57 @@ void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index)
 			} break;
 			case PARAM_INT:
 			case PARAM_FLOAT: {
+				SpinBox *spin = memnew(SpinBox);
+				spin->set_min(param.min);
+				spin->set_max(param.max);
+				const bool move_speed = p_cmd == "set_speed" && String(param.key) == "speed";
+				spin->set_step(param.type == PARAM_INT ? 1.0 : (move_speed ? 0.05 : 0.01));
+				spin->set_value(double(value));
+				field = spin;
+				if (p_cmd == "wait") {
+					break; // A plain number box: 1 to 6000 frames, no slider.
+				}
 				// HSlider and SpinBox share one range, so dragging and typing stay in step.
 				HBoxContainer *pair = memnew(HBoxContainer);
 				HSlider *slider = memnew(HSlider);
 				slider->set_h_size_flags(SIZE_EXPAND_FILL);
 				slider->set_custom_minimum_size(Size2(160, 0) * EDSCALE);
 				slider->set_v_size_flags(SIZE_SHRINK_CENTER);
-				SpinBox *spin = memnew(SpinBox);
-				spin->set_min(param.min);
-				spin->set_max(param.max);
-				spin->set_step(param.type == PARAM_INT ? 1.0 : 0.01);
-				slider->share(spin);
-				spin->set_value(double(value));
+				spin->share(slider); // The slider takes the SpinBox's range and value (never the other way round).
 				pair->add_child(slider);
 				pair->add_child(spin);
-				field = spin;
 				cell = pair;
+			} break;
+			case PARAM_BALLOON: {
+				OptionButton *option = memnew(OptionButton);
+				option->add_item(TTR("(pick a balloon)"));
+				option->set_item_metadata(0, String());
+				option->select(0);
+				const Array rows = StudioDatabasePage::list_entries(StudioDatabasePage::REG_BALLOONS);
+				const String current_id = value.get_type() == Variant::STRING ? String(value) : String();
+				bool found = current_id.is_empty();
+				for (int e = 0; e < rows.size(); e++) {
+					const Dictionary entry = rows[e];
+					const String id = _get_string(entry, "id");
+					const String name = _get_string(entry, "name");
+					option->add_item(name.is_empty() ? id : vformat("%s (%s)", id, name));
+					option->set_item_metadata(option->get_item_count() - 1, id);
+					if (id == current_id) {
+						option->select(option->get_item_count() - 1);
+						found = true;
+					}
+				}
+				if (rows.is_empty()) {
+					option->add_item(TTR("(add balloons in Database > Balloons)"));
+					option->set_item_disabled(option->get_item_count() - 1, true);
+				}
+				if (!found) {
+					// Kept as it is, so an unknown ID is never silently replaced.
+					option->add_item(vformat(TTR("%s (missing)"), current_id));
+					option->set_item_metadata(option->get_item_count() - 1, current_id);
+					option->select(option->get_item_count() - 1);
+				}
+				field = option;
 			} break;
 			case PARAM_ENUM: {
 				OptionButton *option = memnew(OptionButton);
@@ -2081,18 +2407,19 @@ void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index)
 				cell = row;
 			} break;
 			case PARAM_VEC2:
+			case PARAM_OFFSET:
 			case PARAM_VEC3: {
 				// Two or three spin boxes in one row; the row is the field.
 				HBoxContainer *vec_row = memnew(HBoxContainer);
-				const bool pair = param.type == PARAM_VEC2;
+				const bool pair = param.type != PARAM_VEC3;
 				const Array values = value.get_type() == Variant::ARRAY ? Array(value) : Array();
 				const Vector3 vec = pair ? Vector3(values.size() > 0 ? double(values[0]) : 0.0, values.size() > 1 ? double(values[1]) : 0.0, 0.0) : _vec3_of(value);
-				const char *axis_names[3] = { "X", pair ? "Z" : "Y", "Z" };
+				const char *axis_names[3] = { "X", param.type == PARAM_VEC2 ? "Z" : "Y", "Z" };
 				for (int axis = 0; axis < (pair ? 2 : 3); axis++) {
 					SpinBox *spin = memnew(SpinBox);
 					spin->set_min(param.min);
 					spin->set_max(param.max);
-					spin->set_step(0.01);
+					spin->set_step(param.type == PARAM_OFFSET ? 1.0 : 0.01);
 					spin->set_allow_greater(true);
 					spin->set_allow_lesser(true);
 					spin->set_prefix(axis_names[axis]);
@@ -2132,6 +2459,35 @@ void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index)
 				marker_row->add_child(picker);
 				field = edit;
 				cell = marker_row;
+			} break;
+			case PARAM_PROP: {
+				// Transform Prop: the Preview Scene's props, tiles and sprites by name and ID; typing any ID works too.
+				HBoxContainer *prop_row = memnew(HBoxContainer);
+				LineEdit *edit = memnew(LineEdit);
+				edit->set_h_size_flags(SIZE_EXPAND_FILL);
+				edit->set_custom_minimum_size(Size2(200, 0) * EDSCALE);
+				edit->set_placeholder(TTR("Object ID, such as obj_12"));
+				edit->set_text(value);
+				prop_row->add_child(edit);
+				OptionButton *picker = memnew(OptionButton);
+				picker->add_item(TTR("Pick..."));
+				const Array objects = _preview_objects();
+				for (int o = 0; o < objects.size(); o++) {
+					const Dictionary object = objects[o];
+					const String object_id = _get_string(object, "id");
+					const String object_name = _get_string(object, "name");
+					picker->add_item(object_name.is_empty() || object_name == object_id ? object_id : vformat("%s (%s)", object_name, object_id));
+					picker->set_item_metadata(picker->get_item_count() - 1, object_id);
+				}
+				if (objects.is_empty()) {
+					picker->add_item(_get_string(event, "preview_scene").is_empty() ? TTR("(set a Preview Scene first)") : TTR("(the Preview Scene has no props, tiles or sprites)"));
+					picker->set_item_disabled(picker->get_item_count() - 1, true);
+				}
+				picker->select(0);
+				picker->connect(SceneStringName(item_selected), callable_mp(this, &StudioEventsPage::_param_pick).bind(edit, picker));
+				prop_row->add_child(picker);
+				field = edit;
+				cell = prop_row;
 			} break;
 			default: {
 				LineEdit *edit = memnew(LineEdit);
@@ -2239,7 +2595,8 @@ void StudioEventsPage::_param_confirmed() {
 			case PARAM_FLOAT:
 				command[param.key] = Object::cast_to<SpinBox>(control)->get_value();
 				break;
-			case PARAM_ENUM: {
+			case PARAM_ENUM:
+			case PARAM_BALLOON: {
 				OptionButton *option = Object::cast_to<OptionButton>(control);
 				command[param.key] = option->get_selected() >= 0 ? String(option->get_item_metadata(option->get_selected())) : String(_param_default(param));
 			} break;
@@ -2259,6 +2616,7 @@ void StudioEventsPage::_param_confirmed() {
 				command[param.key] = "#" + Object::cast_to<ColorPickerButton>(control)->get_pick_color().to_html(false);
 				break;
 			case PARAM_VEC2:
+			case PARAM_OFFSET:
 			case PARAM_VEC3: {
 				Array vec;
 				for (int axis = 0; axis < 3 && axis < control->get_child_count(); axis++) {
@@ -2282,6 +2640,15 @@ void StudioEventsPage::_param_confirmed() {
 			EditorNode::get_singleton()->show_warning(TTR("Random Branch needs at least one branch with a weight above 0. Nothing was changed."));
 			return;
 		}
+	}
+	if (param_cmd == "emote" && _get_string(command, "balloon").is_empty()) {
+		_set_status(TTR("Show Emote Balloon has no balloon yet; Play will skip it until one is picked."));
+	}
+	if (param_cmd == "show_image" && _get_string(command, "path").is_empty()) {
+		_set_status(TTR("Show Image has no image yet; Play will skip it until one is picked."));
+	}
+	if (param_cmd == "transform_prop" && _get_string(command, "target").is_empty()) {
+		_set_status(TTR("Transform Prop has no object yet; Play will skip it until one is picked."));
 	}
 	if (param_cmd == "set_light" && _get_string(command, "target").is_empty()) {
 		_set_status(TTR("Set Light / Ray has no ID yet; Play will skip it until one is picked."));
@@ -2406,6 +2773,7 @@ void StudioEventsPage::_open_dialogue_picker(int p_edit_index) {
 		}
 	}
 	picker_lock_check->set_pressed(lock);
+	picker_skip_check->set_pressed(p_edit_index >= 0 && Dictionary(commands[p_edit_index]).get("skip_dialogue", false).booleanize());
 	_fill_picker_list();
 	_show_picker_preview(title);
 	dialogue_picker->popup_centered_clamped(Size2(900, 560) * EDSCALE, 0.9);
@@ -2476,12 +2844,14 @@ bool StudioEventsPage::_apply_picker_title() {
 		Dictionary command = Dictionary(commands[picker_edit_index]).duplicate();
 		command["title"] = title;
 		command["lock_movement"] = picker_lock_check->is_pressed();
+		command["skip_dialogue"] = picker_skip_check->is_pressed();
 		_replace_command(picker_edit_index, command);
 		_rebuild_contents(picker_edit_index);
 	} else {
 		Dictionary command = _make_command("dialogue");
 		command["title"] = title;
 		command["lock_movement"] = picker_lock_check->is_pressed();
+		command["skip_dialogue"] = picker_skip_check->is_pressed();
 		_insert_command(command, insert_at);
 		picker_edit_index = CLAMP(insert_at, 0, commands.size() - 1); // A second apply edits instead of inserting again.
 	}
@@ -2615,6 +2985,22 @@ Array StudioEventsPage::_preview_markers() const {
 	return markers.get_type() == Variant::ARRAY ? Array(markers) : Array();
 }
 
+Array StudioEventsPage::_preview_objects() const {
+	const String scene_id = event_open ? _get_string(event, "preview_scene") : String();
+	if (scene_id.is_empty()) {
+		return Array();
+	}
+	const Dictionary scene = StudioScene3D::normalize(_read_json_object(_preview_scene_path(scene_id)));
+	const Array objects = scene.get("objects", Array());
+	Array movable;
+	for (int i = 0; i < objects.size(); i++) {
+		if (objects[i].get_type() == Variant::DICTIONARY && StudioPropMotion::is_movable_kind(_get_string(objects[i], "kind"))) {
+			movable.push_back(objects[i]);
+		}
+	}
+	return movable;
+}
+
 void StudioEventsPage::_param_use_preview_camera() {
 	StudioCameraDirector::Shot shot;
 	if (!previewer->get_view_shot(shot)) {
@@ -2703,7 +3089,7 @@ void StudioEventsPage::set_open_dialogue_callback(const Callable &p_callback) {
 }
 
 void StudioEventsPage::reveal(const String &p_event_id, int p_command) {
-	open_or_prepare(p_event_id); // Asks first when another event has unsaved edits.
+	open_or_prepare(p_event_id); // Another event's unsaved edits are kept for it.
 	if (event_open && loaded_path == String(EVENTS_DIR).path_join(p_event_id + ".json") && p_command >= 0 && p_command < commands.size()) {
 		folded.clear(); // So the row can't be hidden in a folded block.
 		_rebuild_contents(p_command);
@@ -2716,14 +3102,16 @@ void StudioEventsPage::open_or_prepare(const String &p_event_id, const String &p
 	if (event_open && (path == loaded_path || (loaded_path.is_empty() && String(event["id"]) == p_event_id))) {
 		return; // Already open.
 	}
-	if (dirty) {
-		pending_action = PENDING_PREPARE;
-		pending_event_id = p_event_id;
-		pending_legacy_dialogue = p_legacy_dialogue;
-		discard_dialog->popup_centered();
-		return;
+	// A never-saved event with that ID, switched away from: open it with its edits.
+	const Array keys = buffers.keys();
+	for (int i = 0; i < keys.size(); i++) {
+		const Dictionary buffer = buffers[keys[i]];
+		if (String(buffer["loaded_path"]).is_empty() && _get_string(buffer["event"], "id") == p_event_id) {
+			_switch_to(keys[i]);
+			return;
+		}
 	}
-	_open_or_prepare_now(p_event_id, p_legacy_dialogue);
+	_open_or_prepare_now(p_event_id, p_legacy_dialogue); // Keeps the open event's unsaved edits.
 }
 
 StudioEventsPage::StudioEventsPage() {
@@ -2832,6 +3220,18 @@ StudioEventsPage::StudioEventsPage() {
 	previewer_toggle->set_tooltip_text(TTRC("Show the Event Previewer: play this event in its Preview Scene with the 3D camera, movement and dialogue."));
 	previewer_toggle->connect(SceneStringName(toggled), callable_mp(this, &StudioEventsPage::_previewer_toggled));
 	preview_row->add_child(previewer_toggle);
+	// Auto-Save: on by default, remembered per project.
+	if (EditorSettings::get_singleton()) {
+		autosave_enabled = bool(EditorSettings::get_singleton()->get_project_metadata("studio_events", "auto_save", true));
+	}
+	autosave_toggle = memnew(Button);
+	autosave_toggle->set_text(TTRC("Auto-Save"));
+	autosave_toggle->set_toggle_mode(true);
+	autosave_toggle->set_pressed_no_signal(autosave_enabled);
+	autosave_toggle->set_tooltip_text(TTRC("Save the open event 0.5 s after each edit. It waits while you type the Event ID, and a changed ID of a saved event waits for Save All (Ctrl+S), which keeps the old file.\nSwitching events never loses edits either way: unsaved ones are marked * and Save All writes them all."));
+	autosave_toggle->connect(SceneStringName(toggled), callable_mp(this, &StudioEventsPage::_autosave_toggled));
+	preview_row->add_child(autosave_toggle);
+	id_edit->connect(SceneStringName(focus_exited), callable_mp(this, &StudioEventsPage::_id_focus_exited));
 
 	Label *contents_heading = memnew(Label);
 	contents_heading->set_text(TTRC("Event Contents"));
@@ -2875,9 +3275,11 @@ StudioEventsPage::StudioEventsPage() {
 	context_menu = memnew(PopupMenu);
 	context_menu->connect(SceneStringName(id_pressed), callable_mp(this, &StudioEventsPage::_context_menu_id_pressed));
 	add_child(context_menu);
+	StudioUiFx::watch_popup(context_menu);
 
 	// Event Commands popup: six framed, color-coded categories in a 3 x 2 grid.
 	commands_dialog = memnew(AcceptDialog);
+	StudioUiFx::watch_popup(commands_dialog);
 	commands_dialog->set_title(TTRC("Event Commands"));
 	commands_dialog->set_ok_button_text(TTRC("Close"));
 	add_child(commands_dialog);
@@ -2959,6 +3361,10 @@ StudioEventsPage::StudioEventsPage() {
 	picker_lock_check->set_pressed(true);
 	picker_lock_check->set_tooltip_text(TTRC("On: the player can't move while this dialogue is open.\nOff: the player can walk around with the dialogue box open. E / Enter / Space and clicks still advance the text (they never open doors or talk to anyone), and walking out of the area closes the dialogue and ends the rest of this event."));
 	picker_left->add_child(picker_lock_check);
+	picker_skip_check = memnew(CheckBox);
+	picker_skip_check->set_text(TTRC("Skip Dialogue (Test Placeholder)"));
+	picker_skip_check->set_tooltip_text(TTRC("For testing: shows \"(Title) Plays Here\" briefly instead of the lines. A dialogue with choices then goes straight to them; otherwise the event carries on. @set lines still apply."));
+	picker_left->add_child(picker_skip_check);
 
 	VBoxContainer *picker_right = memnew(VBoxContainer);
 	picker_right->set_h_size_flags(SIZE_EXPAND_FILL);
@@ -2980,12 +3386,12 @@ StudioEventsPage::StudioEventsPage() {
 	picker_script_view->set_custom_minimum_size(Size2(420, 280) * EDSCALE);
 	picker_right->add_child(picker_script_view);
 
-	discard_dialog = memnew(ConfirmationDialog);
-	discard_dialog->set_title(TTRC("Unsaved Event"));
-	discard_dialog->set_text(TTRC("This event has unsaved changes. Discard them?"));
-	discard_dialog->set_ok_button_text(TTRC("Discard"));
-	discard_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioEventsPage::_discard_confirmed));
-	add_child(discard_dialog);
+	// Auto-Save's debounce: restarted by every edit, so it fires 0.5 s after the last one.
+	autosave_timer = memnew(Timer);
+	autosave_timer->set_one_shot(true);
+	autosave_timer->set_wait_time(0.5);
+	autosave_timer->connect("timeout", callable_mp(this, &StudioEventsPage::_autosave_timeout));
+	add_child(autosave_timer);
 
 	delete_command_dialog = memnew(ConfirmationDialog);
 	delete_command_dialog->set_title(TTRC("Delete Command"));

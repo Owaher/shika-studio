@@ -43,17 +43,23 @@
 #include "core/io/resource_loader.h"
 #include "core/math/math_funcs.h"
 #include "core/object/callable_mp.h"
+#include "editor/plugins/studio_balloons.h"
 #include "editor/plugins/studio_cutscenes_page.h"
 #include "editor/plugins/studio_database_page.h"
+#include "editor/plugins/studio_dialogue_boxes.h"
+#include "editor/plugins/studio_ui_fx.h"
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioDoors.
 #include "editor/plugins/studio_god_rays.h"
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc: presets for ambience walkers and prop NPCs.
 #include "editor/plugins/studio_prop_pages.h"
 #include "editor/plugins/studio_prop_viewport.h"
+#include "editor/plugins/studio_screen_layer.h"
 #include "editor/plugins/studio_canvas_fx.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/light_3d.h"
+#include "editor/plugins/studio_prop_builder.h"
+#include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/node_3d.h"
 #include "scene/3d/sprite_3d.h"
 #include "scene/resources/material.h"
@@ -92,7 +98,6 @@ static constexpr const char *FLAGS_PATH = "res://data/flags.json";
 static constexpr const char *EVENTS_DIR = "res://events";
 static constexpr int MAX_EVENT_DEPTH = 16; // Common events calling common events.
 static constexpr int EVENT_COMMANDS_PER_FRAME = 500; // Guards against an event that never waits.
-static constexpr real_t EMOTE_TIME = 1.0;
 static constexpr real_t MOVE_SPEEDS[] = { 0.25, 0.5, 1.0, 1.5, 2.0, 3.0 }; // `move` speed 1-6, times walking speed.
 // Milestone 3, 3D areas: the player's footprint and height (see StudioScene3D::probe_walk for the step and
 // slope limits), the falling acceleration, the longest single walking step, and how fast the follow camera
@@ -127,30 +132,6 @@ static Color _preset_tint(const String &p_preset) {
 	return Color(1, 1, 1);
 }
 
-// Emote Balloon symbols (the Play tab's stand-ins for the balloon art).
-static String _balloon_symbol(const String &p_balloon) {
-	if (p_balloon == "exclamation") {
-		return "!";
-	} else if (p_balloon == "question") {
-		return "?";
-	} else if (p_balloon == "music") {
-		return String::utf8("♪");
-	} else if (p_balloon == "heart") {
-		return String::utf8("♥");
-	} else if (p_balloon == "anger") {
-		return "#";
-	} else if (p_balloon == "sweat") {
-		return ";";
-	} else if (p_balloon == "frustration") {
-		return "~";
-	} else if (p_balloon == "silence") {
-		return "...";
-	} else if (p_balloon == "light") {
-		return "*";
-	}
-	return "Zz";
-}
-
 static const Vector2 SCENE_VIEW = Vector2(1920, 1080); // One sidescroller screen, in scene pixels.
 static const Vector2 MAP_VIEW_TILES = Vector2(16, 9); // The top-down view shows 16 x 9 tiles.
 static constexpr real_t SCENE_SPEED = 420; // Pixels per second.
@@ -162,6 +143,7 @@ static constexpr real_t ZOOM_RATE = 1.5; // Zoom-factor change per second.
 static constexpr int PREVIEW_FPS = 60; // [WAITn] counts frames at this rate.
 static constexpr int AUTO_DELAY_FRAMES = 30;
 static constexpr int MAX_LOG_LINES = 200; // The log scrolls, so it can keep a whole playtest.
+static constexpr real_t PLACEHOLDER_TIME = 1.5; // Seconds a skipped dialogue's "Plays Here" box shows.
 static constexpr int DEFAULT_PORTRAIT_COLUMNS = 4; // MZ face sheets; each record can set its own grid.
 static constexpr int DEFAULT_PORTRAIT_ROWS = 2;
 static constexpr int PORTRAIT_CELL = 144;
@@ -459,6 +441,7 @@ void StudioPlayPage::_rebuild_targets() {
 	const Dictionary previous_target = previous >= 0 && previous < start_targets.size() ? Dictionary(start_targets[previous]) : Dictionary();
 	target_option->clear();
 	start_targets = Array();
+	const String start_path = StudioAreas::get_start();
 	const char *dirs[] = { SCENES_DIR, MAPS_DIR };
 	const char *kinds[] = { "scene", "map" };
 	for (int k = 0; k < 2; k++) {
@@ -476,7 +459,9 @@ void StudioPlayPage::_rebuild_targets() {
 			target["id"] = file.get_basename();
 			start_targets.push_back(target);
 			target_option->add_item(vformat(k == 0 ? TTR("Scene: %s") : TTR("Map: %s"), file.get_basename()));
-			if (String(previous_target.get("kind", String())) == kinds[k] && String(previous_target.get("id", String())) == file.get_basename()) {
+			// The one picked here, else the starting spawn.
+			const bool wanted = target_picked ? String(previous_target.get("kind", String())) == kinds[k] && String(previous_target.get("id", String())) == file.get_basename() : start_path == String(dirs[k]).path_join(file);
+			if (wanted) {
 				target_option->select(start_targets.size() - 1);
 			}
 		}
@@ -541,6 +526,7 @@ void StudioPlayPage::_rebuild_flags() {
 }
 
 void StudioPlayPage::_target_selected(int p_index) {
+	target_picked = true;
 	_rebuild_spawns();
 }
 
@@ -576,6 +562,7 @@ void StudioPlayPage::_play_pressed() {
 	if (index < 0 || index >= start_targets.size()) {
 		return;
 	}
+	StudioUiFx::play_sfx(StudioUiFx::SFX_PLAY_START);
 	const Dictionary target = start_targets[index];
 	const String begin_door = spawn_option->get_selected() >= 0 ? String(spawn_option->get_item_metadata(spawn_option->get_selected())) : String();
 
@@ -609,17 +596,33 @@ bool StudioPlayPage::_launch(const String &p_kind, const String &p_id, const Str
 	run_quests = Dictionary();
 	fired_triggers.clear();
 	speed_multipliers.clear(); // Milestone 3 QoL: set_speed lasts for a playtest (and its saves).
+	input_locked = false;
 	zones_inside.clear();
 	log_lines.clear();
 	_log(p_note, LOG_STATE);
 
 	playing = true; // 3D scenes and maps play too (Milestone 3 Part 2b): _enter_area() builds them.
+	// Launch events (on_enter, then autorun) take their first steps now, before a frame is drawn, so an
+	// opening fade or title image is there from the start. A loaded save arms neither.
+	screen_layer->preload_images(EVENTS_DIR);
+	screen_layer->begin_boot();
 	if (!_enter_area(p_kind, p_id, p_door)) {
 		_stop();
 		return false;
 	}
-	fade_alpha = 1;
-	fade_state = FADE_IN;
+	if (event_stack.is_empty() && !dialogue_active) {
+		if (mode == MODE_SCENE_3D) {
+			_check_autorun_3d();
+		} else {
+			_check_autorun();
+		}
+	}
+	const bool opened_by_screen = screen_layer->end_boot();
+	// The usual fade in from black, unless a launch event already composed the screen.
+	if (!opened_by_screen && fade_state == FADE_NONE) {
+		fade_alpha = 1;
+		fade_state = FADE_IN;
+	}
 	stop_button->set_disabled(false);
 	play_button->set_text(TTR("Restart"));
 	set_process(true);
@@ -641,6 +644,8 @@ void StudioPlayPage::_stop() {
 	queued_triggers = Array();
 	actors.clear();
 	overheads.clear();
+	screen_layer->reset(); // Images and screen fades last for a playtest.
+	player_rest.clear();
 	player_scripted = false;
 	player_visible = true;
 	player_passable = false;
@@ -773,6 +778,7 @@ bool StudioPlayPage::_enter_area(const String &p_kind, const String &p_id, const
 	screen_tint_target = screen_tint;
 	flash_time = 0;
 	overheads.clear();
+	player_rest.clear();
 	player_scripted = false;
 	player_visible = true;
 	player_passable = false;
@@ -993,10 +999,17 @@ void StudioPlayPage::_update(double p_delta) {
 	shake_time = MAX(0.0, shake_time - p_delta);
 	script_zoom = Math::move_toward(script_zoom, script_zoom_target, real_t(p_delta * zoom_speed));
 	_update_screen_effects(p_delta);
+	screen_layer->update(real_t(p_delta));
 	_update_actors(p_delta);
 	_update_ambience(p_delta);
 
 	// Events: finish what the running event waits for, then run its next commands.
+	if (dialogue_active && placeholder_time > 0) {
+		placeholder_time -= real_t(p_delta);
+		if (placeholder_time <= 0) {
+			_end_placeholder();
+		}
+	}
 	_update_event_waits(p_delta);
 	if (!event_stack.is_empty() && event_wait == WAIT_NONE && fade_state == FADE_NONE) {
 		_run_event();
@@ -1014,7 +1027,7 @@ void StudioPlayPage::_update(double p_delta) {
 	// An unlocked dialogue (Lock Movement off on its Dialogues & Text command) lets the player walk
 	// although its event is waiting on it.
 	const bool free_walk = _is_free_walk_dialogue();
-	const bool can_move = fade_state == FADE_NONE && !(dialogue_active && lock_movement) && (event_stack.is_empty() || free_walk) && !player_scripted && !cutscene_player->is_visible() && canvas->has_focus();
+	const bool can_move = fade_state == FADE_NONE && !input_locked && !(dialogue_active && lock_movement) && (event_stack.is_empty() || free_walk) && !player_scripted && !cutscene_player->is_visible() && canvas->has_focus();
 	if (can_move) {
 		const Input *in = Input::get_singleton();
 		input.x = (in->is_key_pressed(Key::D) || in->is_key_pressed(Key::RIGHT) ? 1 : 0) - (in->is_key_pressed(Key::A) || in->is_key_pressed(Key::LEFT) ? 1 : 0);
@@ -1022,7 +1035,7 @@ void StudioPlayPage::_update(double p_delta) {
 			input.y = (in->is_key_pressed(Key::S) || in->is_key_pressed(Key::DOWN) ? 1 : 0) - (in->is_key_pressed(Key::W) || in->is_key_pressed(Key::UP) ? 1 : 0);
 		}
 	}
-	if (click_walk_index >= 0 && (input != Vector2() || fade_state != FADE_NONE || dialogue_active || !event_stack.is_empty() || player_scripted || cutscene_player->is_visible() || video_transition)) {
+	if (click_walk_index >= 0 && (input != Vector2() || input_locked || fade_state != FADE_NONE || dialogue_active || !event_stack.is_empty() || player_scripted || cutscene_player->is_visible() || video_transition)) {
 		click_walk_index = -1; // Keys, dialogue, events and area changes end a walk to a clicked thing.
 	}
 	moving = input != Vector2() || player_scripted || click_walk_index >= 0;
@@ -1056,6 +1069,7 @@ void StudioPlayPage::_update(double p_delta) {
 		_update_camera_3d(p_delta);
 		_sync_sprites_3d();
 		_update_lights_3d(p_delta);
+		_update_prop_motions_3d(p_delta);
 		weather_fx.update(real_t(p_delta), _weather_focus_3d());
 		_redraw_layers();
 		return;
@@ -1238,6 +1252,7 @@ void StudioPlayPage::_start_prop_talk(int p_index) {
 	const Dictionary prop = props[p_index];
 	const Dictionary state = _get_prop_state(prop);
 	const Vector2 offset = Vector2(_get_int(prop, "x", 0), _get_int(prop, "y", 0)) - player_position;
+	player_rest.clear(); // Turning to it is deliberate.
 	if (mode == MODE_MAP) {
 		facing = Math::abs(offset.x) > Math::abs(offset.y) ? (offset.x < 0 ? "left" : "right") : (offset.y < 0 ? "up" : "down");
 	} else if (offset.x != 0) {
@@ -1855,6 +1870,7 @@ void StudioPlayPage::_click_interact(const Vector2 &p_canvas_point) {
 		return;
 	}
 	const Vector2 offset = Vector2(target.rect.get_center().x, target.rect.get_end().y) - player_position;
+	player_rest.clear();
 	if (mode == MODE_MAP) {
 		facing = Math::abs(offset.x) > Math::abs(offset.y) ? (offset.x < 0 ? "left" : "right") : (offset.y < 0 ? "up" : "down");
 	} else if (offset.x != 0) {
@@ -1953,17 +1969,18 @@ void StudioPlayPage::_draw_scene(real_t p_scale) {
 	// Player Size (player_scale; older files' character_scale) scales only the player. Placed cast use
 	// only their own scale.
 	const real_t player_scale = CLAMP(real_t(area.has("player_scale") ? _get_float(area, "player_scale", 1.0) : _get_float(area, "character_scale", 1.0)), real_t(0.25), real_t(4.0));
-	for (const KeyValue<String, Actor> &E : actors) {
+	for (KeyValue<String, Actor> &E : actors) {
 		if (E.value.visible && _switch_matches(E.value.condition_switch, E.value.condition_on)) {
-			_draw_character(_visual_id(E.key), E.value.feet, E.value.facing, E.value.moving, p_scale, E.value.scale, E.value.anim_until > anim_time ? E.value.animation : String(), _light_tint(E.value.feet));
+			_draw_character(_visual_id(E.key), E.value.feet, E.value.facing, E.value.moving, p_scale, E.value.scale, E.value.anim_until > anim_time ? E.value.animation : String(), _light_tint(E.value.feet), E.value.rest.update(E.value.moving, E.value.facing));
 		}
 	}
 	if (player_visible) {
-		_draw_character(player_id, player_position, facing, moving, p_scale, player_scale, player_anim_until > anim_time ? player_animation : String(), _light_tint(player_position));
+		_draw_character(player_id, player_position, facing, moving, p_scale, player_scale, player_anim_until > anim_time ? player_animation : String(), _light_tint(player_position), player_rest.update(moving, facing));
 	}
 	draw_layers(true);
 	draw_props(true);
 	_draw_overheads(p_scale);
+	_draw_balloons(p_scale);
 	_draw_mood(p_scale);
 
 	if (debug_check->is_pressed()) {
@@ -2053,6 +2070,7 @@ void StudioPlayPage::_draw_map(real_t p_scale) {
 	}
 	draw_props(true);
 	_draw_overheads(p_scale);
+	_draw_balloons(p_scale);
 	_draw_mood(p_scale); // Events can blend mood and shader effects on maps too.
 
 	if (debug_check->is_pressed()) {
@@ -2083,17 +2101,17 @@ void StudioPlayPage::_draw_map(real_t p_scale) {
 // animation. Characters without a usable sheet are drawn as a box.
 // Milestone 3 Part 2b: the frame picking that used to live in _draw_character, shared with the 3D sprites.
 // The frame picking is StudioScene3D::character_frame(), shared with the 3D builder (Milestone 3 QoL).
-bool StudioPlayPage::_character_frame(const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg, Ref<Texture2D> &r_texture, Rect2 &r_region, bool &r_mirror, const String &p_side_facing) const {
+bool StudioPlayPage::_character_frame(const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg, Ref<Texture2D> &r_texture, Rect2 &r_region, bool &r_mirror, const String &p_side_facing, bool p_rested) const {
 	const CharacterVisual *visual = characters.getptr(p_character_id);
 	r_mirror = false;
 	if (!visual) {
 		return false;
 	}
 	r_texture = p_rpg ? visual->rpg : visual->sprite;
-	return StudioScene3D::character_frame(visual->record, r_texture, p_rpg, p_facing, p_moving, p_rpg ? String() : p_animation, anim_time, r_region, r_mirror, p_side_facing);
+	return StudioScene3D::character_frame(visual->record, r_texture, p_rpg, p_facing, p_moving, p_rpg ? String() : p_animation, anim_time, r_region, r_mirror, p_side_facing, p_rested);
 }
 
-void StudioPlayPage::_draw_character(const String &p_character_id, const Vector2 &p_feet, const String &p_facing, bool p_moving, real_t p_scale, real_t p_character_scale, const String &p_animation, const Color &p_modulate) {
+void StudioPlayPage::_draw_character(const String &p_character_id, const Vector2 &p_feet, const String &p_facing, bool p_moving, real_t p_scale, real_t p_character_scale, const String &p_animation, const Color &p_modulate, bool p_rested) {
 	const Vector2 feet = (p_feet - camera) * p_scale;
 	const Size2 box_size = (mode == MODE_MAP ? Size2(1, 1.3) * _get_int(area, "tile_size", 48) : Size2(96, 192) * p_character_scale) * p_scale;
 	const Rect2 box(feet - Vector2(box_size.x * 0.5, box_size.y), box_size);
@@ -2112,7 +2130,7 @@ void StudioPlayPage::_draw_character(const String &p_character_id, const Vector2
 		return;
 	}
 
-	if (!_character_frame(p_character_id, p_facing, p_moving, p_animation, false, sheet, region, mirror)) {
+	if (!_character_frame(p_character_id, p_facing, p_moving, p_animation, false, sheet, region, mirror, String(), p_rested)) {
 		canvas->draw_rect(box, box_color);
 		return;
 	}
@@ -2246,11 +2264,14 @@ void StudioPlayPage::_start_quick_talk(const String &p_speaker, const Array &p_l
 	run_pc = 0;
 	lock_movement = true;
 	dialogue_active = true;
+	_apply_box(StudioDialogueBoxes::DEFAULT_ID, 0); // Every box opens on the code-drawn DEFAULT.
 	dialogue_panel->show();
 	_run_until_pause();
 }
 
-void StudioPlayPage::_start_dialogue(const String &p_dialogue_id) {
+void StudioPlayPage::_start_dialogue(const String &p_dialogue_id, bool p_skip) {
+	placeholder_time = 0;
+	skip_to_choice = false;
 	Dictionary data;
 	const String path = StudioDialogueEditor::find_dialogue_path(p_dialogue_id);
 	if (path.is_empty() || !_read_json_dict(path, data)) {
@@ -2268,8 +2289,30 @@ void StudioPlayPage::_start_dialogue(const String &p_dialogue_id) {
 	run_pc = 0;
 	lock_movement = _get_bool(data, "lock_movement", true);
 	dialogue_active = true;
+	_apply_box(StudioDialogueBoxes::DEFAULT_ID, 0); // Every box opens on the code-drawn DEFAULT.
 	dialogue_panel->show();
-	_run_until_pause();
+	if (!p_skip) {
+		_run_until_pause();
+		return;
+	}
+	// Skip Dialogue (Test Placeholder): one line saying what would play, then straight to any choice.
+	const String title = _get_string(data, "title");
+	_clear_choices();
+	run_speaker_id = String();
+	speaker_label->set_text(String());
+	portrait_rect->hide();
+	line_text = vformat(TTR("(%s) Plays Here"), title.is_empty() ? p_dialogue_id : title);
+	line_events.clear();
+	_begin_typing();
+	_finish_line();
+	placeholder_time = PLACEHOLDER_TIME;
+	_log(vformat(TTR("Dialogue %s skipped (test placeholder)."), p_dialogue_id), LOG_DIALOGUE);
+}
+
+void StudioPlayPage::_end_placeholder() {
+	placeholder_time = 0;
+	skip_to_choice = true;
+	_run_until_pause(); // @set and @if still apply; it stops at a @choice, else the dialogue ends.
 }
 
 // True while an unlocked dialogue is open and nothing else holds the player: its event (if any) only
@@ -2317,6 +2360,16 @@ bool StudioPlayPage::_check_free_walk_exits() {
 	return false;
 }
 
+// `& <BOX_ID>` (see STUDIO_SPEC.md, "Dialogue boxes"): the dialogue box switches frames for the lines after
+// it. DEFAULT, an image-less box or an unknown ID draws the code-drawn box. p_line_number 0: a reset.
+void StudioPlayPage::_apply_box(const String &p_id, int p_line_number) {
+	const String id = p_id.is_empty() ? String(StudioDialogueBoxes::DEFAULT_ID) : p_id.to_upper();
+	dialogue_panel->add_theme_style_override(SceneStringName(panel), StudioDialogueBoxes::style_for(id, box_default_style, EDSCALE));
+	if (p_line_number > 0 && !StudioDialogueBoxes::is_known(id)) {
+		_log(vformat(TTR("%s line %d: no dialogue box \"%s\"; the default box is used."), run_dialogue_id, p_line_number, id), LOG_ERROR);
+	}
+}
+
 // A one-off box with plain text, for locked exits and missing dialogue.
 void StudioPlayPage::_show_message(const String &p_text) {
 	run_lines.clear();
@@ -2324,6 +2377,7 @@ void StudioPlayPage::_show_message(const String &p_text) {
 	run_dialogue_id = String();
 	lock_movement = true;
 	dialogue_active = true;
+	_apply_box(StudioDialogueBoxes::DEFAULT_ID, 0); // Every box opens on the code-drawn DEFAULT.
 	dialogue_panel->show();
 	_clear_choices();
 	run_speaker_id = String();
@@ -2342,6 +2396,8 @@ void StudioPlayPage::_end_dialogue() {
 	lock_movement = true;
 	typing = false;
 	awaiting_choice = false;
+	placeholder_time = 0;
+	skip_to_choice = false;
 	auto_wait_ticks = 0;
 	type_timer->stop();
 	_clear_choices();
@@ -2351,6 +2407,10 @@ void StudioPlayPage::_end_dialogue() {
 void StudioPlayPage::_advance() {
 	if (awaiting_choice) {
 		return; // Click a choice, or press 1-9.
+	}
+	if (placeholder_time > 0) {
+		_end_placeholder();
+		return;
 	}
 	if (typing) {
 		if (!unskippable) {
@@ -2369,6 +2429,11 @@ void StudioPlayPage::_run_until_pause() {
 		run_pc++;
 		if (line.is_empty() || line.begins_with("#") || _is_section_header(line)) {
 			continue; // Notes and section headers are for authors only.
+		}
+		String box_id;
+		if (StudioDialogueBoxes::parse_directive(line, box_id)) {
+			_apply_box(box_id, line_number);
+			continue;
 		}
 		if (line.begins_with("@set ")) {
 			String flag;
@@ -2398,12 +2463,16 @@ void StudioPlayPage::_run_until_pause() {
 			continue;
 		}
 		if (line.begins_with("@choice")) {
+			skip_to_choice = false;
 			run_pc--;
 			_show_choices();
 			return;
 		}
 		if (line.begins_with("@")) {
 			_log(vformat(TTR("%s line %d: unknown %s"), run_dialogue_id, line_number, line), LOG_ERROR);
+			continue;
+		}
+		if (skip_to_choice) {
 			continue;
 		}
 		run_line_number = line_number;
@@ -3053,7 +3122,7 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 			_log(TTR("Text command without a Title; skipped."), LOG_ERROR);
 			return;
 		}
-		_start_dialogue(title);
+		_start_dialogue(title, Dictionary(p_command).get("skip_dialogue", false).booleanize());
 		if (dialogue_active) {
 			event_wait = WAIT_DIALOGUE;
 			const Variant lock = Dictionary(p_command).get("lock_movement", Variant());
@@ -3210,6 +3279,18 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 			atmo_rates[a] = seconds <= 0 ? real_t(1e6) : Math::abs(atmo_targets[a] - atmo_values[a]) / seconds;
 		}
 		_log(vformat(TTR("Atmosphere: blur %s, heat %s, grain %s"), String::num(atmo_targets[0], 2), String::num(atmo_targets[1], 2), String::num(atmo_targets[2], 2)), LOG_FX);
+	} else if (StudioScreenLayer::is_screen_command(cmd)) {
+		String error;
+		const real_t seconds = screen_layer->run(p_command, error);
+		if (!error.is_empty()) {
+			_log(error, LOG_ERROR);
+		} else {
+			_log(vformat(TTR("Screen: %s"), cmd), LOG_FX);
+		}
+		if (_get_bool(p_command, "wait", true) && seconds > 0) {
+			event_wait_time = seconds;
+			event_wait = WAIT_TIME;
+		}
 	} else if (cmd == "fade") {
 		const bool out = _get_string(p_command, "direction") != "in";
 		if (out) {
@@ -3256,11 +3337,17 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 				player_scripted = false;
 				facing = new_facing.is_empty() ? facing : new_facing;
 				snap_camera = camera_focus == "player";
+				if (!new_facing.is_empty()) {
+					player_rest.clear();
+				}
 			} else {
 				Actor &actor = actors[who];
 				actor.feet = point;
 				actor.moving = false;
 				actor.facing = new_facing.is_empty() ? actor.facing : new_facing;
+				if (!new_facing.is_empty()) {
+					actor.rest.clear();
+				}
 			}
 			return;
 		}
@@ -3283,7 +3370,13 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 		}
 	} else if (cmd == "set_speed") {
 		// Milestone 3 QoL: a multiplier of the area's walking speed for "player" or a character, kept across
-		// areas (and in save slots) until it's set back to 1.
+		// areas (and in save slots) until it's set back to 1. Its Lock Movement is the player's input, whoever
+		// the speed is for; a command saved without it leaves the lock as it is.
+		const Variant lock = Dictionary(p_command).get("lock_movement", Variant());
+		if (lock.get_type() == Variant::BOOL && bool(lock) != input_locked) {
+			input_locked = lock;
+			_log(input_locked ? TTR("Player movement locked.") : TTR("Player movement unlocked."), LOG_STATE);
+		}
 		const String who_text = _get_string(p_command, "who").strip_edges();
 		String speed_key = "player";
 		if (!who_text.is_empty() && who_text.to_lower() != "player") {
@@ -3370,13 +3463,16 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 			_log(vformat(TTR("Emote: %s isn't in %s."), _get_string(p_command, "who"), area_id), LOG_ERROR);
 			return;
 		}
-		Overhead balloon;
-		balloon.text = _balloon_symbol(_get_string(p_command, "balloon"));
-		balloon.time = EMOTE_TIME;
-		balloon.balloon = true;
-		overheads.insert(who, balloon);
+		const String balloon_id = _get_string(p_command, "balloon");
+		const Dictionary record = StudioBalloons::find(balloon_id);
+		const Ref<Texture2D> texture = record.is_empty() ? Ref<Texture2D>() : StudioBalloons::texture(record);
+		if (texture.is_null()) {
+			_log(vformat(record.is_empty() ? TTR("Emote: no balloon \"%s\" in the Database.") : TTR("Emote: balloon \"%s\" has no readable texture."), balloon_id), LOG_ERROR);
+			return;
+		}
+		_show_balloon(who, record, texture);
 		if (_get_bool(p_command, "wait", true)) {
-			event_wait_time = EMOTE_TIME;
+			event_wait_time = StudioBalloons::duration(record);
 			event_wait = WAIT_TIME;
 		}
 	} else if (cmd == "visibility") {
@@ -3443,6 +3539,8 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 		event_wait = WAIT_SAVE_SCREEN;
 	} else if (cmd == "minigame" || cmd == "title_screen") {
 		_log(vformat(TTR("%s (not playable yet)"), cmd));
+	} else if (cmd == "transform_prop") {
+		_log(TTR("Transform Prop works in 3D scenes and maps; skipped in this 2D area."), LOG_ERROR); // 3D runs it in _exec_command_3d.
 	} else {
 		_log(vformat(TTR("Unknown command %s in %s; skipped."), cmd, event_stack[top].event_id), LOG_ERROR);
 	}
@@ -3496,6 +3594,11 @@ void StudioPlayPage::_update_event_waits(double p_delta) {
 			break;
 		case WAIT_CAMERA:
 			if (!director.is_moving()) { // A slide or a zoom.
+				event_wait = WAIT_NONE;
+			}
+			break;
+		case WAIT_PROP:
+			if (!prop_motions_3d.has(event_wait_who)) { // Finished motions are removed.
 				event_wait = WAIT_NONE;
 			}
 			break;
@@ -4077,7 +4180,8 @@ void StudioPlayPage::_update_ambience(double p_delta) {
 // sprites mirror when facing left. Each walker keeps its tint and size, and fades at doorways.
 void StudioPlayPage::_draw_walkers(real_t p_scale) {
 	const bool is_map = mode == MODE_MAP;
-	for (const Walker &walker : walkers) {
+	for (int w = 0; w < walkers.size(); w++) {
+		Walker &walker = walkers.write[w];
 		if (walker.sheet.is_null() || walker.alpha <= 0) {
 			continue;
 		}
@@ -4089,7 +4193,7 @@ void StudioPlayPage::_draw_walkers(real_t p_scale) {
 		const Size2 size = source.size * walker.scale * p_scale;
 		const Vector2 feet = (walker.feet - camera) * p_scale;
 		Rect2 dest(feet - Vector2(size.x * 0.5, size.y), size);
-		if (!is_map && walker.facing == "left") {
+		if (!is_map && !walker.rest.update(walking, walker.facing) && walker.facing == "left") {
 			dest.size.x = -dest.size.x; // Mirrored over the same span, as for the cast.
 		}
 		Color modulate = walker.tint * _light_tint(walker.feet);
@@ -4134,6 +4238,67 @@ void StudioPlayPage::_update_actors(double p_delta) {
 	}
 	for (const String &key : expired) {
 		overheads.erase(key);
+	}
+	_update_balloons(real_t(p_delta));
+}
+
+void StudioPlayPage::_show_balloon(const String &p_who_key, const Dictionary &p_record, const Ref<Texture2D> &p_texture) {
+	const EmoteBalloon *old = balloons.getptr(p_who_key);
+	if (old && old->sprite && world_3d_root) {
+		world_3d_root->remove_child(old->sprite);
+		old->sprite->queue_free();
+	}
+	EmoteBalloon balloon;
+	balloon.record = p_record;
+	balloon.texture = p_texture;
+	balloon.duration = StudioBalloons::duration(p_record);
+	if (mode == MODE_SCENE_3D && world_3d_root) {
+		balloon.sprite = StudioBalloons::make_sprite(p_record);
+		if (balloon.sprite) {
+			world_3d_root->add_child(balloon.sprite);
+		}
+	}
+	balloons[p_who_key] = balloon;
+	if (mode == MODE_SCENE_3D) {
+		_sync_balloons_3d();
+	}
+}
+
+void StudioPlayPage::_update_balloons(real_t p_delta) {
+	Vector<String> expired;
+	for (KeyValue<String, EmoteBalloon> &E : balloons) {
+		E.value.time += p_delta;
+		if (E.value.time >= E.value.duration) {
+			expired.push_back(E.key);
+		}
+	}
+	for (const String &key : expired) {
+		Sprite3D *sprite = balloons[key].sprite;
+		if (sprite && world_3d_root) {
+			world_3d_root->remove_child(sprite);
+			sprite->queue_free();
+		}
+		balloons.erase(key);
+	}
+}
+
+void StudioPlayPage::_sync_balloons_3d() {
+	for (const KeyValue<String, EmoteBalloon> &E : balloons) {
+		if (!E.value.sprite) {
+			continue;
+		}
+		const Node3D *node = player_node_3d;
+		bool shown = player_visible;
+		Vector3 head = player_position_3d;
+		if (E.key != "player") {
+			const Actor *actor = actors.getptr(E.key);
+			node = actor ? actor->node_3d : nullptr;
+			shown = actor && actor->visible && actor->present;
+			head = actor ? actor->feet_3d : Vector3();
+		}
+		E.value.sprite->set_visible(shown);
+		head.y += StudioBalloons::character_height(node);
+		StudioBalloons::update_sprite(E.value.sprite, E.value.record, E.value.time, head);
 	}
 }
 
@@ -4209,6 +4374,7 @@ void StudioPlayPage::_show_event_choice(const Array &p_options, int p_cancel) {
 	lock_movement = true;
 	typing = false;
 	type_timer->stop();
+	_apply_box(StudioDialogueBoxes::DEFAULT_ID, 0); // Every box opens on the code-drawn DEFAULT.
 	dialogue_panel->show();
 	run_speaker_id = String();
 	speaker_label->set_text(String());
@@ -4279,13 +4445,34 @@ void StudioPlayPage::_draw_overheads(real_t p_scale) {
 			height = mode == MODE_MAP ? 1.4 * _get_int(area, "tile_size", 48) : 200 * actor->scale;
 		}
 		const Vector2 head = (feet - camera - Vector2(0, height)) * p_scale;
-		const int size = E.value.balloon ? font_size * 2 : font_size;
-		const Size2 text_size = font->get_multiline_string_size(E.value.text, HORIZONTAL_ALIGNMENT_CENTER, 320 * EDSCALE, size);
+		const Size2 text_size = font->get_multiline_string_size(E.value.text, HORIZONTAL_ALIGNMENT_CENTER, 320 * EDSCALE, font_size);
 		const Vector2 padding = Vector2(8, 4) * EDSCALE;
 		const Rect2 box(head - Vector2(text_size.x * 0.5 + padding.x, text_size.y + padding.y * 2), text_size + padding * 2);
 		canvas->draw_rect(box, Color(1, 1, 1, 0.92));
 		canvas->draw_rect(box, Color(0.1, 0.1, 0.15), false, 2 * EDSCALE);
-		canvas->draw_multiline_string(font, box.position + padding + Vector2(0, font->get_ascent(size)), E.value.text, HORIZONTAL_ALIGNMENT_CENTER, text_size.x, size, -1, Color(0.1, 0.1, 0.15));
+		canvas->draw_multiline_string(font, box.position + padding + Vector2(0, font->get_ascent(font_size)), E.value.text, HORIZONTAL_ALIGNMENT_CENTER, text_size.x, font_size, -1, Color(0.1, 0.1, 0.15));
+	}
+}
+
+// Emote Balloons in scenes and maps (3D areas show them as sprites in the world).
+void StudioPlayPage::_draw_balloons(real_t p_scale) {
+	const real_t player_scale = CLAMP(real_t(area.has("player_scale") ? _get_float(area, "player_scale", 1.0) : _get_float(area, "character_scale", 1.0)), real_t(0.25), real_t(4.0));
+	for (const KeyValue<String, EmoteBalloon> &E : balloons) {
+		Vector2 feet = player_position;
+		real_t height = mode == MODE_MAP ? 1.4 * _get_int(area, "tile_size", 48) : 200 * player_scale;
+		if (E.key != "player") {
+			const Actor *actor = actors.getptr(E.key);
+			if (!actor || !actor->visible) {
+				continue;
+			}
+			feet = actor->feet;
+			height = mode == MODE_MAP ? height : 200 * actor->scale;
+		} else if (!player_visible) {
+			continue;
+		}
+		const Rect2 region = StudioBalloons::frame_region(E.value.record, E.value.texture, E.value.time);
+		const Vector2 head = (feet - camera - Vector2(0, height)) * p_scale;
+		canvas->draw_texture_rect_region(E.value.texture, StudioBalloons::rect_2d(E.value.record, region, head, p_scale), region);
 	}
 }
 
@@ -4321,11 +4508,13 @@ void StudioPlayPage::_clear_world_3d() {
 	player_falling_3d = false;
 	npcs_3d.clear();
 	walkers_3d.clear(); // Their sprites went with the world.
+	balloons.clear(); // So did theirs.
 	crowd_timers.clear();
 	crowd_sheets.clear();
 	crowd_presets = Array();
 	crowd_fill_now = true;
 	light_blends_3d.clear();
+	prop_motions_3d.clear();
 	god_rays_3d.clear();
 	movement_override_3d = String();
 	click_walk_index = -1;
@@ -4950,7 +5139,8 @@ void StudioPlayPage::_sync_sprites_3d() {
 		if (facing == "left" || facing == "right") {
 			side_facing_3d = facing;
 		}
-		_apply_sprite_frame(player_sprite_3d, player_id, facing, moving, player_anim_until > anim_time ? player_animation : String(), rpg_sheet_3d, side_facing_3d);
+		_apply_sprite_frame(player_sprite_3d, player_id, facing, moving, player_anim_until > anim_time ? player_animation : String(), rpg_sheet_3d, side_facing_3d, !free_movement && player_rest.update(moving, facing));
+		StudioScene3D::place_character_shadow(player_node_3d, walk_solids_3d, floor_height_3d);
 	}
 	for (KeyValue<String, Actor> &E : actors) {
 		Actor &actor = E.value;
@@ -4963,9 +5153,11 @@ void StudioPlayPage::_sync_sprites_3d() {
 			actor.side_facing = actor.facing;
 		}
 		if (actor.sheet_3d) {
-			_apply_sprite_frame(actor.sprite_3d, _visual_id(E.key), actor.facing, actor.moving, actor.anim_until > anim_time ? actor.animation : String(), rpg_sheet_3d, actor.side_facing);
+			_apply_sprite_frame(actor.sprite_3d, _visual_id(E.key), actor.facing, actor.moving, actor.anim_until > anim_time ? actor.animation : String(), rpg_sheet_3d, actor.side_facing, !free_movement && actor.rest.update(actor.moving, actor.facing));
 		}
+		StudioScene3D::place_character_shadow(actor.node_3d, walk_solids_3d, floor_height_3d);
 	}
+	_sync_balloons_3d();
 	_update_god_ray_boxes_3d();
 }
 
@@ -4980,15 +5172,19 @@ void StudioPlayPage::_refresh_god_rays_3d() {
 }
 
 // The moving characters, as boxes the rays' shader cuts them behind. Their sprites write depth where
-// opaque, so a ray fades against them too (not while a walker is fading, which discard would hide).
+// opaque (see configure_sprite and _apply_walker_3d), so a ray fades against them too.
 void StudioPlayPage::_update_god_ray_boxes_3d() {
 	if (god_rays_3d.is_empty()) {
 		return;
 	}
 	Vector<AABB> boxes;
 	const auto write_depth = [](Sprite3D *p_sprite, bool p_opaque) {
-		const SpriteBase3D::AlphaCutMode cut = p_opaque ? SpriteBase3D::ALPHA_CUT_DISCARD : SpriteBase3D::ALPHA_CUT_DISABLED;
-		if (p_sprite && p_sprite->get_alpha_cut_mode() != cut) {
+		if (!p_sprite) {
+			return;
+		}
+		// A see-through sprite (opacity below 1) keeps blending.
+		const SpriteBase3D::AlphaCutMode cut = p_opaque && p_sprite->get_modulate().a >= 0.999 ? SpriteBase3D::ALPHA_CUT_DISCARD : SpriteBase3D::ALPHA_CUT_DISABLED;
+		if (p_sprite->get_alpha_cut_mode() != cut) {
 			p_sprite->set_alpha_cut_mode(cut);
 		}
 	};
@@ -5010,7 +5206,6 @@ void StudioPlayPage::_update_god_ray_boxes_3d() {
 		if (!walker.sprite || walker.zone < 0 || walker.zone >= objects.size()) {
 			continue;
 		}
-		write_depth(walker.sprite, walker.alpha >= 0.99);
 		if (walker.alpha >= 0.5) {
 			add_box(StudioScene3D::item_transform(objects[walker.zone]).xform(walker.feet));
 		}
@@ -5031,16 +5226,16 @@ void StudioPlayPage::_set_movement_3d(const String &p_movement) {
 	click_walk_index = -1;
 }
 
-void StudioPlayPage::_apply_sprite_frame(Sprite3D *p_sprite, const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg, const String &p_side_facing) {
+void StudioPlayPage::_apply_sprite_frame(Sprite3D *p_sprite, const String &p_character_id, const String &p_facing, bool p_moving, const String &p_animation, bool p_rpg, const String &p_side_facing, bool p_rested) {
 	if (!p_sprite) {
 		return;
 	}
 	Ref<Texture2D> sheet;
 	Rect2 region;
 	bool mirror = false;
-	bool found = _character_frame(p_character_id, p_facing, p_moving, p_animation, p_rpg, sheet, region, mirror, p_side_facing);
+	bool found = _character_frame(p_character_id, p_facing, p_moving, p_animation, p_rpg, sheet, region, mirror, p_side_facing, p_rested);
 	if (!found && p_rpg) {
-		found = _character_frame(p_character_id, p_facing, p_moving, p_animation, false, sheet, region, mirror, p_side_facing); // No top-down sheet.
+		found = _character_frame(p_character_id, p_facing, p_moving, p_animation, false, sheet, region, mirror, p_side_facing, p_rested); // No top-down sheet.
 	}
 	if (!found) {
 		return; // Keeps its own texture (the object's texture_path, or the stand-in).
@@ -5180,12 +5375,18 @@ bool StudioPlayPage::_exec_command_3d(const Dictionary &p_command, const String 
 				player_falling_3d = false; // Placed by an event: the height is kept until the player walks.
 				fall_speed_3d = 0;
 				facing = new_facing.is_empty() ? facing : new_facing;
+				if (!new_facing.is_empty()) {
+					player_rest.clear();
+				}
 			} else {
 				Actor &actor = actors[who];
 				actor.feet_3d = point;
 				actor.target_3d = point;
 				actor.moving = false;
 				actor.facing = new_facing.is_empty() ? actor.facing : new_facing;
+				if (!new_facing.is_empty()) {
+					actor.rest.clear();
+				}
 			}
 			return true;
 		}
@@ -5211,6 +5412,10 @@ bool StudioPlayPage::_exec_command_3d(const Dictionary &p_command, const String 
 	}
 	if (p_cmd == "set_light") {
 		_set_light_3d(p_command, p_frames_time);
+		return true;
+	}
+	if (p_cmd == "transform_prop") {
+		_transform_prop_3d(p_command);
 		return true;
 	}
 	if (p_cmd == "set_movement_3d") {
@@ -5283,9 +5488,20 @@ void StudioPlayPage::_build_player_3d() {
 	player_sprite_3d->set_name("Sprite");
 	player_sprite_3d->set_pixel_size(player_pixel_size);
 	player_sprite_3d->set_billboard_mode(StandardMaterial3D::BILLBOARD_FIXED_Y);
-	player_sprite_3d->set_texture_filter(StandardMaterial3D::TEXTURE_FILTER_NEAREST);
+	StudioScene3D::configure_sprite(player_sprite_3d, true);
 	player_sprite_3d->set_draw_flag(SpriteBase3D::FLAG_SHADED, true);
 	player_node_3d->add_child(player_sprite_3d);
+	if (StudioScene3D::has_character_shadows(area)) {
+		player_node_3d->add_child(StudioScene3D::make_character_shadow());
+	}
+	// The Player Spawn's opacity carries to the walking player.
+	if (const Sprite3D *marker = spawn_node_3d ? Object::cast_to<Sprite3D>(spawn_node_3d->get_node_or_null(NodePath("Sprite"))) : nullptr) {
+		const real_t opacity = marker->get_modulate().a;
+		StudioPropBuilder::apply_opacity(player_node_3d, opacity);
+		if (GeometryInstance3D *shadow = Object::cast_to<GeometryInstance3D>(player_node_3d->get_node_or_null(NodePath("Shadow")))) {
+			shadow->set_transparency(1.0 - opacity);
+		}
+	}
 	world_3d_root->add_child(player_node_3d);
 }
 
@@ -5331,6 +5547,7 @@ void StudioPlayPage::_refresh_npc_bindings_3d() {
 		actor.target_3d = actor.feet_3d;
 		actor.moving = false;
 		actor.facing = StudioScene3D::sheet_facing(object, rpg_sheet_3d);
+		actor.rest.clear();
 		actor.passable = _get_bool(object, "passable", true);
 		actor.node_3d = StudioScene3D::find_object_node(world_3d_root, npc.object_id);
 		actor.sprite_3d = actor.node_3d ? Object::cast_to<Sprite3D>(actor.node_3d->get_node_or_null(NodePath("Sprite"))) : nullptr;
@@ -5409,6 +5626,76 @@ void StudioPlayPage::_update_lights_3d(double p_delta) {
 		if (t >= 1) {
 			light_blends_3d.remove_at(b);
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Transform Prop (StudioPropMotion): moves this area's copy of the object, so hover, interaction and walk
+// solids follow it. Collision is rebuilt when a motion ends.
+
+void StudioPlayPage::_place_prop_3d(const Dictionary &p_object) {
+	Node3D *node = StudioScene3D::editable_object_node(world_3d_root, p_object); // Out of its tile batch, if in one.
+	if (node) {
+		node->set_transform(StudioScene3D::object_transform(p_object));
+	}
+}
+
+void StudioPlayPage::_refresh_walk_solids_3d() {
+	walk_solids_3d.clear();
+	const Array objects = _get_array(area, "objects");
+	for (int i = 0; i < objects.size(); i++) {
+		if (objects[i].get_type() == Variant::DICTIONARY) {
+			StudioScene3D::append_walk_solids(objects[i], walk_solids_3d);
+		}
+	}
+	_refresh_god_rays_3d(); // Rays are shortened against the solids.
+}
+
+void StudioPlayPage::_transform_prop_3d(const Dictionary &p_command) {
+	const String target = _get_string(p_command, "target");
+	Dictionary object = StudioPropMotion::find_object(_get_array(area, "objects"), target);
+	if (object.is_empty() || !StudioPropMotion::is_movable_kind(_get_string(object, "kind"))) {
+		_log(vformat(TTR("Transform Prop: no prop, tile or sprite \"%s\" in %s."), target, area_id), LOG_ERROR);
+		return;
+	}
+	StudioPropMotion::Motion motion = StudioPropMotion::start(object, p_command);
+	_log(vformat(TTR("Transform Prop: %s"), StudioPropMotion::describe(p_command)), LOG_WORLD);
+	if (motion.duration <= 0) {
+		StudioPropMotion::finish(motion, object);
+		prop_motions_3d.erase(target);
+		_place_prop_3d(object);
+		_refresh_walk_solids_3d();
+		return;
+	}
+	prop_motions_3d[target] = motion; // A newer motion replaces one still running, from where it got to.
+	if (_get_bool(p_command, "wait", true)) {
+		event_wait = WAIT_PROP;
+		event_wait_who = target;
+	}
+}
+
+void StudioPlayPage::_update_prop_motions_3d(double p_delta) {
+	if (prop_motions_3d.is_empty()) {
+		return;
+	}
+	const Array objects = _get_array(area, "objects");
+	Vector<String> ended;
+	for (KeyValue<String, StudioPropMotion::Motion> &entry : prop_motions_3d) {
+		Dictionary object = StudioPropMotion::find_object(objects, entry.key);
+		if (object.is_empty()) {
+			ended.push_back(entry.key);
+			continue;
+		}
+		if (StudioPropMotion::step(entry.value, real_t(p_delta), object)) {
+			ended.push_back(entry.key);
+		}
+		_place_prop_3d(object);
+	}
+	if (!ended.is_empty()) {
+		for (const String &id : ended) {
+			prop_motions_3d.erase(id);
+		}
+		_refresh_walk_solids_3d();
 	}
 }
 
@@ -5741,6 +6028,10 @@ void StudioPlayPage::_update_crowd_3d(double p_delta) {
 		if (walker.alpha <= 0 || walker.zone >= objects.size()) {
 			world_3d_root->remove_child(walker.sprite);
 			walker.sprite->queue_free();
+			if (walker.shadow) {
+				world_3d_root->remove_child(walker.shadow);
+				walker.shadow->queue_free();
+			}
 			walkers_3d.remove_at(w);
 			continue;
 		}
@@ -5783,6 +6074,7 @@ bool StudioPlayPage::_make_walker_3d(Walker3D &r_walker, int p_zone, const Dicti
 	r_walker.tint = tints.is_empty() ? Color(1, 1, 1) : tints[int(Math::rand() % uint32_t(tints.size()))];
 	r_walker.phase = Math::randf() * real_t(10);
 	r_walker.speed = real_t(Math::random(0.8, 1.6));
+	r_walker.opacity = StudioPropBuilder::read_opacity(p_object);
 
 	const Vector3 half = StudioScene3D::get_vec3(p_object, "size", Vector3(6, 2, 3)).maxf(0.05) * 0.5;
 	const real_t side = Math::randf() < 0.5 ? real_t(-1) : real_t(1);
@@ -5812,11 +6104,15 @@ bool StudioPlayPage::_make_walker_3d(Walker3D &r_walker, int p_zone, const Dicti
 	r_walker.sprite = memnew(Sprite3D);
 	r_walker.sprite->set_pixel_size(real_t(0.01) * real_t(Math::random(_get_float(preset, "scale_min", 1.0), _get_float(preset, "scale_max", 1.0))));
 	r_walker.sprite->set_billboard_mode(StandardMaterial3D::BILLBOARD_FIXED_Y);
-	r_walker.sprite->set_texture_filter(StandardMaterial3D::TEXTURE_FILTER_NEAREST);
+	StudioScene3D::configure_sprite(r_walker.sprite, true);
 	r_walker.sprite->set_draw_flag(SpriteBase3D::FLAG_SHADED, true);
 	r_walker.sprite->set_texture(r_walker.sheet);
 	r_walker.sprite->set_region_enabled(true);
 	world_3d_root->add_child(r_walker.sprite);
+	if (StudioScene3D::has_character_shadows(area)) {
+		r_walker.shadow = StudioScene3D::make_character_shadow();
+		world_3d_root->add_child(r_walker.shadow);
+	}
 	_apply_walker_3d(r_walker, StudioScene3D::item_transform(p_object), false);
 	return true;
 }
@@ -5824,13 +6120,24 @@ bool StudioPlayPage::_make_walker_3d(Walker3D &r_walker, int p_zone, const Dicti
 void StudioPlayPage::_apply_walker_3d(Walker3D &r_walker, const Transform3D &p_zone, bool p_moving) {
 	Rect2 region;
 	bool mirror = false;
-	if (!StudioScene3D::character_frame(r_walker.record, r_walker.sheet, r_walker.rpg, r_walker.facing, p_moving, String(), anim_time + r_walker.phase, region, mirror)) {
+	if (!StudioScene3D::character_frame(r_walker.record, r_walker.sheet, r_walker.rpg, r_walker.facing, p_moving, String(), anim_time + r_walker.phase, region, mirror, String(), !free_movement && r_walker.rest.update(p_moving, r_walker.facing))) {
 		return;
 	}
 	r_walker.sprite->set_region_rect(region);
 	r_walker.sprite->set_flip_h(mirror);
-	r_walker.sprite->set_modulate(Color(r_walker.tint, CLAMP(r_walker.alpha, real_t(0), real_t(1))));
-	r_walker.sprite->set_position(p_zone.xform(r_walker.feet) + Vector3(0, region.size.y * r_walker.sprite->get_pixel_size() * 0.5, 0));
+	const real_t shown = CLAMP(r_walker.alpha, real_t(0), real_t(1)) * r_walker.opacity;
+	r_walker.sprite->set_modulate(Color(r_walker.tint, shown));
+	const Vector3 feet = p_zone.xform(r_walker.feet);
+	r_walker.sprite->set_position(feet + Vector3(0, region.size.y * r_walker.sprite->get_pixel_size() * 0.5, 0));
+	// Discard would hide a walker fading in or out, so it blends until opaque.
+	const SpriteBase3D::AlphaCutMode cut = shown >= 0.99 ? SpriteBase3D::ALPHA_CUT_DISCARD : SpriteBase3D::ALPHA_CUT_DISABLED;
+	if (r_walker.sprite->get_alpha_cut_mode() != cut) {
+		r_walker.sprite->set_alpha_cut_mode(cut);
+	}
+	if (r_walker.shadow) {
+		r_walker.shadow->set_position(Vector3(feet.x, StudioScene3D::shadow_height(walk_solids_3d, feet, floor_height_3d), feet.z));
+		r_walker.shadow->set_visible(r_walker.alpha >= 0.5 && r_walker.opacity > 0);
+	}
 }
 
 // Quick Bubbles and Emote Balloons over 3D characters: their head, projected through the 3D camera.
@@ -5863,7 +6170,7 @@ void StudioPlayPage::_draw_overheads_3d() {
 			continue;
 		}
 		const Vector2 head = view_camera->unproject_position(head_3d);
-		const int size = E.value.balloon ? font_size * 2 : font_size;
+		const int size = font_size;
 		const Size2 text_size = font->get_multiline_string_size(E.value.text, HORIZONTAL_ALIGNMENT_CENTER, 320 * EDSCALE, size);
 		const Vector2 padding = Vector2(8, 4) * EDSCALE;
 		const Rect2 box(head - Vector2(text_size.x * 0.5 + padding.x, text_size.y + padding.y * 2), text_size + padding * 2);
@@ -5995,6 +6302,7 @@ void StudioPlayPage::_write_slot(int p_slot) {
 		speeds[E.key] = E.value;
 	}
 	data["speed_multipliers"] = speeds;
+	data["input_locked"] = input_locked;
 	if (mode == MODE_SCENE_3D) {
 		data["camera_3d"] = director.snapshot(); // A slide in progress is saved at its end.
 		data["weather_3d"] = StudioWeather3D::state_to_dict(weather_fx.get_state());
@@ -6034,6 +6342,7 @@ void StudioPlayPage::_load_slot_pressed(int p_slot) {
 		return;
 	}
 	run_quests = _get_dict(data, "quests");
+	input_locked = _get_bool(data, "input_locked", false);
 	speed_multipliers.clear();
 	const Dictionary speeds = _get_dict(data, "speed_multipliers");
 	const Array speed_keys = speeds.keys();
@@ -6636,16 +6945,14 @@ StudioPlayPage::StudioPlayPage() {
 	hud_layer->connect(SceneStringName(draw), callable_mp(this, &StudioPlayPage::_draw_hud));
 	canvas->add_child(hud_layer);
 	hud_layer->set_anchors_and_offsets_preset(PRESET_FULL_RECT);
+	screen_layer = memnew(StudioScreenLayer);
+	canvas->add_child(screen_layer);
+	screen_layer->set_anchors_and_offsets_preset(PRESET_FULL_RECT);
 
-	Ref<StyleBoxFlat> box_style;
-	box_style.instantiate();
-	box_style->set_bg_color(Color(0.05, 0.05, 0.12, 0.92));
-	box_style->set_border_color(Color(0.85, 0.85, 0.95));
-	box_style->set_border_width_all(2 * EDSCALE);
-	box_style->set_corner_radius_all(6 * EDSCALE);
-	box_style->set_content_margin_all(12 * EDSCALE);
+	// The code-drawn box (shared with the Dialogue tab); `& <BOX_ID>` lines swap in a 9-slice frame.
+	box_default_style = StudioDialogueBoxes::make_editor_default_style();
 	dialogue_panel = memnew(PanelContainer);
-	dialogue_panel->add_theme_style_override(SceneStringName(panel), box_style);
+	dialogue_panel->add_theme_style_override(SceneStringName(panel), box_default_style);
 	dialogue_panel->set_mouse_filter(MOUSE_FILTER_PASS);
 	canvas->add_child(dialogue_panel);
 	dialogue_panel->set_anchors_and_offsets_preset(PRESET_BOTTOM_WIDE);

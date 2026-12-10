@@ -314,7 +314,8 @@ void StudioFolderTree::_rebuild() {
 		const String folder = _get_entry_folder(row.index);
 		TreeItem *parent = folder_items.has(folder) ? folder_items[folder] : root;
 		TreeItem *item = tree->create_item(parent);
-		item->set_text(0, _entry_string(entry, "label"));
+		const String badge = _entry_string(entry, "badge"); // Such as [Start]; names and sorting ignore it.
+		item->set_text(0, badge.is_empty() ? _entry_string(entry, "label") : _entry_string(entry, "label") + "  " + badge);
 		item->set_metadata(0, row.index);
 		const String tooltip = _entry_string(entry, "tooltip");
 		if (!tooltip.is_empty()) {
@@ -366,7 +367,8 @@ void StudioFolderTree::set_entry_label(int p_index, const String &p_label) {
 	entry["label"] = p_label;
 	TreeItem *item = _find_entry_item(p_index);
 	if (item) {
-		item->set_text(0, p_label);
+		const String badge = _entry_string(entry, "badge");
+		item->set_text(0, badge.is_empty() ? p_label : p_label + "  " + badge);
 	}
 }
 

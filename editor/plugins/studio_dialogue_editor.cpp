@@ -39,6 +39,8 @@
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
+#include "editor/plugins/studio_dialogue_boxes.h"
+#include "editor/plugins/studio_ui_fx.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/plugins/studio_folder_tree.h"
 #include "editor/themes/editor_scale.h"
@@ -50,7 +52,9 @@
 #include "scene/gui/item_list.h"
 #include "scene/gui/label.h"
 #include "scene/gui/line_edit.h"
+#include "scene/gui/menu_button.h"
 #include "scene/gui/panel_container.h"
+#include "scene/gui/popup_menu.h"
 #include "scene/gui/scroll_container.h"
 #include "scene/gui/separator.h"
 #include "scene/gui/split_container.h"
@@ -99,10 +103,11 @@ enum CommandCategory {
 	CATEGORY_TIMING,
 	CATEGORY_STRUCTURE,
 	CATEGORY_FLAG,
+	CATEGORY_BOX, // `& <BOX_ID>` lines (the Database's Dialogue Boxes).
 	CATEGORY_MAX,
 };
 
-static constexpr const char *CATEGORY_TITLES[] = { TTRC("Speaker"), TTRC("Expression"), TTRC("Voice"), TTRC("Timing & Style"), TTRC("Choices & Structure"), TTRC("Switch") };
+static constexpr const char *CATEGORY_TITLES[] = { TTRC("Speaker"), TTRC("Expression"), TTRC("Voice"), TTRC("Timing & Style"), TTRC("Choices & Structure"), TTRC("Switch"), TTRC("Dialogue Box") };
 
 // Always offered under Expression, before the names found in characters.json.
 static constexpr const char *COMMON_EXPRESSIONS[] = { "Neutral", "Happy", "Sad", "Confused", "Angry", "Surprised" };
@@ -786,7 +791,8 @@ bool StudioDialogueEditor::_save_dialogue() {
 
 static bool _dlg_is_protected(const String &p_line) {
 	const String text = p_line.strip_edges();
-	return text.begins_with("@") && !text.begins_with("@ ");
+	String box_id;
+	return (text.begins_with("@") && !text.begins_with("@ ")) || StudioDialogueBoxes::parse_directive(text, box_id); // `& <BOX_ID>` too.
 }
 
 static String _dlg_line_id(int p_index) {
@@ -1154,6 +1160,9 @@ void StudioDialogueEditor::_rebuild_commands() {
 	if (flags.is_empty()) {
 		add_placeholder(CATEGORY_FLAG, TTR("(no switches in the Database)"));
 	}
+	for (const String &box_id : StudioDialogueBoxes::list_ids()) {
+		add_entry(CATEGORY_BOX, "& " + box_id, "& " + box_id, true);
+	}
 }
 
 // Quick Access: each "@ " header is a top-level entry and the # notes after it are nested under it.
@@ -1274,6 +1283,25 @@ void StudioDialogueEditor::_command_activated() {
 	_insert_snippet(snippet["text"], snippet["line_start"]);
 }
 
+// The Dialogue Box menu above the script lists DEFAULT and every registered box, fresh from the Database.
+void StudioDialogueEditor::_box_menu_about_to_popup() {
+	PopupMenu *popup = box_menu->get_popup();
+	popup->clear();
+	box_menu_ids = StudioDialogueBoxes::list_ids();
+	for (int i = 0; i < box_menu_ids.size(); i++) {
+		const Dictionary box = StudioDialogueBoxes::find(box_menu_ids[i]);
+		const String name = box.get("name", String()).get_type() == Variant::STRING ? String(box.get("name", String())) : String();
+		popup->add_item(name.is_empty() ? "& " + box_menu_ids[i] : vformat("& %s  (%s)", box_menu_ids[i], name), i);
+	}
+}
+
+// Inserts `& <BOX_ID>` on its own line at the caret.
+void StudioDialogueEditor::_box_menu_id_pressed(int p_id) {
+	if (p_id >= 0 && p_id < box_menu_ids.size()) {
+		_insert_snippet("& " + box_menu_ids[p_id], true);
+	}
+}
+
 void StudioDialogueEditor::_insert_snippet(const String &p_text, bool p_line_start) {
 	if (!dialogue_open) {
 		return;
@@ -1295,6 +1323,24 @@ void StudioDialogueEditor::_log(const String &p_text) {
 		preview_log.remove_at(0);
 	}
 	preview_log_label->set_text(String("\n").join(preview_log));
+}
+
+// `& <BOX_ID>` (see STUDIO_SPEC.md, "Dialogue boxes"): the preview box switches frames for the lines after it.
+// DEFAULT, an image-less box or an unknown ID draws the code-drawn box. p_line_number 0: a reset, not logged.
+void StudioDialogueEditor::_apply_box(const String &p_id, int p_line_number) {
+	if (!dialogue_box_panel) {
+		return;
+	}
+	const String id = p_id.is_empty() ? String(StudioDialogueBoxes::DEFAULT_ID) : p_id.to_upper();
+	dialogue_box_panel->add_theme_style_override(SceneStringName(panel), StudioDialogueBoxes::style_for(id, box_default_style, EDSCALE));
+	if (p_line_number <= 0) {
+		return;
+	}
+	if (StudioDialogueBoxes::is_known(id)) {
+		_log(vformat(TTR("Line %d: dialogue box %s."), p_line_number, id));
+	} else {
+		_log(vformat(TTR("Line %d: no dialogue box \"%s\" in the Database; the default box is used."), p_line_number, id));
+	}
 }
 
 void StudioDialogueEditor::_clear_preview() {
@@ -1319,6 +1365,7 @@ void StudioDialogueEditor::_clear_preview() {
 	portrait_rect->set_texture(Ref<Texture2D>());
 	speaker_label->set_text(String());
 	_set_thought_style(false);
+	_apply_box(StudioDialogueBoxes::DEFAULT_ID, 0); // Every run starts on the code-drawn box.
 	text_label->set_text(TTR("Press Play / Restart to preview the script."));
 	text_label->set_visible_characters(-1);
 	next_button->set_disabled(true);
@@ -1364,6 +1411,14 @@ void StudioDialogueEditor::_play_from(int p_line, bool p_section) {
 		section_mode = true;
 		section_title = run_lines[p_line].strip_edges().substr(2).strip_edges();
 		run_pc = p_line + 1;
+		// The box a full run would have here: the last `& <BOX_ID>` line above the section.
+		for (int i = p_line - 1; i >= 0; i--) {
+			String box_id;
+			if (StudioDialogueBoxes::parse_directive(run_lines[i], box_id)) {
+				_apply_box(box_id, i + 1);
+				break;
+			}
+		}
 		_log(vformat(TTR("Playing section: %s (switches start at their Database defaults)."), section_title));
 	} else {
 		run_pc = 0;
@@ -1416,6 +1471,11 @@ void StudioDialogueEditor::_run_until_pause() {
 				return;
 			}
 			_log(vformat(TTR("Section: %s"), line.substr(2).strip_edges()));
+			continue;
+		}
+		String box_id;
+		if (StudioDialogueBoxes::parse_directive(line, box_id)) {
+			_apply_box(box_id, line_number);
 			continue;
 		}
 		if (line.begins_with("@set ")) {
@@ -2034,9 +2094,21 @@ StudioDialogueEditor::StudioDialogueEditor() {
 	notes_edit->set_v_size_flags(SIZE_EXPAND_FILL);
 	notes_box->add_child(notes_edit);
 
+	HBoxContainer *script_bar = memnew(HBoxContainer);
+	script_box->add_child(script_bar);
 	Label *script_hint = memnew(Label);
 	script_hint->set_text(TTRC("Script (double-click blank space for Dialogue Commands)"));
-	script_box->add_child(script_hint);
+	script_hint->set_h_size_flags(SIZE_EXPAND_FILL);
+	script_hint->set_clip_text(true);
+	script_bar->add_child(script_hint);
+	box_menu = memnew(MenuButton);
+	box_menu->set_text(TTRC("Dialogue Box"));
+	box_menu->set_flat(false);
+	box_menu->set_tooltip_text(TTRC("Insert an \"& <BOX_ID>\" line: the lines after it use that box (Database > Dialogue Boxes) until the next \"& <BOX_ID>\" line. Every dialogue starts on DEFAULT."));
+	box_menu->connect("about_to_popup", callable_mp(this, &StudioDialogueEditor::_box_menu_about_to_popup));
+	box_menu->get_popup()->connect(SceneStringName(id_pressed), callable_mp(this, &StudioDialogueEditor::_box_menu_id_pressed));
+	script_bar->add_child(box_menu);
+	StudioUiFx::watch_popup(box_menu->get_popup());
 	script_edit = memnew(TextEdit);
 	script_edit->set_v_size_flags(SIZE_EXPAND_FILL);
 	script_edit->set_placeholder(TTRC("@ Waking Up\n# Note: Nova is still half asleep.\nNova [Happy]: Good morning![WAIT60] Ready?\n@choice \"Yes\" -> set rm_ch01_ready = true"));
@@ -2070,19 +2142,15 @@ StudioDialogueEditor::StudioDialogueEditor() {
 	next_button->connect(SceneStringName(pressed), callable_mp(this, &StudioDialogueEditor::_next_pressed));
 	preview_buttons->add_child(next_button);
 
-	Ref<StyleBoxFlat> box_style;
-	box_style.instantiate();
-	box_style->set_bg_color(Color(0.05, 0.05, 0.12, 0.92));
-	box_style->set_border_color(Color(0.85, 0.85, 0.95));
-	box_style->set_border_width_all(2 * EDSCALE);
-	box_style->set_corner_radius_all(6 * EDSCALE);
-	box_style->set_content_margin_all(12 * EDSCALE);
-	PanelContainer *dialogue_box = memnew(PanelContainer);
-	dialogue_box->add_theme_style_override(SceneStringName(panel), box_style);
-	right->add_child(dialogue_box);
+	// The code-drawn box (shared with the Play tab and the Database preview); `& <BOX_ID>` lines swap in a
+	// 9-slice frame from the Database's Dialogue Boxes.
+	box_default_style = StudioDialogueBoxes::make_editor_default_style();
+	dialogue_box_panel = memnew(PanelContainer);
+	dialogue_box_panel->add_theme_style_override(SceneStringName(panel), box_default_style);
+	right->add_child(dialogue_box_panel);
 
 	HBoxContainer *box_row = memnew(HBoxContainer);
-	dialogue_box->add_child(box_row);
+	dialogue_box_panel->add_child(box_row);
 	portrait_atlas.instantiate();
 	portrait_rect = memnew(TextureRect);
 	portrait_rect->set_custom_minimum_size(Size2(PORTRAIT_CELL, PORTRAIT_CELL) * EDSCALE);
@@ -2139,6 +2207,7 @@ StudioDialogueEditor::StudioDialogueEditor() {
 
 	// Dialogue Commands popup: categories fold; double-click an entry (or select it and press Insert).
 	commands_dialog = memnew(AcceptDialog);
+	StudioUiFx::watch_popup(commands_dialog); // Fade / rise and the PopupOpen sound.
 	commands_dialog->set_title(TTRC("Dialogue Commands"));
 	commands_dialog->set_ok_button_text(TTRC("Insert"));
 	commands_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioDialogueEditor::_command_activated));

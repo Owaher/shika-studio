@@ -30,6 +30,7 @@
 
 #include "studio_problem_checker.h"
 
+#include "editor/plugins/studio_prop_motion.h"
 #include "editor/plugins/studio_scene3d_builder.h"
 
 #include "core/io/dir_access.h"
@@ -38,6 +39,7 @@
 #include "core/io/resource_loader.h"
 #include "core/object/callable_mp.h"
 #include "editor/plugins/studio_database_page.h"
+#include "editor/plugins/studio_dialogue_boxes.h"
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioDoors.
 #include "editor/plugins/studio_camera_director.h" // BASE_MARKER.
@@ -49,6 +51,7 @@
 #include "scene/gui/label.h"
 #include "scene/gui/tab_container.h"
 #include "scene/gui/tree.h"
+#include "scene/resources/texture.h"
 
 // Dialogue tags that aren't [Expression] changes (see STUDIO_SPEC.md, "Dialogue format decisions").
 static int _pc_chapter_of(const String &p_id);
@@ -514,6 +517,25 @@ static void _scan_events(Array &r_problems, const PackedStringArray &p_switches,
 	PackedStringArray doors_3d;
 	PackedStringArray all_markers; // Milestone 3: every Camera Angle Marker ID in a 3D scene or map.
 	_pc_collect_3d(doors_3d, all_markers);
+	// Transform Prop: every object ID in a scene or map (by kind), for events without a Preview Scene.
+	Dictionary all_object_kinds;
+	static const char *OBJECT_AREA_DIRS[] = { "res://scenes", "res://maps" };
+	for (const char *dir : OBJECT_AREA_DIRS) {
+		for (const String &area_path : _pc_files(dir, "json")) {
+			Dictionary area;
+			String area_error;
+			if (!_pc_read(area_path, area, area_error)) {
+				continue;
+			}
+			const Array objects = _pc_array(area, "objects");
+			for (int i = 0; i < objects.size(); i++) {
+				const String object_id = objects[i].get_type() == Variant::DICTIONARY ? _pc_string(objects[i], "id") : String();
+				if (!object_id.is_empty() && !all_object_kinds.has(object_id)) {
+					all_object_kinds[object_id] = _pc_string(objects[i], "kind");
+				}
+			}
+		}
+	}
 	for (const String &path : _pc_files("res://events", "json")) {
 		Dictionary data;
 		String error;
@@ -527,6 +549,7 @@ static void _scan_events(Array &r_problems, const PackedStringArray &p_switches,
 		const String preview_scene = _pc_string(data, "preview_scene");
 		bool has_preview = false;
 		PackedStringArray preview_markers;
+		Dictionary preview_object_kinds; // Object ID -> kind, for Transform Prop.
 		if (!preview_scene.is_empty()) {
 			Dictionary preview;
 			String preview_error;
@@ -537,6 +560,12 @@ static void _scan_events(Array &r_problems, const PackedStringArray &p_switches,
 			} else {
 				has_preview = true;
 				preview_markers = _pc_marker_ids(preview);
+				const Array preview_objects = _pc_array(preview, "objects");
+				for (int o = 0; o < preview_objects.size(); o++) {
+					if (preview_objects[o].get_type() == Variant::DICTIONARY) {
+						preview_object_kinds[_pc_string(preview_objects[o], "id")] = _pc_string(preview_objects[o], "kind");
+					}
+				}
 			}
 		}
 		Vector<String> open; // Block heads still waiting for their end.
@@ -580,6 +609,17 @@ static void _scan_events(Array &r_problems, const PackedStringArray &p_switches,
 				_pc_add(r_problems, false, vformat(TTR("Event %s, row %d: \"%s\" isn't a weather preset; it clears the weather."), id, i + 1, _pc_string(command, "preset")), "events", path, at);
 			} else if (cmd == "weather_3d" && !_pc_string(command, "color").is_empty() && !Color::html_is_valid(_pc_string(command, "color"))) {
 				_pc_add(r_problems, false, vformat(TTR("Event %s, row %d: weather color \"%s\" isn't a hex color; the preset's own is used."), id, i + 1, _pc_string(command, "color")), "events", path, at);
+			} else if (cmd == "transform_prop") {
+				// The event's Preview Scene when it has one, else any scene or map.
+				const String target = _pc_string(command, "target");
+				const Dictionary &kinds = has_preview ? preview_object_kinds : all_object_kinds;
+				if (target.is_empty()) {
+					_pc_add(r_problems, false, vformat(TTR("Event %s, row %d: Transform Prop has no object picked; it's skipped."), id, i + 1), "events", path, at);
+				} else if (!kinds.has(target)) {
+					_pc_add(r_problems, false, has_preview ? vformat(TTR("Event %s, row %d: Transform Prop's object \"%s\" isn't in the Preview Scene %s."), id, i + 1, target, preview_scene) : vformat(TTR("Event %s, row %d: no scene or map has an object \"%s\" for Transform Prop."), id, i + 1, target), "events", path, at);
+				} else if (!StudioPropMotion::is_movable_kind(String(kinds[target]))) {
+					_pc_add(r_problems, false, vformat(TTR("Event %s, row %d: \"%s\" is a %s; Transform Prop moves props, tiles and sprites (use Move for characters)."), id, i + 1, target, String(kinds[target])), "events", path, at);
+				}
 			} else if (cmd == "set_light" && (_pc_string(command, "target").is_empty() || !p_light_ids.has(_pc_string(command, "target")))) {
 				_pc_add(r_problems, false, vformat(TTR("Event %s, row %d: no scene or map has a light or god ray \"%s\"."), id, i + 1, _pc_string(command, "target")), "events", path, at);
 			} else if (cmd == "set_light" && command.get("change_ray", false).booleanize() && double(command.get("ray_opacity", -1)) > 1) {
@@ -595,8 +635,11 @@ static void _scan_events(Array &r_problems, const PackedStringArray &p_switches,
 				} else if (!has_preview && !all_markers.has(marker_id)) {
 					_pc_add(r_problems, true, vformat(TTR("Event %s, row %d: no 3D scene or map has a Camera Angle Marker %s."), id, i + 1, marker_id), "events", path, at);
 				}
-			} else if ((cmd == "sfx" || cmd == "cutscene" || (cmd == "music" && _pc_string(command, "action") != "fade_out")) && (_pc_string(command, "path").is_empty() || _pc_missing(_pc_string(command, "path")))) {
+			} else if ((cmd == "sfx" || cmd == "cutscene" || cmd == "show_image" || (cmd == "music" && _pc_string(command, "action") != "fade_out")) && (_pc_string(command, "path").is_empty() || _pc_missing(_pc_string(command, "path")))) {
 				_pc_add(r_problems, true, vformat(TTR("Event %s, row %d: %s file %s is missing."), id, i + 1, cmd, _pc_string(command, "path")), "events", path, at);
+			} else if (cmd == "emote" && !StudioDatabasePage::list_ids(StudioDatabasePage::REG_BALLOONS).has(_pc_string(command, "balloon"))) {
+				const String balloon = _pc_string(command, "balloon");
+				_pc_add(r_problems, true, vformat(TTR("Event %s, row %d: balloon \"%s\" isn't in Database > Balloons."), id, i + 1, balloon.is_empty() ? TTR("(none)") : balloon), "events", path, at);
 			}
 		}
 		if (!open.is_empty()) {
@@ -629,6 +672,7 @@ static bool _pc_has_key(const Dictionary &p_map, const String &p_key) {
 }
 
 static void _scan_dialogue(Array &r_problems, const Array &p_characters, const PackedStringArray &p_switches) {
+	const PackedStringArray box_ids = StudioDialogueBoxes::list_ids(); // DEFAULT and the registered boxes, uppercase.
 	for (const String &path : _pc_files("res://dialogue", "json")) {
 		Dictionary data;
 		String error;
@@ -647,6 +691,14 @@ static void _scan_dialogue(Array &r_problems, const Array &p_characters, const P
 			const String line = script[n].get_type() == Variant::STRING ? String(script[n]).strip_edges() : String();
 			const Dictionary at = _pc_at("line", n);
 			if (line.is_empty() || line.begins_with("#") || line.begins_with("@ ") || line.begins_with("@choice") || line == "@endif") {
+				continue;
+			}
+			// `& <BOX_ID>`: a renamed or deleted box isn't rewritten in scripts, so it's reported here.
+			String box_id;
+			if (StudioDialogueBoxes::parse_directive(line, box_id)) {
+				if (!box_ids.has(box_id)) {
+					_pc_add(r_problems, false, vformat(TTR("%s line %d: dialogue box %s isn't in the Database (Dialogue Boxes); the default box is used."), name, n + 1, box_id), "dialogue", path, at);
+				}
 				continue;
 			}
 			if (line.begins_with("@set ") || line.begins_with("@if ")) {
@@ -749,11 +801,11 @@ static void _scan_data(Array &r_problems, const Array &p_characters) {
 		}
 	}
 	// Stage 4D Part 2: Music, SFX, Custom Shaders and the Prop Library point at files.
-	const StudioDatabasePage::Registry registries[] = { StudioDatabasePage::REG_MUSIC, StudioDatabasePage::REG_SFX, StudioDatabasePage::REG_SHADERS, StudioDatabasePage::REG_PROPS };
-	const char *registry_files[] = { "res://data/music.json", "res://data/sfx.json", "res://data/shaders.json", "res://data/prop_library.json" };
-	for (int r = 0; r < 4; r++) {
+	const StudioDatabasePage::Registry registries[] = { StudioDatabasePage::REG_MUSIC, StudioDatabasePage::REG_SFX, StudioDatabasePage::REG_SHADERS, StudioDatabasePage::REG_PROPS, StudioDatabasePage::REG_BALLOONS };
+	const char *registry_files[] = { "res://data/music.json", "res://data/sfx.json", "res://data/shaders.json", "res://data/prop_library.json", "res://data/balloons.json" };
+	for (int r = 0; r < 5; r++) {
 		const Array rows = StudioDatabasePage::list_entries(registries[r]);
-		const String key = registries[r] == StudioDatabasePage::REG_PROPS ? "texture" : "path";
+		const String key = registries[r] == StudioDatabasePage::REG_PROPS ? "texture" : (registries[r] == StudioDatabasePage::REG_BALLOONS ? "texture_path" : "path");
 		for (int i = 0; i < rows.size(); i++) {
 			const Dictionary row = rows[i];
 			const String id = _pc_string(row, "id");
@@ -776,6 +828,44 @@ static void _scan_data(Array &r_problems, const Array &p_characters) {
 			}
 		}
 	}
+	// Dialogue boxes: an empty image is the code-drawn box; a set one must load and fit its slices.
+	{
+		const char *boxes_file = "res://data/dialogue_boxes.json";
+		const Array rows = StudioDatabasePage::list_entries(StudioDatabasePage::REG_DIALOGUE_BOXES);
+		PackedStringArray seen;
+		for (int i = 0; i < rows.size(); i++) {
+			const Dictionary row = rows[i];
+			const String id = _pc_string(row, "id");
+			Dictionary where;
+			where["registry"] = int(StudioDatabasePage::REG_DIALOGUE_BOXES);
+			where["entry_id"] = id;
+			if (!StudioDialogueBoxes::is_valid_id(id)) {
+				_pc_add(r_problems, false, vformat(TTR("Dialogue box %s: IDs are UPPERCASE letters, digits and _ (scripts write \"& %s\")."), id, id.to_upper()), "database", boxes_file, where);
+			} else if (seen.has(id)) {
+				_pc_add(r_problems, false, vformat(TTR("Dialogue box %s is listed more than once; scripts use the first."), id), "database", boxes_file, where);
+			}
+			seen.push_back(id);
+			const String image = _pc_string(row, "image").strip_edges();
+			if (image.is_empty()) {
+				continue;
+			}
+			if (_pc_missing(image) || !ResourceLoader::exists(image, "Texture2D")) {
+				_pc_add(r_problems, false, vformat(TTR("Dialogue box %s: image %s is missing; the code-drawn box is used."), id, image), "database", boxes_file, where);
+				continue;
+			}
+			const Ref<Texture2D> texture = ResourceLoader::load(image, "Texture2D");
+			if (texture.is_null()) {
+				continue;
+			}
+			const auto slice = [&](const char *p_key) {
+				const Variant value = row.get(p_key, StudioDialogueBoxes::DEFAULT_SLICE);
+				return (value.get_type() == Variant::INT || value.get_type() == Variant::FLOAT) ? double(value) : double(StudioDialogueBoxes::DEFAULT_SLICE);
+			};
+			if (slice("slice_left") + slice("slice_right") >= texture->get_width() || slice("slice_top") + slice("slice_bottom") >= texture->get_height()) {
+				_pc_add(r_problems, false, vformat(TTR("Dialogue box %s: its slices don't fit the %dx%d image, so it can't stretch cleanly."), id, texture->get_width(), texture->get_height()), "database", boxes_file, where);
+			}
+		}
+	}
 	Dictionary cutscenes;
 	if (FileAccess::exists("res://data/cutscenes.json") && _pc_read("res://data/cutscenes.json", cutscenes, error)) {
 		const Array rows = _pc_array(cutscenes, "cutscenes");
@@ -785,6 +875,10 @@ static void _scan_data(Array &r_problems, const Array &p_characters) {
 				_pc_add(r_problems, false, vformat(TTR("Cutscene settings for %s, which is missing."), video), "cutscenes", "res://data/cutscenes.json");
 			}
 		}
+	}
+	const String start = StudioAreas::get_start();
+	if (!start.is_empty() && !FileAccess::exists(start)) {
+		_pc_add(r_problems, false, vformat(TTR("The starting spawn %s is missing; New Game begins at the first area instead. Right-click a scene or map and choose Set as Starting Spawn."), start), "database", "res://data/config.json");
 	}
 	// Files in res://data that can't be read at all.
 	for (const String &path : _pc_files("res://data", "json")) {

@@ -19,11 +19,14 @@
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc::list_pools().
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioAreas.
 #include "editor/plugins/studio_folder_tree.h"
+#include "editor/plugins/studio_lighting_presets.h"
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_prop_viewport.h"
 #include "editor/plugins/studio_scene3d_builder.h"
 #include "editor/plugins/studio_snap_choice.h"
+#include "editor/settings/editor_settings.h"
 #include "editor/plugins/studio_tiles_3d.h"
+#include "editor/plugins/studio_ui_fx.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
@@ -84,7 +87,7 @@ static constexpr int MASK_TRANSFORM = MASK_NAMED | CLS_BIT(CLS_CAMERA);
 
 // The inspector, one row per field. Scene, environment and fog fields always show; item fields show for
 // the item classes in their mask. Target: 0 scene, 1 environment, 2 fog, 3 selected item, 4 the floor
-// texture. Type: 0 text, 1 number, 2 integer, 3 check, 4 color, 5 option ("value:Label,..."), 6 vector,
+// texture, 5 sky, 6 glow. Type: 0 text, 1 number, 2 integer, 3 check, 4 color, 5 option ("value:Label,..."), 6 vector,
 // 7 file path ("video" in the options for .ogv), 8 event, 9 project dropdown ("switch", "pool" or
 // "mood"), 10 two numbers.
 struct StudioScene3DFieldRow {
@@ -107,6 +110,7 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 0, "sprite_sheet", TTRC("Sprite Sheet"), 5, 0, 0, 0, "auto:Auto,side:Side Scroll Sheet,rpg:RPG Sheet", 0 },
 	{ 0, "walk_speed", TTRC("Walk Speed (m/s)"), 1, 0.1, 50, 0.1, "", 0 },
 	{ 0, "floor_height", TTRC("Floor Height (m)"), 1, -1000, 1000, 0.05, "", 0 },
+	{ 0, "character_shadows", TTRC("Character Shadows"), 3, 0, 0, 0, "", 0 },
 	{ 0, "weather_preset", TTRC("Weather"), 5, 0, 0, 0, "none:None,snow:Snow,rain:Rain,dust_motes:Dust Motes,leaves:Leaves,embers:Embers,ash:Ash,fireflies:Fireflies,wind_streaks:Wind Streaks", 0 },
 	{ 0, "weather_intensity", TTRC("Weather Intensity"), 1, 0, 3, 0.05, "", 0 },
 	{ 0, "camera_follow_player", TTRC("Camera Follows Player"), 3, 0, 0, 0, "", 0 },
@@ -130,6 +134,16 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 2, "density", TTRC("Fog Density"), 1, 0, 1, 0.001, "", 0 },
 	{ 2, "start", TTRC("Fog Start"), 1, 0, 500, 0.5, "", 0 },
 	{ 2, "end", TTRC("Fog End"), 1, 0, 1000, 0.5, "", 0 },
+	{ 5, "enabled", TTRC("Sky"), 3, 0, 0, 0, "", 0 },
+	{ 5, "top_color", TTRC("Sky Top"), 4, 0, 0, 0, "", 0 },
+	{ 5, "horizon_color", TTRC("Sky Horizon"), 4, 0, 0, 0, "", 0 },
+	{ 5, "ground_color", TTRC("Sky Ground"), 4, 0, 0, 0, "", 0 },
+	{ 5, "energy", TTRC("Sky Energy"), 1, 0, 16, 0.05, "", 0 },
+	{ 6, "enabled", TTRC("Glow"), 3, 0, 0, 0, "", 0 },
+	{ 6, "intensity", TTRC("Glow Intensity"), 1, 0, 8, 0.05, "", 0 },
+	{ 6, "strength", TTRC("Glow Strength"), 1, 0, 2, 0.05, "", 0 },
+	{ 6, "bloom", TTRC("Glow Bloom"), 1, 0, 1, 0.01, "", 0 },
+	{ 6, "hdr_threshold", TTRC("Glow Threshold"), 1, 0, 4, 0.05, "", 0 },
 	{ 3, "name", TTRC("Name"), 0, 0, 0, 0, "", MASK_NAMED },
 	{ 3, "id", TTRC("ID"), 0, 0, 0, 0, "", CLS_BIT(CLS_MARKER) | MASK_LIGHTS },
 	{ 3, "prop_id", TTRC("Prop ID"), 0, 0, 0, 0, "", CLS_BIT(CLS_PROP) },
@@ -162,6 +176,7 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 3, "transition_video", TTRC("Transition Video"), 7, 0, 0, 0, "video", CLS_BIT(CLS_TRIGGER) },
 	{ 3, "condition_switch", TTRC("Only When Switch"), 9, 0, 0, 0, "switch", MASK_CONDITION },
 	{ 3, "condition_state", TTRC("Switch Is"), 5, 0, 0, 0, "on:On,off:Off", MASK_CONDITION },
+	{ 3, "opacity", TTRC("Opacity"), 1, 0, 1, 0.05, "", CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TILE) | CLS_BIT(CLS_CROWD) },
 	{ 3, "position", TTRC("Position"), 6, -1000, 1000, 0.01, "", MASK_TRANSFORM },
 	{ 3, "rotation_deg", TTRC("Rotation"), 6, -360, 360, 0.1, "", MASK_TRANSFORM },
 	{ 3, "scale", TTRC("Scale"), 6, 0.01, 100, 0.01, "", CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TILE) },
@@ -265,6 +280,10 @@ Dictionary StudioScene3DEditor::_target_dict(Target p_target) const {
 			return scene.get("environment", Dictionary());
 		case T_FOG:
 			return Dictionary(scene.get("environment", Dictionary())).get("fog", Dictionary());
+		case T_SKY:
+			return Dictionary(scene.get("environment", Dictionary())).get("sky", Dictionary());
+		case T_GLOW:
+			return Dictionary(scene.get("environment", Dictionary())).get("glow", Dictionary());
 		case T_FLOOR:
 			return scene.has("floor_texture") ? Dictionary(scene["floor_texture"]) : StudioTiles::default_floor_texture();
 		default:
@@ -478,6 +497,7 @@ void StudioScene3DEditor::_open_file(const String &p_path) {
 	scene = normalize(info);
 	loaded_path = p_path;
 	scene_open = true;
+	camera_target_id = String();
 	undo_stack.clear();
 	redo_stack.clear();
 	last_undo_key = String();
@@ -510,6 +530,7 @@ void StudioScene3DEditor::_close_scene() {
 	scene_open = false;
 	scene = Dictionary();
 	loaded_path = String();
+	camera_target_id = String();
 	selection.clear();
 	sel_type = SEL_NONE;
 	sel_index = -1;
@@ -591,6 +612,7 @@ void StudioScene3DEditor::_new_confirmed() {
 	scene = area_kind == "map" ? default_map(id, id) : default_scene(id, id);
 	scene["created"] = StudioFolders::now(); // For the Most Recent sort.
 	selected_folder = String();
+	camera_target_id = String();
 	loaded_path = String();
 	scene_open = true;
 	undo_stack.clear();
@@ -644,6 +666,7 @@ void StudioScene3DEditor::_convert_confirmed() {
 		id = vformat("%s_3d_%d", base, n);
 	}
 	scene = convert_from_2d(source, id);
+	camera_target_id = String();
 	scene["created"] = StudioFolders::now();
 	selected_folder = String();
 	loaded_path = String();
@@ -791,12 +814,29 @@ void StudioScene3DEditor::_update_selection_box() {
 	gizmo.update();
 }
 
+void StudioScene3DEditor::_track_camera_target() {
+	if (sel_type == SEL_CAMERA) {
+		camera_target_id = String();
+	} else if (sel_type == SEL_MARKER) {
+		const Dictionary marker = _item(SEL_MARKER, sel_index);
+		if (!marker.is_empty()) {
+			camera_target_id = marker.get("id", String());
+		}
+	}
+}
+
+Dictionary StudioScene3DEditor::_active_camera() const {
+	const Dictionary marker = find_marker(scene, camera_target_id);
+	return marker.is_empty() ? Dictionary(_camera()) : marker; // A deleted marker falls back.
+}
+
 void StudioScene3DEditor::_apply_camera_mode() {
+	_track_camera_target(); // A selected marker may have been renamed or restored by undo.
 	if (!camera_mode) {
 		viewport->clear_camera_override();
 		return;
 	}
-	const Dictionary item = sel_type == SEL_MARKER ? _item(SEL_MARKER, sel_index) : _camera();
+	const Dictionary item = _active_camera();
 	viewport->set_camera_override(item_transform(item), double(item.get("fov", 30.0)));
 }
 
@@ -806,7 +846,7 @@ void StudioScene3DEditor::_set_camera_mode(bool p_camera_mode) {
 	free_roam_button->set_pressed_no_signal(!camera_mode);
 	_update_aspect();
 	_rebuild_world();
-	_set_status(camera_mode ? TTR("Camera Mode: rendering through the scene camera (or the selected Camera Angle Marker).") : TTR("Free Roam Mode: hold the right mouse button and use W A S D, Q / E and Shift to fly."));
+	_set_status(camera_mode ? TTR("Camera Mode: rendering through the last selected camera or Camera Angle Marker.") : TTR("Free Roam Mode: hold the right mouse button and use W A S D, Q / E and Shift to fly."));
 }
 
 void StudioScene3DEditor::_update_aspect() {
@@ -827,6 +867,7 @@ void StudioScene3DEditor::_set_selection(const Vector<Vector2i> &p_items) {
 	selected_folder = String();
 	sel_type = selection.is_empty() ? SEL_NONE : SelectionType(selection[selection.size() - 1].x);
 	sel_index = selection.is_empty() ? -1 : selection[selection.size() - 1].y;
+	_track_camera_target();
 	_sync_tree_selection();
 	_fill_fields();
 	_update_selection_box();
@@ -881,7 +922,7 @@ void StudioScene3DEditor::_box_select() {
 	const Camera3D *cam = viewport->get_camera();
 	Vector<Vector2i> items = marquee_additive ? selection : Vector<Vector2i>();
 	auto consider = [&](SelectionType p_type, int p_index) {
-		if (_is_locked(p_type, p_index)) {
+		if (_is_locked(p_type, p_index) || _viewport_skips(p_type, p_index)) {
 			return;
 		}
 		const AABB box = _world_bounds(p_type, p_index);
@@ -936,8 +977,8 @@ bool StudioScene3DEditor::_pick(const Point2 &p_pos, SelectionType &r_type, int 
 	real_t best = Math::INF;
 	bool found = false;
 	auto test_box = [&](const Transform3D &p_xf, const AABB &p_box, SelectionType p_type, int p_index) {
-		if (_is_locked(p_type, p_index)) {
-			return; // Clicks go through locked items.
+		if (_is_locked(p_type, p_index) || _viewport_skips(p_type, p_index)) {
+			return; // Clicks go through locked items, and through tiles while Lock Tiles is on.
 		}
 		const Transform3D inverse = p_xf.affine_inverse();
 		Vector3 clip;
@@ -967,6 +1008,9 @@ bool StudioScene3DEditor::_pick(const Point2 &p_pos, SelectionType &r_type, int 
 	const Array markers = _camera().get("markers", Array());
 	for (int i = 0; i < markers.size(); i++) {
 		const Dictionary marker = markers[i];
+		if (camera_mode && !camera_target_id.is_empty() && String(marker.get("id", "")) == camera_target_id) {
+			continue; // The view is inside this marker's box; it would take every click.
+		}
 		test_box(item_transform(marker), AABB(Vector3(-0.3, -0.25, -0.3), Vector3(0.6, 0.5, 0.6)), SEL_MARKER, i);
 	}
 	if (!camera_mode) {
@@ -1064,12 +1108,22 @@ void StudioScene3DEditor::_viewport_input(const Ref<InputEvent> &p_event) {
 		}
 		return;
 	}
-	// Tab is a focus key in the GUI, so the viewport takes it here before the shortcut pass.
-	Ref<InputEventKey> key = p_event;
-	if (key.is_valid() && key->is_pressed() && !key->is_echo() && key->get_keycode() == Key::TAB && !key->is_command_or_control_pressed() && !viewport->is_flying()) {
-		_set_camera_mode(!camera_mode);
-		viewport->accept_event();
+}
+
+void StudioScene3DEditor::input(const Ref<InputEvent> &p_event) {
+	const Ref<InputEventKey> key = p_event;
+	if (key.is_null() || key->get_keycode() != Key::TAB || key->is_command_or_control_pressed() || key->is_alt_pressed() || !is_visible_in_tree() || StudioGizmo3D::text_field_has_focus(get_viewport())) {
+		return;
 	}
+	// Ours when focus is here (or nowhere) or the mouse is over the editor; other docks keep their Tab.
+	const Control *focus = get_viewport()->gui_get_focus_owner();
+	if (focus && focus != this && !is_ancestor_of(focus) && !get_global_rect().has_point(get_global_mouse_position())) {
+		return;
+	}
+	if (key->is_pressed() && !key->is_echo() && scene_open && !viewport->is_flying()) {
+		_set_camera_mode(!camera_mode);
+	}
+	get_viewport()->set_input_as_handled(); // Held Tab never walks the buttons.
 }
 
 void StudioScene3DEditor::shortcut_input(const Ref<InputEvent> &p_event) {
@@ -1120,8 +1174,6 @@ void StudioScene3DEditor::shortcut_input(const Ref<InputEvent> &p_event) {
 		_frame_selection();
 	} else if (code == Key::END) {
 		_snap_to_floor();
-	} else if (code == Key::TAB) {
-		_set_camera_mode(!camera_mode);
 	} else {
 		handled = false;
 	}
@@ -1149,9 +1201,10 @@ StudioGizmo3D::State StudioScene3DEditor::gizmo_get_state() const {
 		state.extent = state.size;
 	} else {
 		state.size = get_vec3(item, "scale", Vector3(1, 1, 1));
-		state.extent = _object_bounds(item).size * state.size;
+		const AABB bounds = _object_bounds(item);
+		state.extent = bounds.size * state.size;
+		state.center_offset = bounds.get_center() * state.size;
 		state.relative = true;
-		state.centered = false;
 	}
 	return state;
 }
@@ -1166,7 +1219,8 @@ static Vector3 _basis_degrees(const Basis &p_basis) {
 }
 
 // The primary item takes the gizmo's state; the rest of the selection follows: Move adds the same offset,
-// Rotate turns them about the primary's position, Scale multiplies each one's own scale or size in place.
+// Rotate turns them about the primary's position, Scale multiplies each one's own scale or size and anchors
+// each one's end opposite the dragged handle (its centre with Alt).
 void StudioScene3DEditor::gizmo_set_state(const StudioGizmo3D::State &p_state) {
 	const StudioGizmo3D::Mode mode = gizmo.get_mode();
 	const Vector3 offset = p_state.position - group_start_state.position;
@@ -1205,7 +1259,19 @@ void StudioScene3DEditor::gizmo_set_state(const StudioGizmo3D::State &p_state) {
 			const Vector3 start_size = group_start_state.size;
 			const Vector3 ratio(p_state.size.x / MAX(start_size.x, 0.0001), p_state.size.y / MAX(start_size.y, 0.0001), p_state.size.z / MAX(start_size.z, 0.0001));
 			const Vector3 own = get_vec3(start_item, size_key, size_key == "size" ? Vector3(1, 2, 1) : Vector3(1, 1, 1));
-			set_vec3(item, size_key, (own * ratio).maxf(0.01));
+			const Vector3 resized = (own * ratio).maxf(0.01);
+			StudioGizmo3D::State follower;
+			follower.position = start_position;
+			follower.rotation_deg = get_vec3(start_item, "rotation_deg");
+			if (size_key == "size") {
+				follower.extent = own;
+			} else {
+				const AABB bounds = _object_bounds(start_item);
+				follower.extent = bounds.size * own;
+				follower.center_offset = bounds.get_center() * own;
+			}
+			set_vec3(item, size_key, resized);
+			set_vec3(item, "position", gizmo.resize_position(follower, Vector3(resized.x / MAX(own.x, 0.0001), resized.y / MAX(own.y, 0.0001), resized.z / MAX(own.z, 0.0001))));
 		}
 	}
 	// Trigger volumes attached to a moved object (attach_to) move by the same amount, unless selected too.
@@ -1298,8 +1364,9 @@ void StudioScene3DEditor::_marker_from_view() {
 	Dictionary camera = _camera();
 	Array markers = camera.get("markers", Array());
 	const int number = markers.size() + 1;
-	const Transform3D from = camera_mode ? item_transform(camera) : viewport->get_camera_transform();
-	Dictionary marker = default_marker(vformat("marker_%d", number), from, double(camera.get("fov", 30.0)));
+	const Dictionary active = _active_camera();
+	const Transform3D from = camera_mode ? item_transform(active) : viewport->get_camera_transform();
+	Dictionary marker = default_marker(vformat("marker_%d", number), from, double((camera_mode ? active : camera).get("fov", 30.0)));
 	marker["name"] = vformat(TTR("Angle %d"), number);
 	markers.push_back(marker);
 	camera["markers"] = markers;
@@ -1544,16 +1611,40 @@ void StudioScene3DEditor::_menu_id_pressed(int p_id) {
 void StudioScene3DEditor::_fold_toggled(bool p_pressed, int p_section) {
 	Button *button = p_section == 0 ? scene_fold_button : (p_section == 1 ? environment_fold_button : palette_fold_button);
 	Control *frame = p_section == 0 ? scene_frame : (p_section == 1 ? environment_frame : palette_frame);
-	frame->set_visible(p_pressed);
-	button->set_text(String::utf8(p_pressed ? "▾ " : "▸ ") + (p_section == 0 ? TTR("Scene Settings") : (p_section == 1 ? TTR("Environment & Fog") : TTR("Tileset Palette"))));
+	StudioUiFx::animate_panel_reveal(frame, p_pressed); // A short fade (instant while the editor is built).
+	button->set_text(String::utf8(p_pressed ? "▾ " : "▸ ") + (p_section == 0 ? TTR("Scene Settings") : (p_section == 1 ? TTR("Environment & Lighting") : TTR("Tileset Palette"))));
 }
 
 // ---------------------------------------------------------------------------------------------
+// Lock Tiles: floor and wall tiles stay put while props, lights and triggers on top of them are picked.
+
+bool StudioScene3DEditor::_viewport_skips(SelectionType p_type, int p_index) const {
+	if (p_type != SEL_OBJECT || !lock_tiles_button || !lock_tiles_button->is_pressed() || tile_stamp_button->is_pressed()) {
+		return false;
+	}
+	return String(_item(SEL_OBJECT, p_index).get("kind", "")) == "tile_3d";
+}
+
+void StudioScene3DEditor::_lock_tiles_toggled(bool p_pressed) {
+	if (EditorSettings::get_singleton()) {
+		EditorSettings::get_singleton()->set_project_metadata("studio_scene3d", "lock_tiles", p_pressed);
+	}
+	_update_lock_tiles_button();
+	_set_status(p_pressed ? TTR("Lock Tiles on: viewport clicks pass through tiles (the hierarchy still selects them).") : TTR("Lock Tiles off: tiles can be clicked and moved in the viewport."));
+}
+
+void StudioScene3DEditor::_update_lock_tiles_button() {
+	const bool stamping = tile_stamp_button && tile_stamp_button->is_pressed();
+	lock_tiles_button->set_disabled(stamping);
+	lock_tiles_button->set_tooltip_text(stamping ? TTR("Bypassed while Tile Stamp is on.") : TTR("Viewport clicks and box selects pass through placed tiles, so props, lights and triggers on them are easy to pick. Tiles can still be selected in the Scene Hierarchy."));
+}
+
 // Tile stamping: with Tile Stamp on, a click or drag paints the palette's tile on a tile-sized grid
 // (replacing what's in the cell) and Ctrl erases. One stroke is one undo step.
 
 void StudioScene3DEditor::_stamp_toggled(bool p_pressed) {
 	_end_stroke();
+	_update_lock_tiles_button();
 	if (!p_pressed) {
 		_set_status(TTR("Tile Stamp off."));
 		return;
@@ -2167,6 +2258,255 @@ static void _set_inputs_enabled(Node *p_node, bool p_enabled) {
 	}
 }
 
+// ---------------------------------------------------------------------------------------------
+// Lighting presets (see STUDIO_SPEC.md, "Lighting presets").
+
+static Button *_tool_button(const char *p_label, const char *p_tooltip); // Defined with the layout below.
+
+void StudioScene3DEditor::_build_preset_bar() {
+	Label *label = memnew(Label);
+	label->set_text(TTRC("Lighting Preset"));
+	environment_grid->add_child(label);
+	HBoxContainer *pick_row = memnew(HBoxContainer);
+	pick_row->set_h_size_flags(SIZE_EXPAND_FILL);
+	preset_option = memnew(OptionButton);
+	preset_option->set_h_size_flags(SIZE_EXPAND_FILL);
+	preset_option->set_clip_text(true);
+	preset_option->set_tooltip_text(TTRC("Built-in presets come first and can't be changed. Your own are saved in res://data/lighting_presets.json."));
+	preset_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioScene3DEditor::_update_preset_buttons).unbind(1));
+	pick_row->add_child(preset_option);
+	preset_apply_button = _tool_button(TTRC("Apply"), TTRC("Set this scene's background, sky, ambient light, fog and glow, and the first Sun's angle, colour, energy and shadows, from the preset (adds a Sun if there's none). Ctrl+Z undoes it."));
+	preset_apply_button->connect(SceneStringName(pressed), callable_mp(this, &StudioScene3DEditor::_preset_apply_pressed));
+	pick_row->add_child(preset_apply_button);
+	environment_grid->add_child(pick_row);
+
+	environment_grid->add_child(memnew(Control));
+	HFlowContainer *manage_row = memnew(HFlowContainer);
+	manage_row->set_h_size_flags(SIZE_EXPAND_FILL);
+	Button *save_button = _tool_button(TTRC("Save Current as Preset..."), TTRC("Save this scene's environment and first Sun as a new preset in res://data/lighting_presets.json."));
+	save_button->connect(SceneStringName(pressed), callable_mp(this, &StudioScene3DEditor::_preset_save_pressed));
+	manage_row->add_child(save_button);
+	preset_overwrite_button = _tool_button(TTRC("Overwrite"), TTRC("Replace the selected preset with this scene's current lighting. Only for your own presets."));
+	preset_overwrite_button->connect(SceneStringName(pressed), callable_mp(this, &StudioScene3DEditor::_preset_overwrite_pressed));
+	manage_row->add_child(preset_overwrite_button);
+	preset_rename_button = _tool_button(TTRC("Rename..."), TTRC("Rename the selected preset. Only for your own presets."));
+	preset_rename_button->connect(SceneStringName(pressed), callable_mp(this, &StudioScene3DEditor::_preset_rename_pressed));
+	manage_row->add_child(preset_rename_button);
+	preset_delete_button = _tool_button(TTRC("Delete..."), TTRC("Delete the selected preset. Scenes that used it keep their lighting. Only for your own presets."));
+	preset_delete_button->connect(SceneStringName(pressed), callable_mp(this, &StudioScene3DEditor::_preset_delete_pressed));
+	manage_row->add_child(preset_delete_button);
+	environment_grid->add_child(manage_row);
+
+	preset_name_dialog = memnew(ConfirmationDialog);
+	preset_name_edit = memnew(LineEdit);
+	preset_name_edit->set_placeholder(TTRC("Preset name"));
+	preset_name_dialog->add_child(preset_name_edit);
+	preset_name_dialog->register_text_enter(preset_name_edit);
+	preset_name_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioScene3DEditor::_preset_name_confirmed));
+	add_child(preset_name_dialog);
+	preset_confirm_dialog = memnew(ConfirmationDialog);
+	preset_confirm_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioScene3DEditor::_preset_confirm_confirmed));
+	add_child(preset_confirm_dialog);
+
+	_refresh_presets();
+}
+
+void StudioScene3DEditor::_refresh_presets(const String &p_select_id) {
+	if (!preset_option) {
+		return;
+	}
+	String problem;
+	const Array presets = StudioLightingPresets::list(&problem);
+	preset_option->clear();
+	preset_ids.clear();
+	int select = 0;
+	for (int i = 0; i < presets.size(); i++) {
+		const Dictionary preset = presets[i];
+		const String id = preset.get("id", "");
+		const String name = preset.get("name", id);
+		preset_option->add_item(bool(preset.get("builtin", false)) ? vformat(TTR("%s (built-in)"), name) : name);
+		preset_ids.push_back(id);
+		if (id == p_select_id) {
+			select = i;
+		}
+	}
+	if (!presets.is_empty()) {
+		preset_option->select(select);
+	}
+	if (!problem.is_empty()) {
+		_set_status(vformat(TTR("Your lighting presets weren't loaded: %s"), problem));
+	}
+	_update_preset_buttons();
+}
+
+String StudioScene3DEditor::_selected_preset_id() const {
+	if (!preset_option) {
+		return String();
+	}
+	const int index = preset_option->get_selected();
+	return index >= 0 && index < preset_ids.size() ? preset_ids[index] : String();
+}
+
+void StudioScene3DEditor::_update_preset_buttons() {
+	if (!preset_option) {
+		return;
+	}
+	const String id = _selected_preset_id();
+	const bool custom = !id.is_empty() && !StudioLightingPresets::is_builtin(id);
+	preset_apply_button->set_disabled(!scene_open || id.is_empty());
+	preset_overwrite_button->set_disabled(!scene_open || !custom);
+	preset_rename_button->set_disabled(!custom);
+	preset_delete_button->set_disabled(!custom);
+}
+
+void StudioScene3DEditor::_preset_apply_pressed() {
+	const String id = _selected_preset_id();
+	const Dictionary preset = StudioLightingPresets::find(id);
+	if (!scene_open || preset.is_empty()) {
+		return;
+	}
+	const int lights_before = _array("lights").size();
+	_push_undo(String()); // Its own undo step.
+	StudioLightingPresets::apply(scene, preset);
+	const bool added_sun = _array("lights").size() != lights_before;
+	_after_edit(added_sun);
+	_set_status(added_sun ? vformat(TTR("Applied the lighting preset %s and added a Sun. Ctrl+Z undoes it."), String(preset.get("name", id))) : vformat(TTR("Applied the lighting preset %s. Ctrl+Z undoes it."), String(preset.get("name", id))));
+	StudioUiFx::show_toast(this, vformat(TTR("Lighting preset %s applied."), String(preset.get("name", id))), StudioUiFx::TOAST_SUCCESS);
+	StudioUiFx::play_sfx(StudioUiFx::SFX_BUTTON_CLICK);
+}
+
+void StudioScene3DEditor::_preset_save_pressed() {
+	if (!scene_open) {
+		_set_status(TTR("Open a scene first: a preset is saved from its lighting."));
+		return;
+	}
+	preset_renaming = false;
+	preset_name_dialog->set_title(TTR("Save Current as Preset"));
+	preset_name_dialog->set_ok_button_text(TTR("Save"));
+	preset_name_edit->set_text(String());
+	preset_name_dialog->popup_centered(Size2(360, 0) * EDSCALE);
+	preset_name_edit->grab_focus();
+}
+
+void StudioScene3DEditor::_preset_rename_pressed() {
+	const String id = _selected_preset_id();
+	if (id.is_empty() || StudioLightingPresets::is_builtin(id)) {
+		return;
+	}
+	preset_renaming = true;
+	preset_name_dialog->set_title(TTR("Rename Preset"));
+	preset_name_dialog->set_ok_button_text(TTR("Rename"));
+	preset_name_edit->set_text(String(StudioLightingPresets::find(id).get("name", id)));
+	preset_name_dialog->popup_centered(Size2(360, 0) * EDSCALE);
+	preset_name_edit->grab_focus();
+	preset_name_edit->select_all();
+}
+
+void StudioScene3DEditor::_preset_overwrite_pressed() {
+	const String id = _selected_preset_id();
+	if (!scene_open || id.is_empty() || StudioLightingPresets::is_builtin(id)) {
+		return;
+	}
+	preset_deleting = false;
+	preset_confirm_dialog->set_title(TTR("Overwrite Preset"));
+	preset_confirm_dialog->set_ok_button_text(TTR("Overwrite"));
+	preset_confirm_dialog->set_text(vformat(TTR("Replace the preset \"%s\" with this scene's current lighting?"), String(StudioLightingPresets::find(id).get("name", id))));
+	preset_confirm_dialog->popup_centered();
+}
+
+void StudioScene3DEditor::_preset_delete_pressed() {
+	const String id = _selected_preset_id();
+	if (id.is_empty() || StudioLightingPresets::is_builtin(id)) {
+		return;
+	}
+	preset_deleting = true;
+	preset_confirm_dialog->set_title(TTR("Delete Preset"));
+	preset_confirm_dialog->set_ok_button_text(TTR("Delete"));
+	preset_confirm_dialog->set_text(vformat(TTR("Delete the preset \"%s\"? Scenes that used it keep their lighting."), String(StudioLightingPresets::find(id).get("name", id))));
+	preset_confirm_dialog->popup_centered();
+}
+
+void StudioScene3DEditor::_preset_name_confirmed() {
+	const String name = preset_name_edit->get_text().strip_edges();
+	if (name.is_empty()) {
+		EditorNode::get_singleton()->show_warning(TTR("Give the preset a name."));
+		return;
+	}
+	String problem;
+	Array user = StudioLightingPresets::load_user(&problem);
+	if (!problem.is_empty()) {
+		// Writing now would replace the unreadable file and lose its presets.
+		EditorNode::get_singleton()->show_warning(vformat(TTR("%s\nFix or remove the file, then try again."), problem), TTR("Preset Not Saved"));
+		return;
+	}
+	for (int i = 0; i < user.size(); i++) {
+		const Dictionary other = user[i];
+		const bool same = preset_renaming && String(other.get("id", "")) == _selected_preset_id();
+		if (!same && String(other.get("name", "")).to_lower() == name.to_lower()) {
+			EditorNode::get_singleton()->show_warning(vformat(TTR("There's already a preset called \"%s\". Pick another name, or select it and use Overwrite."), name));
+			return;
+		}
+	}
+	String select_id;
+	if (preset_renaming) {
+		select_id = _selected_preset_id();
+		for (int i = 0; i < user.size(); i++) {
+			Dictionary preset = user[i];
+			if (String(preset.get("id", "")) == select_id) {
+				preset["name"] = name; // The ID stays, so nothing that names it changes.
+			}
+		}
+	} else {
+		if (!scene_open) {
+			return;
+		}
+		select_id = StudioLightingPresets::make_id(name, user);
+		user.push_back(StudioLightingPresets::capture(scene, select_id, name));
+	}
+	const String error = StudioLightingPresets::write_user(user);
+	if (!error.is_empty()) {
+		EditorNode::get_singleton()->show_warning(error, TTR("Preset Not Saved"));
+		return;
+	}
+	_refresh_presets(select_id);
+	_set_status(preset_renaming ? vformat(TTR("Renamed the preset to %s."), name) : vformat(TTR("Saved the lighting preset %s to %s."), name, StudioLightingPresets::PRESETS_PATH));
+	StudioUiFx::show_toast(this, preset_renaming ? vformat(TTR("Renamed the preset to %s."), name) : vformat(TTR("Saved the lighting preset %s."), name), StudioUiFx::TOAST_SUCCESS);
+	StudioUiFx::play_sfx(StudioUiFx::SFX_SAVE_SUCCESS);
+}
+
+void StudioScene3DEditor::_preset_confirm_confirmed() {
+	const String id = _selected_preset_id();
+	if (id.is_empty() || StudioLightingPresets::is_builtin(id)) {
+		return;
+	}
+	String problem;
+	Array user = StudioLightingPresets::load_user(&problem);
+	if (!problem.is_empty()) {
+		EditorNode::get_singleton()->show_warning(vformat(TTR("%s\nFix or remove the file, then try again."), problem), TTR("Preset Not Changed"));
+		return;
+	}
+	String name = id;
+	for (int i = user.size() - 1; i >= 0; i--) {
+		const Dictionary preset = user[i];
+		if (String(preset.get("id", "")) != id) {
+			continue;
+		}
+		name = preset.get("name", id);
+		if (preset_deleting) {
+			user.remove_at(i);
+		} else if (scene_open) {
+			user[i] = StudioLightingPresets::capture(scene, id, name);
+		}
+	}
+	const String error = StudioLightingPresets::write_user(user);
+	if (!error.is_empty()) {
+		EditorNode::get_singleton()->show_warning(error, TTR("Preset Not Changed"));
+		return;
+	}
+	_refresh_presets(preset_deleting ? String() : id);
+	_set_status(preset_deleting ? vformat(TTR("Deleted the lighting preset %s."), name) : vformat(TTR("Overwrote the lighting preset %s with this scene's lighting."), name));
+}
+
 void StudioScene3DEditor::_fill_fields() {
 	updating = true;
 	const int cls = _selected_class();
@@ -2247,6 +2587,7 @@ void StudioScene3DEditor::_fill_fields() {
 	if (locked) {
 		item_heading->set_text(item_heading->get_text() + "  [Locked]");
 	}
+	_update_preset_buttons(); // Apply and Overwrite need an open scene.
 	updating = false;
 }
 
@@ -2644,6 +2985,7 @@ void StudioScene3DEditor::_notification(int p_what) {
 		case NOTIFICATION_VISIBILITY_CHANGED: {
 			if (is_visible_in_tree()) {
 				refresh();
+				_refresh_presets(_selected_preset_id()); // The other 3D view may have changed them.
 			}
 		} break;
 	}
@@ -2669,8 +3011,13 @@ StudioScene3DEditor::StudioScene3DEditor() {
 
 	// Left: the 3D scene browser on top, the scene hierarchy below.
 	VSplitContainer *left = memnew(VSplitContainer);
-	left->set_custom_minimum_size(Size2(220, 0) * EDSCALE);
+	left->set_h_size_flags(SIZE_EXPAND_FILL);
+	left->set_stretch_ratio(0.22);
+	left->set_custom_minimum_size(Size2(150, 0) * EDSCALE);
 	columns->add_child(StudioUI::frame(left));
+
+	HSplitContainer *right_split = StudioUI::make_columns();
+	columns->add_child(right_split);
 	VBoxContainer *browser = memnew(VBoxContainer);
 	browser->set_custom_minimum_size(Size2(0, 150) * EDSCALE);
 	left->add_child(browser);
@@ -2681,6 +3028,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	area_tree->set_v_size_flags(SIZE_EXPAND_FILL);
 	area_tree->set_tooltip_text(TTRC("Ctrl+Click or Shift+Click selects several; drag them onto a folder."));
 	area_tree->add_menu_item(AREA_RENAME, TTRC("Rename..."), SNAME("Rename"), false, true);
+	area_tree->add_menu_item(AREA_SET_START, TTRC("Set as Starting Spawn"), SNAME("PlayStart"), false, true);
 	area_tree->set_delete_confirmation(false); // StudioAreaActions asks, with the incoming door count.
 	area_tree->connect("duplicate_requested", callable_mp(this, &StudioScene3DEditor::_area_request).bind(int(AREA_DUPLICATE)));
 	area_tree->connect("delete_requested", callable_mp(this, &StudioScene3DEditor::_area_request).bind(int(AREA_DELETE)));
@@ -2730,11 +3078,12 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	item_tree->connect("empty_clicked", callable_mp(this, &StudioScene3DEditor::_tree_menu_requested));
 	hierarchy->add_child(item_tree);
 
-	// Center: one toolbar row, the viewport, the status line.
+	// Center: the toolbar, the viewport, the status line.
 	VBoxContainer *center = memnew(VBoxContainer);
 	center->set_h_size_flags(SIZE_EXPAND_FILL);
-	columns->add_child(StudioUI::frame(center));
-	HBoxContainer *toolbar = memnew(HBoxContainer);
+	center->set_stretch_ratio(1.0);
+	right_split->add_child(StudioUI::frame(center));
+	HFlowContainer *toolbar = memnew(HFlowContainer);
 	center->add_child(toolbar);
 
 	Ref<ButtonGroup> view_group;
@@ -2791,6 +3140,12 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	tile_stamp_button->set_toggle_mode(true);
 	tile_stamp_button->connect(SceneStringName(toggled), callable_mp(this, &StudioScene3DEditor::_stamp_toggled));
 	toolbar->add_child(tile_stamp_button);
+	lock_tiles_button = _tool_button(TTRC("Lock Tiles"), TTRC("Viewport clicks pass through placed tiles."));
+	lock_tiles_button->set_toggle_mode(true);
+	lock_tiles_button->set_pressed_no_signal(EditorSettings::get_singleton() ? bool(EditorSettings::get_singleton()->get_project_metadata("studio_scene3d", "lock_tiles", true)) : true);
+	lock_tiles_button->connect(SceneStringName(toggled), callable_mp(this, &StudioScene3DEditor::_lock_tiles_toggled));
+	toolbar->add_child(lock_tiles_button);
+	_update_lock_tiles_button();
 
 	Button *floor_button = _tool_button(TTRC("Snap to Floor"), TTRC("Drop the selected objects onto the surface beneath them (End)."));
 	floor_button->connect(SceneStringName(pressed), callable_mp(this, &StudioScene3DEditor::_snap_to_floor));
@@ -2810,7 +3165,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	viewport_host = memnew(Control);
 	viewport_host->set_v_size_flags(SIZE_EXPAND_FILL);
 	viewport_host->set_h_size_flags(SIZE_EXPAND_FILL);
-	viewport_host->set_custom_minimum_size(Size2(320, 240) * EDSCALE);
+	viewport_host->set_custom_minimum_size(Size2(240, 200) * EDSCALE);
 	viewport_host->connect("resized", callable_mp(this, &StudioScene3DEditor::_update_aspect));
 	center->add_child(viewport_host);
 	aspect = memnew(AspectRatioContainer);
@@ -2842,12 +3197,14 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	context_menu->connect("id_pressed", callable_mp(this, &StudioScene3DEditor::_menu_id_pressed));
 	add_child(context_menu);
 
-	// Right: the selected item first, then the collapsed Scene Settings and Environment & Fog.
+	// Right: the selected item first, then the collapsed Scene Settings and Environment & Lighting.
 	ScrollContainer *scroll = memnew(ScrollContainer);
-	scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
+	scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_AUTO);
 	PanelContainer *inspector_frame = StudioUI::frame(scroll);
-	inspector_frame->set_custom_minimum_size(Size2(320, 0) * EDSCALE);
-	columns->add_child(inspector_frame);
+	inspector_frame->set_h_size_flags(SIZE_EXPAND_FILL);
+	inspector_frame->set_stretch_ratio(0.32);
+	inspector_frame->set_custom_minimum_size(Size2(220, 0) * EDSCALE);
+	right_split->add_child(inspector_frame);
 	VBoxContainer *inspector_box = memnew(VBoxContainer);
 	inspector_box->set_h_size_flags(SIZE_EXPAND_FILL);
 	scroll->add_child(inspector_box);
@@ -2925,6 +3282,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	environment_frame = StudioUI::frame(environment_grid);
 	inspector_box->add_child(environment_frame);
 
+	_build_preset_bar(); // First rows of Environment & Lighting.
 	for (int i = 0; i < FIELD_COUNT; i++) {
 		const int target = FIELD_ROWS[i].target;
 		_build_field(target == T_SCENE || target == T_FLOOR ? scene_grid : (target == T_ITEM ? item_grid : environment_grid), i);
@@ -3010,4 +3368,5 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	_update_undo_buttons();
 	set_process(true);
 	set_process_shortcut_input(true);
+	set_process_input(true);
 }

@@ -1231,3 +1231,59 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - New files: `editor/plugins/studio_god_rays.{h,cpp}`, `studio_tiles_3d.{h,cpp}`, `studio_snap_choice.{h,cpp}`, `studio_scene3d_tree.cpp`, `studio_area_io.cpp`; `runtime/core/god_rays.gd`, `runtime/fx/volumetric_ray.gdshader`.
 - smoke_test.gd: god ray, tile, floor texture, folder, walk up / down, movement mode and save, and 2D playback checks.
 - Next: user deletes the four retired files, compiles (scons), runs the headless smoke test, then `graphify update .`.
+
+## Presentation and editor QoL batch (C++ not compiled yet; runtime smoke test passed)
+- Sprites discard transparent pixels (`configure_sprite`); character shadows (`character_shadows`, default true); Side Scroll idle is unmirrored after walking.
+- Database **Balloons** registry (`res://data/balloons.json`) replaces the built-in emote presets; Problem Checker and Studio search cover it.
+- New event commands `screen_fade_out`, `screen_fade_in`, `show_image`, `hide_image`; Wait is a 1-6000 number box; numeric event fields no longer lose their range and step to the slider (this affected Set Move Speed and other numbers, so re-check saved values).
+- 3D editor: Camera Mode keeps the last selected camera / marker; Tab toggles it without moving focus; a plain hierarchy click selects one row (Ctrl / Shift for several).
+- New files: `editor/plugins/studio_balloons.{h,cpp}`, `studio_screen_layer.{h,cpp}`; `runtime/core/balloons.gd`, `runtime/core/screen_layer.gd`.
+- smoke_test.gd: presentation checks. Headless run with the previously built editor: 133 passed, 3 warnings, 0 failed.
+- Next: user compiles (scons) and tries the editor, Event Previewer and Play tab by hand.
+
+## Opacity, movement lock, skip dialogue, starting spawn and scale batch (C++ not compiled yet; runtime smoke test passed)
+- Universal `opacity`; Set Move Speed **Lock Movement**; **Skip Dialogue (Test Placeholder)**; **Player & NPCs** hierarchy section; opening fades and images with no delay; **Set as Starting Spawn**; single-end Scale gizmo (Alt: symmetric). See STUDIO_SPEC.md.
+- Runtime mirrored in `res://runtime/` (the RM THE REAL GAME project).
+- smoke_test.gd: new checks; the 3D parity autorun check now expects the autorun to have run during the launch. Headless run with the previously built editor: 139 passed, 3 warnings, 0 failed.
+- Next: user compiles (scons) and tries the gizmo, hierarchy, starting spawn, Event Previewer and Play tab by hand.
+
+## Dialogue boxes and the `& <BOX_ID>` line (C++ not compiled yet; runtime checks passed)
+- Database **Dialogue Boxes** registry (`res://data/dialogue_boxes.json`, `"boxes"`): MZ-style 9-slice frames with slice insets, text padding and tint, a resizable live preview, and a built-in `DEFAULT` that can't be renamed or deleted (**Reset to Code-Drawn Default**). A new generic `DBF_COLOR` field type serves the tint.
+- Dialogue scripts: a standalone `& <BOX_ID>` line switches the box for the lines after it; every dialogue, message and choice opens on DEFAULT. Separate from `[THOUGHT]`. Applied in the Dialogue tab preview (with a **Dialogue Box** insert menu and a Dialogue Commands category), the Play tab, the Event Previewer and `runtime/dialogue_box.gd`.
+- No image, a missing image or an unknown ID keeps each surface's existing code-drawn box unchanged (the Dialogue tab and Play tab now build theirs with the shared `StudioDialogueBoxes::make_editor_default_style()`, same values).
+- Problem Checker: unregistered `& <BOX_ID>` lines (renames aren't rewritten into scripts), missing images, slices that don't fit the image, invalid or repeated IDs. Studio search lists the boxes.
+- New files: `editor/plugins/studio_dialogue_boxes.{h,cpp}`; `runtime/core/dialogue_boxes.gd`.
+- smoke_test.gd: `_check_dialogue_boxes`. The full headless smoke scene hung with no output (as in the earlier Sprint 1 session), so it wasn't confirmed; scratch headless checks of `core/dialogue_boxes.gd` and `dialogue_box.gd` passed.
+- Next: user compiles (scons), then tries the Database preview, the Dialogue tab, Event Previewer and Play tab by hand.
+
+## Event switching, Auto-Save, sky / glow and lighting presets (C++ not compiled yet; runtime checks passed)
+- Events tab: switching events or making a new one never asks. Unsaved edits stay in memory per event (` *` in the list; new events listed as `(unsaved)`), and Save All writes them all, listing any refused in one warning. **Auto-Save** toggle (on by default, per project) writes the open event 0.5 s after the last edit; it waits while the Event ID has focus and leaves renames of saved events to Save All. The discard dialog is gone.
+- 3D environment: new `sky` (ProceduralSkyMaterial gradient) and `glow` blocks, both off by default, in the builder, inspector (section renamed **Environment & Lighting**) and `runtime/core/scene3d_builder.gd`.
+- Lighting presets: a preset bar at the top of Environment & Lighting with five built-ins (Daylight Clear, Golden Hour, Overcast / Foggy, Moonlit Night, Indoor Warm) and the project's own in `res://data/lighting_presets.json` (Save Current / Overwrite / Rename / Delete, written at once). Apply is one undo step and sets the environment plus the first Sun.
+- New files: `editor/plugins/studio_lighting_presets.{h,cpp}`.
+- smoke_test.gd: `_check_sky_and_glow`. A scratch headless run of the same checks passed (3/3); the smoke test parses (only the usual autoload errors in check-only mode).
+- Next: user compiles (scons), then tries switching events with unsaved edits, Auto-Save, Save All, and the preset bar in Side Scroll and Maps by hand.
+
+## Transform Prop and Studio UI feedback (C++ not compiled yet; runtime checks passed)
+- Transform Prop event command: Absolute / Relative move, rotate and scale of a prop, 3D tile or sprite, with duration, easing, wait, a hinge offset about the pivot, and collision keep / disable / enable on finish. Same behaviour in the Event Previewer, Play tab and runtime; changes last until the area is entered again. The Problem Checker flags missing or unmovable targets.
+- New shared helpers: `editor/plugins/studio_prop_motion.{h,cpp}` and `runtime/core/prop_motion.gd`. Walk solids honour an in-memory `collision_override` on the object.
+- Studio UI feedback: `editor/plugins/studio_ui_fx.{h,cpp}` with popup and panel animations, toasts and procedural sounds; an SFX toggle in the top bar, settings under `studio/ui_fx/`. Wired into tab switching, Save All, duplicates, the Events / Dialogue popups, Play / Previewer start, lighting presets and the 3D fold sections.
+- smoke_test.gd: `_check_transform_prop`. A scratch headless run of the same checks passed (6/6).
+- Next: user compiles (scons), then tries a door swing with a hinge in the Previewer and Play tab, collision on finish, and the UI sounds and toasts by hand.
+
+## Placed tile improvements (C++ not compiled yet; runtime smoke test passed)
+- Scene Hierarchy: unfiled `tile_3d` objects get their own **Tiles (N)** section, folded by default (filed tiles stay in their folders); a tile picked in the viewport unfolds it.
+- **Lock Tiles** toggle (3D toolbar, on by default, remembered per project): viewport clicks and box selects pass through tiles; bypassed while Tile Stamp is on.
+- Batching: 2+ fully opaque tiles with the same `StudioTiles::batch_key()` draw as one `MultiMeshInstance3D` (`TileBatch<n>`) built from `StudioTiles::build_tile()`, in the Studio builder and `runtime/core/scene3d_builder.gd`. Holders stay findable; `editable_object_node()` takes a tile out of its batch for Transform Prop (Play tab, Event Previewer, Game Runner, RM cart).
+- smoke_test.gd: `_check_tile_batching` (placement, mesh, material, shadows, collision, detaching). 168 checks: 157 passed, 11 warnings, 0 failed, headless and with Vulkan.
+- Next: user compiles (scons), then tries the Tiles section, Lock Tiles and a Transform Prop on a batched tile by hand.
+
+## Runtime autoload decoupling (runtime only; smoke test passed)
+- `runtime/` no longer names autoloads as globals: `runtime/core/autoloads.gd` (`AL.settings()`, `AL.state()`, `AL.saves()`, `AL.node()`) in 11 scripts; `game_runner.gd` finds `/root/RMSurvival` and its HUD at run time and skips exploration without them.
+- `runtime/tests/smoke_cli.gd`: the `-s` entry (mounts missing autoloads, runs the smoke test in auto mode). `smoke_test.gd` gains `force_auto_mode`.
+- Same results as before on every route (`-s smoke_cli.gd`, `smoke_test.tscn -- --smoke-test`, and with `rm_systems` removed). `ui_test.tscn` keeps its 2 earlier failures.
+
+## Base Studio milestone summary (docs audit, 2026-12-10)
+- Done since "Base Studio complete": presentation QoL; opacity and movement lock; dialogue boxes and `& <BOX_ID>`; event switching with per-event buffers, Save All and Auto-Save; sky, glow and lighting presets; Transform Prop; Studio UI FX; placed tile improvements; runtime autoload decoupling.
+- STUDIO_SPEC.md audited against `editor/plugins/` and `runtime/`: code locations added to Dialogue boxes, Switching events, Lighting presets, Transform Prop and Studio UI feedback; new sections "Placed tiles" and "Runtime autoload access"; the headless smoke-test command corrected (the main scene is the Title Screen now).
+- Still open: every C++ change since "Base Studio complete" is uncompiled. Compile (scons), test by hand, then commit.

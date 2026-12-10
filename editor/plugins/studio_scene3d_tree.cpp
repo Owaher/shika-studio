@@ -34,6 +34,7 @@
 #include "studio_scene3d_editor.h"
 
 #include "core/io/dir_access.h"
+#include "core/input/input.h"
 #include "core/io/file_access.h"
 #include "core/object/callable_mp.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioAreas, StudioAreaActions.
@@ -58,6 +59,7 @@ static constexpr const char *DRAG_TYPE = "studio_scene_items";
 void StudioScene3DEditor::_refresh_scene_list() {
 	area_files.clear();
 	Array entries;
+	const String start_path = StudioAreas::get_start();
 	if (DirAccess::dir_exists_absolute(area_folder)) {
 		PackedStringArray files = DirAccess::get_files_at(area_folder);
 		files.sort();
@@ -81,6 +83,10 @@ void StudioScene3DEditor::_refresh_scene_list() {
 			} else if (!is_3d(area)) {
 				tooltip += "\n" + TTR("A 2D file from an earlier version. It still plays, but has no editor.");
 				entry["color"] = Color(0.6, 0.6, 0.6);
+			}
+			if (path == start_path) {
+				entry["badge"] = "[Start]";
+				tooltip += "\n" + TTR("The starting spawn: New Game and the Play tab begin here.");
 			}
 			entry["tooltip"] = tooltip;
 			entries.push_back(entry);
@@ -125,7 +131,11 @@ void StudioScene3DEditor::_area_menu_action(int p_id, const PackedInt32Array &p_
 	if (paths.is_empty()) {
 		return;
 	}
-	if (p_id == AREA_RENAME) {
+	if (p_id == AREA_SET_START) {
+		const String error = StudioAreas::set_start(paths[0]);
+		_refresh_scene_list();
+		_set_status(error.is_empty() ? vformat(TTR("%s is now the starting spawn."), paths[0]) : error);
+	} else if (p_id == AREA_RENAME) {
 		area_actions->request_rename(paths[0]);
 	} else if (p_id == AREA_DUPLICATE) {
 		for (const String &path : paths) {
@@ -234,7 +244,9 @@ void StudioScene3DEditor::_rebuild_tree() {
 		};
 		const Array lights = _array("lights");
 		const Array objects = _array("objects");
-		// Lights, then objects, of one folder ("" for those in none).
+		// Lights, then objects, of one folder ("" for those in none). Characters and tiles in no folder have
+		// their own sections, so p_characters picks characters (1), everything else (0) or both (-1), and
+		// p_tiles likewise for tile_3d objects.
 		auto add_lights = [&](TreeItem *p_parent, const String &p_folder) {
 			for (int i = 0; i < lights.size(); i++) {
 				const Dictionary light = lights[i];
@@ -243,10 +255,13 @@ void StudioScene3DEditor::_rebuild_tree() {
 				}
 			}
 		};
-		auto add_objects = [&](TreeItem *p_parent, const String &p_folder) {
+		auto add_objects = [&](TreeItem *p_parent, const String &p_folder, int p_characters, int p_tiles = -1) {
 			for (int i = 0; i < objects.size(); i++) {
 				const Dictionary object = objects[i];
-				if (String(object.get("folder_id", "")) == p_folder) {
+				const String kind = object.get("kind", "");
+				const bool character = kind == "player_spawn" || kind == "npc" || kind == "crowd_zone_3d";
+				const bool tile = kind == "tile_3d";
+				if (String(object.get("folder_id", "")) == p_folder && (p_characters < 0 || character == (p_characters == 1)) && (p_tiles < 0 || tile == (p_tiles == 1))) {
 					add_item(p_parent, vformat("%s (%s)", String(object.get("name", "")), String(object.get("kind", ""))), SEL_OBJECT, i);
 				}
 			}
@@ -258,6 +273,7 @@ void StudioScene3DEditor::_rebuild_tree() {
 		for (int i = 0; i < markers.size(); i++) {
 			add_item(camera_group, vformat(TTR("Marker: %s"), String(Dictionary(markers[i]).get("name", ""))), SEL_MARKER, i);
 		}
+		add_objects(add_group(TTR("Player & NPCs")), String(), 1);
 		const Array folders = _array("folders");
 		for (int i = 0; i < folders.size(); i++) {
 			const Dictionary folder = folders[i];
@@ -273,11 +289,25 @@ void StudioScene3DEditor::_rebuild_tree() {
 			meta.push_back(id);
 			row->set_metadata(0, meta);
 			add_lights(row, id);
-			add_objects(row, id);
+			add_objects(row, id, -1);
 			row->set_collapsed(folder.get("collapsed", false).booleanize());
 		}
 		add_lights(add_group(TTR("Lights")), String());
-		add_objects(add_group(TTR("Objects")), String());
+		add_objects(add_group(TTR("Objects")), String(), 0, 0);
+		// Placed tiles in no folder: their own section, folded by default so the rest stays easy to find.
+		int tile_count = 0;
+		for (int i = 0; i < objects.size(); i++) {
+			const Dictionary object = objects[i];
+			if (String(object.get("kind", "")) == "tile_3d" && String(object.get("folder_id", "")).is_empty()) {
+				tile_count++;
+			}
+		}
+		if (tile_count > 0) {
+			TreeItem *tiles = add_group(vformat(TTR("Tiles (%d)"), tile_count));
+			tiles->set_meta(SNAME("studio_tiles_section"), true);
+			add_objects(tiles, String(), 0, 1);
+			tiles->set_collapsed(tiles_section_collapsed);
+		}
 	}
 	updating_tree = false;
 	_sync_tree_selection();
@@ -286,6 +316,8 @@ void StudioScene3DEditor::_rebuild_tree() {
 void StudioScene3DEditor::_sync_tree_selection() {
 	updating_tree = true;
 	item_tree->deselect_all();
+	Vector<TreeItem *> rows;
+	TreeItem *anchor = nullptr; // The primary item's row, else the selected folder's.
 	for (TreeItem *item = item_tree->get_root(); item; item = item->get_next_in_tree()) {
 		const Array meta = item->get_metadata(0);
 		if (meta.size() != 2) {
@@ -293,18 +325,80 @@ void StudioScene3DEditor::_sync_tree_selection() {
 		}
 		if (int(meta[0]) == TREE_FOLDER) {
 			if (String(meta[1]) == selected_folder) {
-				item->select(0);
+				rows.push_back(item);
+				anchor = anchor ? anchor : item;
 			}
 		} else if (_is_selected(SelectionType(int(meta[0])), int(meta[1]))) {
-			item->select(0);
+			rows.push_back(item);
+			if (int(meta[0]) == int(sel_type) && int(meta[1]) == sel_index) {
+				anchor = item;
+			}
 		}
 	}
+	// set_selected() moves the Tree's own anchor; select() alone would leave a stale one after a rebuild,
+	// and the next plain click would extend from it.
+	if (anchor) {
+		// A tile selected in the viewport opens the folded Tiles section, so its row shows.
+		TreeItem *parent = anchor->get_parent();
+		if (parent && parent->has_meta(SNAME("studio_tiles_section")) && parent->is_collapsed()) {
+			parent->set_collapsed(false);
+			tiles_section_collapsed = false;
+		}
+		item_tree->set_selected(anchor, 0);
+	}
+	for (TreeItem *item : rows) {
+		item->select(0);
+	}
 	updating_tree = false;
+}
+
+// A click without Shift or Ctrl / Cmd selects just the clicked row.
+void StudioScene3DEditor::_apply_tree_click() {
+	tree_click_pending = false;
+	Array meta = tree_click_meta;
+	tree_click_meta = Array();
+	if (meta.is_empty() && item_tree->get_selected()) {
+		meta = item_tree->get_selected()->get_metadata(0); // Clicked a row that was already selected.
+	}
+	if (meta.size() != 2) {
+		return;
+	}
+	selection.clear();
+	selected_folder = String();
+	sel_type = SEL_NONE;
+	sel_index = -1;
+	if (int(meta[0]) == TREE_FOLDER) {
+		selected_folder = meta[1];
+	} else if (!_item(SelectionType(int(meta[0])), int(meta[1])).is_empty()) {
+		sel_type = SelectionType(int(meta[0]));
+		sel_index = int(meta[1]);
+		selection.push_back(Vector2i(sel_type, sel_index));
+	}
+	_track_camera_target();
+	_sync_tree_selection();
+	_fill_fields();
+	_update_selection_box();
+	if (camera_mode) {
+		_apply_camera_mode();
+	}
 }
 
 // The hierarchy's own clicks (Ctrl / Shift for several). The clicked item becomes the primary one.
 void StudioScene3DEditor::_tree_multi_selected(Object *p_item, int p_column, bool p_selected) {
 	if (updating_tree) {
+		return;
+	}
+	const Input *keys = Input::get_singleton();
+	// A right click keeps the group, so its menu (Group, Duplicate, ...) applies to all of it.
+	if (!keys->is_key_pressed(Key::SHIFT) && !keys->is_key_pressed(Key::CTRL) && !keys->is_key_pressed(Key::META) && !keys->is_mouse_button_pressed(MouseButton::RIGHT)) {
+		TreeItem *item = Object::cast_to<TreeItem>(p_item);
+		if (item && p_selected) {
+			tree_click_meta = item->get_metadata(0);
+		}
+		if (!tree_click_pending) {
+			tree_click_pending = true;
+			callable_mp(this, &StudioScene3DEditor::_apply_tree_click).call_deferred();
+		}
 		return;
 	}
 	Vector<Vector2i> items;
@@ -336,6 +430,7 @@ void StudioScene3DEditor::_tree_multi_selected(Object *p_item, int p_column, boo
 	selection = items;
 	sel_type = items.is_empty() ? SEL_NONE : SelectionType(items[items.size() - 1].x);
 	sel_index = items.is_empty() ? -1 : items[items.size() - 1].y;
+	_track_camera_target();
 	_fill_fields();
 	_update_selection_box();
 	if (camera_mode) {
@@ -347,6 +442,10 @@ void StudioScene3DEditor::_tree_multi_selected(Object *p_item, int p_column, boo
 void StudioScene3DEditor::_tree_item_collapsed(Object *p_item) {
 	TreeItem *item = Object::cast_to<TreeItem>(p_item);
 	if (updating_tree || !item) {
+		return;
+	}
+	if (item->has_meta(SNAME("studio_tiles_section"))) {
+		tiles_section_collapsed = item->is_collapsed();
 		return;
 	}
 	const Array meta = item->get_metadata(0);

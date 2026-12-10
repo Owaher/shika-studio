@@ -31,14 +31,17 @@
 #pragma once
 
 #include "scene/gui/box_container.h"
+#include "scene/resources/style_box.h"
 
 class AudioStreamPlayer;
 class Button;
 class CheckBox;
 class ConfirmationDialog;
 class EditorFileDialog;
+class HSlider;
 class ItemList;
 class Label;
+class PanelContainer;
 class LineEdit;
 class SpinBox;
 class StudioFolderTree;
@@ -68,6 +71,12 @@ public:
 		REG_SFX, // res://data/sfx.json "sounds": {id, name, path, volume}.
 		REG_SHADERS, // res://data/shaders.json "shaders": {id, name, path (.gdshader), params}.
 		REG_PROPS, // res://data/prop_library.json "props": 2D prop presets for Place from Library (shown as "Prop Presets (2D)").
+		// res://data/balloons.json "balloons": {id, name, texture_path, mode, hframes, vframes, frame_count, fps,
+		// offset_y, scale, duration} (see STUDIO_SPEC.md, "Emote balloons").
+		REG_BALLOONS,
+		// res://data/dialogue_boxes.json "boxes": {id, name, image, slice_top/right/bottom/left,
+		// margin_top/right/bottom/left, tint} (see STUDIO_SPEC.md, "Dialogue boxes"). DEFAULT is built in.
+		REG_DIALOGUE_BOXES,
 		REG_MAX,
 	};
 
@@ -98,6 +107,8 @@ private:
 		FILE_SFX,
 		FILE_SHADERS,
 		FILE_PROPS,
+		FILE_BALLOONS,
+		FILE_DIALOGUE_BOXES,
 		FILE_MAX,
 	};
 
@@ -167,6 +178,13 @@ private:
 	Label *preview_label = nullptr;
 	EditorFileDialog *path_dialog = nullptr; // Browse... for generic path fields.
 	int path_dialog_field = -1; // Index into DB_FIELDS.
+	// Dialogue Boxes: the live preview stage and the built-in DEFAULT's reset.
+	Label *box_hint_label = nullptr;
+	Button *box_reset_button = nullptr;
+	PanelContainer *box_preview_panel = nullptr;
+	HSlider *box_width_slider = nullptr;
+	bool box_preview_fill = false;
+	Ref<StyleBox> box_preview_default; // The Dialogue tab's code-drawn box.
 
 	ConfirmationDialog *delete_dialog = nullptr;
 	EditorFileDialog *icon_dialog = nullptr;
@@ -182,6 +200,8 @@ private:
 	Dictionary _get_step() const;
 	String _entry_label(int p_registry, const Dictionary &p_entry) const;
 	String _next_free_id(int p_registry) const;
+	// Built-in mood presets and the DEFAULT dialogue box: they can't be renamed or deleted.
+	static bool _is_protected(int p_registry, const Dictionary &p_entry);
 
 	// Loading and saving.
 	void _load_all();
@@ -230,10 +250,18 @@ private:
 	void _generic_text_edit_changed(int p_field);
 	void _generic_toggled(bool p_pressed, int p_field);
 	void _generic_value_changed(double p_value, int p_field);
+	void _generic_option_selected(int p_index, int p_field);
+	void _generic_color_changed(const Color &p_color, int p_field);
 	void _generic_browse(int p_field);
 	void _generic_path_selected(const String &p_path);
 	void _preview_play(bool p_from_loop_start);
 	void _preview_stop();
+
+	// Dialogue Boxes.
+	void _update_box_preview();
+	void _box_reset_pressed();
+	void _box_width_changed(double p_width);
+	void _box_width_preset(int p_width); // 0: fill the column.
 
 protected:
 	void _notification(int p_what);

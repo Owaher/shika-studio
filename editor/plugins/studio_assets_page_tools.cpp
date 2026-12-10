@@ -248,6 +248,7 @@ void StudioAssetsPage::_sync_twins(const Vector<int> &p_parts, const Vector<int>
 		}
 		if (p_material) {
 			twin["material"] = mirrored["material"];
+			twin["opacity"] = mirrored.get("opacity", 1.0);
 		}
 	}
 }

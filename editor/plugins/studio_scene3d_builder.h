@@ -9,7 +9,9 @@
 #include "scene/resources/environment.h"
 #include "scene/resources/texture.h"
 
+class MeshInstance3D;
 class Node3D;
+class Sprite3D;
 
 // Side Scroll 3D scenes (Milestone 2, see STUDIO_SPEC.md, "Side Scroll 3D scenes"): res://scenes/<id>.json
 // with "world": "3d" holds a camera (with named Camera Angle Markers), an environment, lights and
@@ -49,6 +51,8 @@ Dictionary convert_from_2d(const Dictionary &p_scene_2d, const String &p_new_id)
 
 Dictionary default_object(const String &p_kind);
 Dictionary default_light(const String &p_type);
+// A new scene's "environment": colours, ambient light, and the fog, sky and glow blocks (all off).
+Dictionary default_environment();
 Dictionary default_marker(const String &p_id, const Transform3D &p_from, real_t p_fov);
 
 Vector3 get_vec3(const Dictionary &p_dict, const String &p_key, const Vector3 &p_default = Vector3());
@@ -62,11 +66,50 @@ Dictionary find_marker(const Dictionary &p_scene, const String &p_marker_id);
 // The node build() made for the object with this ID (each object node carries it as the
 // "studio_object_id" meta), or nullptr.
 Node3D *find_object_node(Node3D *p_root, const String &p_object_id);
+// Tile batching: build() draws 2+ identical, fully opaque tile_3d objects (same StudioTiles::batch_key())
+// as one MultiMeshInstance3D ("TileBatch<n>", "studio_tile_batch" meta). Each tile still has its own
+// holder node (find_object_node() finds it) carrying "studio_batch_node" (the batch node itself) and
+// "studio_batch_index"; it has no mesh of its own while batched.
+// find_object_node(), and for a batched tile first moves it out of its batch: its instance is hidden and the
+// holder gets its own mesh, so code that moves, hides or fades one object's node (Transform Prop) can.
+Node3D *editable_object_node(Node3D *p_root, const Dictionary &p_object);
 
 // The object's box before its transform: props use their built bounds (pivot applied), sprites their
 // texture size (anchored at the feet), triggers their size. An NPC drawn from its character's sheet uses
 // that sheet's frame size, which depends on p_scene's sprite_sheet / movement.
 AABB object_local_bounds(const Dictionary &p_object, const Dictionary &p_scene = Dictionary());
+
+// The setup every cutout and character sprite shares: transparent pixels are discarded (so a quad never
+// depth-sorts against god rays or fog), and pixel art (p_nearest) samples without mipmaps.
+void configure_sprite(Sprite3D *p_sprite, bool p_nearest);
+
+// Side Scroll: a character that has just stopped after walking shows its main idle unmirrored, whichever
+// way it walked. Facing set any other way (placed, Set Position, turning to talk) still mirrors.
+struct IdleRest {
+	bool walking = false;
+	String facing; // The facing it stopped with ("" when not at rest after a walk).
+
+	// Call once per sprite update; true while the idle should be drawn unmirrored.
+	bool update(bool p_moving, const String &p_facing) {
+		if (p_moving) {
+			walking = true;
+			facing = String();
+			return false;
+		}
+		if (walking) {
+			walking = false;
+			facing = p_facing;
+		} else if (facing != p_facing) {
+			facing = String();
+		}
+		return !facing.is_empty();
+	}
+	// The facing was set deliberately.
+	void clear() {
+		walking = false;
+		facing = String();
+	}
+};
 
 // Character sheets (Milestone 3 QoL): shared by the builder (NPCs show their idle frame in the editor) and
 // the Play tab, so both pick the same cells.
@@ -77,7 +120,8 @@ Vector<int> animation_cells(const Dictionary &p_animation, int p_columns);
 // the sidescroller sheet (columns x rows, "walk" / "idle" / p_animation; it faces right and left mirrors).
 // Facing "up" / "down" on a sidescroller sheet plays walk_up / walk_down (idle_up / idle_down standing);
 // without those frames it plays walk / idle facing p_side_facing, the last "left" or "right".
-bool character_frame(const Dictionary &p_record, const Ref<Texture2D> &p_sheet, bool p_rpg, const String &p_facing, bool p_moving, const String &p_animation, real_t p_time, Rect2 &r_region, bool &r_mirror, const String &p_side_facing = String());
+// p_rested (see IdleRest) draws a sidescroller sheet's main idle unmirrored.
+bool character_frame(const Dictionary &p_record, const Ref<Texture2D> &p_sheet, bool p_rpg, const String &p_facing, bool p_moving, const String &p_animation, real_t p_time, Rect2 &r_region, bool &r_mirror, const String &p_side_facing = String(), bool p_rested = false);
 // Whether characters in p_scene use their RPG sheet: sprite_sheet "rpg", or "auto" with free movement.
 bool uses_rpg_sheet(const Dictionary &p_scene);
 // res://data/characters.json "characters" by ID (cached until the file changes).
@@ -122,6 +166,17 @@ void collect_walk_solids(const Dictionary &p_scene, Vector<WalkSolid> &r_solids)
 // slope the height under the feet's centre counts; on flat tops, the highest point under the footprint.
 // Where that would be a drop, the player stays up until the whole footprint has cleared the surface.
 WalkProbe probe_walk(const Vector<WalkSolid> &p_solids, const Vector3 &p_feet, real_t p_floor);
+
+// ---------------------------------------------------------------------------------------------
+// Character shadows ("character_shadows" on the scene, on by default): a hard-edged pixel circle, drawn in
+// code, on the ground under the Player Spawn, NPCs, the player and crowd passersby.
+bool has_character_shadows(const Dictionary &p_scene);
+// A flat shadow node named "Shadow".
+MeshInstance3D *make_character_shadow();
+// The height a shadow lies at under p_feet: the surface there (the floor, a ramp, a tile), just above it.
+real_t shadow_height(const Vector<WalkSolid> &p_solids, const Vector3 &p_feet, real_t p_floor);
+// Moves p_character's "Shadow" child (nothing without one) to the ground under its feet.
+void place_character_shadow(Node3D *p_character, const Vector<WalkSolid> &p_solids, real_t p_floor);
 
 Ref<Environment> make_environment(const Dictionary &p_scene);
 Node3D *build(const Dictionary &p_scene, const BuildOptions &p_options = BuildOptions());
