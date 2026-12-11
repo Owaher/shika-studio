@@ -47,6 +47,7 @@ class SpinBox;
 class StudioFolderTree;
 class StudioCutscenesPage;
 class StudioPropLibrary;
+class StudioRmSystems;
 class TabContainer;
 class TextEdit;
 class TextureRect;
@@ -138,6 +139,9 @@ private:
 	StudioPropLibrary *prop_library = nullptr;
 	// Milestone 3: the Cutscene Videos sub-tab (formerly the top-level Cutscenes tab).
 	StudioCutscenesPage *cutscenes_page = nullptr;
+	// rm-studio only: the RM Systems sub-tab (res://data/rm_*.json), shown when the project has RM data.
+	StudioRmSystems *rm_systems = nullptr;
+	void _update_rm_systems_tab();
 
 	// Left column: registries. Center column: entries.
 	ItemList *registry_list = nullptr;
@@ -273,11 +277,14 @@ public:
 
 	// Studio > Save All (Ctrl+S): saves every registry file with unsaved edits. Returns false when
 	// saving was refused (the reason is already shown); r_summary gets the status line of what was saved.
-	// Also saves cutscenes.json when the Cutscene Videos sub-tab has unsaved edits.
+	// Also saves cutscenes.json when the Cutscene Videos sub-tab has unsaved edits, and the rm_*.json
+	// files when RM Systems has.
 	bool save_if_dirty(String &r_summary);
 	bool has_unsaved_changes() const;
 	// Problem Checker (formerly the Cutscenes tab): shows the Cutscene Videos sub-tab.
 	void reveal_cutscenes();
+	// Save All: shows the RM Systems sub-tab when its save was refused.
+	void reveal_rm_systems();
 	// Called with no arguments whenever the unsaved state changes.
 	void set_dirty_callback(const Callable &p_callback);
 	// Prop Library > Open in Prop Maker: called with the prop's res:// path.

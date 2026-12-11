@@ -6,6 +6,13 @@
 - Code that moves, hides or fades one placed object's node gets it with `editable_object_node()` (C++ and GDScript), not `find_object_node()`, so batched tiles are taken out of their `TileBatch` first.
 - Runtime check: `godot --headless --path "<RM project>" -s res://runtime/tests/smoke_cli.gd` (exit 0 = all passed). Run it on a scratch copy of the project. The user compiles the C++ (scons) themselves.
 
+## Branch: rm-studio (Reality's Mirage)
+
+- This branch (`C:\godot-studio-rm`, `rm-studio`) is the Reality's Mirage build of the Studio. Here `editor/plugins/` may hold RM-specific native code: Studio tabs and sub-tabs (Database > RM Systems, `studio_rm_systems.*`), RM event commands (the `rm_explore:`, `rm_trio:`, `rm_cargo:` and `rm_craft:` minigame ids) and 3D viewport gizmos for RM data.
+- RM code lives in files named `studio_rm_*`. Hooks into shared Studio files (`studio_database_page.*` and the like) stay a few lines long and are marked `rm-studio only`, so merges from `main` stay small.
+- `main` (`C:\godot-studio`) stays game-agnostic: never merge `rm-studio` into `main`, and never move `studio_rm_*` code or RM ids there. Generic Studio work lands on `main` first and is merged into `rm-studio`.
+- RM data is `res://data/rm_*.json` (`rm_survival_config`, `rm_expeditions`, `rm_actions`, `rm_trio_config`, `rm_crafting_config`), read at run time by `/root/RMSurvival`. Native editors keep every key they don't edit, write a file only when its serialized text changed, and serialize like `addons/rm_studio/rm_systems_editor.gd`: tab indent, original key order, whole numbers without `.0`, trailing newline.
+
 ## graphify
 
 This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.

@@ -44,6 +44,7 @@
 #include "editor/plugins/studio_folder_tree.h"
 #include "editor/plugins/studio_prop_library.h"
 #include "editor/plugins/studio_raw_assets_page.h"
+#include "editor/plugins/studio_rm_systems.h" // rm-studio only.
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/themes/editor_scale.h"
 #include "scene/audio/audio_stream_player.h"
@@ -452,14 +453,31 @@ void StudioDatabasePage::_set_dirty(bool p_dirty) {
 void StudioDatabasePage::set_dirty_callback(const Callable &p_callback) {
 	dirty_callback = p_callback;
 	cutscenes_page->set_dirty_callback(p_callback);
+	rm_systems->set_dirty_callback(p_callback);
 }
 
 bool StudioDatabasePage::has_unsaved_changes() const {
-	return dirty || (cutscenes_page && cutscenes_page->has_unsaved_changes());
+	return dirty || (cutscenes_page && cutscenes_page->has_unsaved_changes()) || (rm_systems && rm_systems->has_unsaved_changes());
 }
 
 void StudioDatabasePage::reveal_cutscenes() {
 	sub_tabs->set_current_tab(sub_tabs->get_tab_idx_from_control(cutscenes_page));
+}
+
+void StudioDatabasePage::reveal_rm_systems() {
+	const int index = sub_tabs->get_tab_idx_from_control(rm_systems);
+	sub_tabs->set_tab_hidden(index, false);
+	sub_tabs->set_current_tab(index);
+}
+
+// rm-studio only: RM Systems is listed when the project has RM data (or it holds unsaved edits).
+void StudioDatabasePage::_update_rm_systems_tab() {
+	const int index = sub_tabs->get_tab_idx_from_control(rm_systems);
+	const bool show = StudioRmSystems::is_available() || rm_systems->has_unsaved_changes();
+	if (!show && sub_tabs->get_current_tab() == index) {
+		sub_tabs->set_current_tab(0); // Registries.
+	}
+	sub_tabs->set_tab_hidden(index, !show);
 }
 
 void StudioDatabasePage::set_open_prop_callback(const Callable &p_callback) {
@@ -481,6 +499,14 @@ bool StudioDatabasePage::save_if_dirty(String &r_summary) {
 			return false;
 		}
 		r_summary = r_summary.is_empty() ? video_summary : r_summary.get_slicec('\n', 0) + " " + video_summary.get_slicec('\n', 0);
+	}
+	if (rm_systems->has_unsaved_changes()) {
+		String rm_summary;
+		if (!rm_systems->save_if_dirty(rm_summary)) {
+			reveal_rm_systems();
+			return false;
+		}
+		r_summary = r_summary.is_empty() ? rm_summary : r_summary.get_slicec('\n', 0) + " " + rm_summary.get_slicec('\n', 0);
 	}
 	return true;
 }
@@ -1506,6 +1532,9 @@ void StudioDatabasePage::_box_width_preset(int p_width) {
 // ---------------------------------------------------------------------------
 
 void StudioDatabasePage::_notification(int p_what) {
+	if (p_what == NOTIFICATION_VISIBILITY_CHANGED && is_visible_in_tree()) {
+		_update_rm_systems_tab();
+	}
 	if (p_what == NOTIFICATION_VISIBILITY_CHANGED && is_visible_in_tree() && !dirty) {
 		_load_all(); // Pick up edits made outside Studio. Unsaved edits are kept.
 	}
@@ -1591,6 +1620,13 @@ StudioDatabasePage::StudioDatabasePage() {
 	sub_tabs->add_child(cutscenes_page);
 	sub_tabs->set_tab_title(3, TTRC("Cutscene Videos"));
 	sub_tabs->set_tab_tooltip(3, TTRC("The .ogv videos in res://cutscenes and their settings (res://data/cutscenes.json)."));
+
+	// rm-studio only: Reality's Mirage systems data (res://data/rm_*.json).
+	rm_systems = memnew(StudioRmSystems);
+	sub_tabs->add_child(rm_systems);
+	sub_tabs->set_tab_title(4, TTRC("RM Systems"));
+	sub_tabs->set_tab_tooltip(4, TTRC("Reality's Mirage survival, exploration, actions, Trio and crafting data (res://data/rm_*.json)."));
+	_update_rm_systems_tab();
 
 	VBoxContainer *left = memnew(VBoxContainer);
 	left->set_custom_minimum_size(Size2(160, 0) * EDSCALE);

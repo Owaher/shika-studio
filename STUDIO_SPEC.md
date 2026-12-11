@@ -956,6 +956,18 @@ Story camera guides (resolved 2026-11-28, Stage 4D Part 1)
 - Game-specific autoloads are optional: `game_runner.gd` finds `/root/RMSurvival` with `get_node_or_null()`, wires its callbacks and loads `res://rm_systems/ui/rm_survival_hud.tscn` only when it's there; without it every exploration hook is skipped.
 - `runtime/tests/smoke_cli.gd` (extends SceneTree) is the `-s` entry for the smoke test: on its first frame it mounts any autoload listed in Project Settings that isn't under `/root` yet, then runs `smoke_test.tscn` with `force_auto_mode` and quits with its exit code (0 all passed, 1 otherwise). `-- --smoke-screenshot=<path>` still works.
 
+### RM Systems (rm-studio branch only)
+
+- **Database > RM Systems** is the native editor for Reality's Mirage data, ported from the `addons/rm_studio` pop-out (`rm_systems_editor.gd`). The sub-tab is listed only when `res://data/rm_survival_config.json` exists. It edits five files: `rm_survival_config.json`, `rm_expeditions.json`, `rm_actions.json`, `rm_trio_config.json` and `rm_crafting_config.json`.
+- Sections: **Survival & Zones** (characters, zones, time blocks, campfire), **Exploration Areas** (expeditions with a Target Scene / Map and Linked Rooms picked from `res://scenes/*.json` and `res://maps/*.json`; one area can't be bound to two expeditions), **Actions & Rests**, **Trio & Pushcart** (controls, pushcart, carrying Sora, comfort tether, wheel blockers, safe spots) and **Cargo & Crafting** (cargo, items with `use_effect`, recipes with ingredients).
+- **Simple Mode** (on by default; project metadata `rm_systems/simple_mode`, shared with the add-on) hides Cargo & Crafting, the Time Blocks card, Wheel Blockers and the advanced multiplier fields. Hidden values are never changed, and a refused save says when Simple Mode hides the field at fault.
+- Files are loaded whole and edited in place, so keys the page doesn't show survive. A file is written only when its serialized text changed; the output (`JSON.stringify` with a tab indent, key order kept, whole numbers without `.0`, trailing newline) is byte-identical to the add-on's. Load checks the files' shape (editing is disabled when they don't load); saving refuses unknown references (zones, time blocks, items, modes, categories, doubly-bound areas).
+- Ids can't be empty or contain `:`. Renaming a zone, time block or item updates every reference to it; deleting one that is still used is refused, with a warning toast.
+- Every command row has **Copy** (to the clipboard) and **Gen Event**: writes `res://events/<name>.json`, folder `00_RM_Auto`, holding the one `minigame` command (`rm_explore:action:survey` becomes `rm_act_survey`, "RM: Survey"); a file with other contents is overwritten only after a confirmation.
+- Saving goes through Save All (Ctrl+S): the Database tab shows ` *`, and a refused save stops Save All on this sub-tab with the reason in its status line. The page reloads from disk when shown without unsaved edits; Reload from Disk asks first when there are some.
+- While `res://addons/rm_studio/plugin.cfg` is still enabled, a banner warns that two editors can write the same files.
+- Code: `editor/plugins/studio_rm_systems.{h,cpp}` (`StudioRmSystems`), hooked into `studio_database_page.cpp`.
+
 ### Event editor inputs
 
 - Wait's `frames` is a plain number box, 1-6000. Set Move Speed steps by 0.05, and other numeric fields keep their own ranges and steps.
