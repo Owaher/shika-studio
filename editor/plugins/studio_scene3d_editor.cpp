@@ -3165,7 +3165,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	viewport_host = memnew(Control);
 	viewport_host->set_v_size_flags(SIZE_EXPAND_FILL);
 	viewport_host->set_h_size_flags(SIZE_EXPAND_FILL);
-	viewport_host->set_custom_minimum_size(Size2(240, 200) * EDSCALE);
+	viewport_host->set_custom_minimum_size(Size2(120, 80) * EDSCALE); // Kimya: low floor, so splits can't jam.
 	viewport_host->connect("resized", callable_mp(this, &StudioScene3DEditor::_update_aspect));
 	center->add_child(viewport_host);
 	aspect = memnew(AspectRatioContainer);

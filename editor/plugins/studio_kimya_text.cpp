@@ -645,7 +645,7 @@ static void _apply_balloon(Control *p_root, Node3D *p_holder, const Dictionary &
 			rect->set_visible(false);
 			return;
 		}
-		head = camera->unproject_position(top);
+		head = camera->unproject_position(top) - p_root->get_position(); // Relative to the frame.
 	}
 	const Rect2 placed = StudioBalloons::rect_2d(balloon, region, head, real_t(p_scale));
 	rect->set_position(placed.position);
@@ -681,9 +681,16 @@ void StudioKimyaText::apply_overlay(Node3D *p_holder, const Dictionary &p_shot, 
 	if (!root || !viewport) {
 		return;
 	}
-	const Size2 size = viewport->get_visible_rect().size;
+	// A viewer wider or taller than the output marks the output's rectangle ("kimya_frame"); a render doesn't.
+	Rect2 frame(Point2(), viewport->get_visible_rect().size);
+	if (viewport->has_meta("kimya_frame")) {
+		const Rect2 marked = viewport->get_meta("kimya_frame");
+		frame = marked;
+		root->set_clip_contents(true); // Cut where the render would cut.
+	}
+	const Size2 size = frame.size;
 	const double scale = MAX(size.y, 1.0f) / DESIGN_HEIGHT;
-	root->set_position(Vector2());
+	root->set_position(frame.position);
 	root->set_size(size);
 	root->set_modulate(Color(1, 1, 1, CLAMP(_num(_eval(p_shot, p_node, "opacity", p_time, p_fps), 1.0), 0.0, 1.0)));
 	const String type = p_node.get("type", String());

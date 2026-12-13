@@ -1803,7 +1803,7 @@ StudioAssetsPage::StudioAssetsPage() {
 	viewport->get_overlay_root()->add_child(reference_sprite);
 
 	ScrollContainer *scroll = memnew(ScrollContainer);
-	scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
+	scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_AUTO); // Kimya: a narrow panel scrolls.
 	scroll->set_v_size_flags(SIZE_EXPAND_FILL);
 	PanelContainer *inspector_frame = StudioUI::frame(scroll);
 	inspector_frame->set_custom_minimum_size(Size2(340, 0) * EDSCALE);

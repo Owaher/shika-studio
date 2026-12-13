@@ -39,6 +39,7 @@
 #include "editor/plugins/studio_camera_director.h"
 #include "editor/plugins/studio_kimya_puppet.h"
 #include "editor/plugins/studio_kimya_text.h"
+#include "editor/plugins/studio_kimya_video.h"
 #include "editor/plugins/studio_lighting_presets.h"
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_scene3d_builder.h"
@@ -49,8 +50,8 @@
 #include "scene/3d/node_3d.h"
 #include "scene/3d/sprite_3d.h"
 
-static constexpr const char *NODE_TYPES[] = { "asset", "character", "puppet", "text3d", "transform", "merge", "light", "camera", "dialogue_box", "balloon", "subtitle", "render" };
-static constexpr const char *NODE_LABELS[] = { TTRC("Asset"), TTRC("Character"), TTRC("Puppet"), TTRC("Text3D"), TTRC("Transform"), TTRC("Merge"), TTRC("Light"), TTRC("Camera"), TTRC("Dialogue Box"), TTRC("Balloon"), TTRC("Subtitle"), TTRC("Render") };
+static constexpr const char *NODE_TYPES[] = { "asset", "character", "puppet", "text3d", "transform", "merge", "light", "camera", "dialogue_box", "balloon", "subtitle", "video_plane", "render" };
+static constexpr const char *NODE_LABELS[] = { TTRC("Asset"), TTRC("Character"), TTRC("Puppet"), TTRC("Text3D"), TTRC("Transform"), TTRC("Merge"), TTRC("Light"), TTRC("Camera"), TTRC("Dialogue Box"), TTRC("Balloon"), TTRC("Subtitle"), TTRC("Video Plane"), TTRC("Render") };
 static constexpr const char *MODIFIER_TYPES[] = { "shake", "follow", "look_at", "path", "expression", "follower" };
 static constexpr const char *INTERPOLATIONS[] = { "linear", "smooth", "stepped" };
 // Numbers that pick what is built, so they rebuild the scene instead of being keyed.
@@ -326,12 +327,28 @@ Dictionary StudioKimyaGraph::default_node(const String &p_type, const String &p_
 		params["shadow"] = true;
 		params["bottom_margin"] = 60.0;
 		params["opacity"] = 1.0;
+	} else if (p_type == "video_plane") {
+		params["video_path"] = ""; // .ogv, or .mp4 / .mov / .webm (converted into res://renders/video_cache).
+		params["start_time_sec"] = 0.0; // The shot time the clip appears at.
+		params["in_offset_sec"] = 0.0; // The video time shown at that moment.
+		params["speed"] = 1.0;
+		params["loop"] = false; // From in_offset_sec to the end, again and again; off holds the last frame.
+		params["width_m"] = 4.0; // The height follows the video's aspect.
+		params["opacity"] = 1.0;
+		params["billboard"] = "disabled";
+		params["shaded"] = false;
+		params["chroma_key"] = false;
+		Array green = _vec(0, 1, 0);
+		green.push_back(1.0);
+		params["chroma_color"] = green;
+		params["chroma_threshold"] = 0.4;
 	}
 	if (p_type != "merge" && p_type != "render" && !is_overlay_type(p_type)) {
 		const bool is_light = p_type == "light";
 		const bool is_camera = p_type == "camera";
-		params["position"] = is_light ? _vec(0, 4, 0) : (is_camera ? _vec(0, 1.6, 6) : _vec(0, 0, 0));
-		params["rotation_deg"] = is_light ? _vec(-50, -30, 0) : _vec(0, 0, 0);
+		params["position"] = is_light ? _vec(0, 4, 0) : (is_camera ? _vec(0, 1.5, 6) : (p_type == "video_plane" ? _vec(0, 1.5, 0) : _vec(0, 0, 0)));
+		// A new camera looks at the origin: pitched down by atan(1.5 / 6).
+		params["rotation_deg"] = is_light ? _vec(-50, -30, 0) : (is_camera ? _vec(-14.036243, 0, 0) : _vec(0, 0, 0));
 		if (!is_light && !is_camera) {
 			params["scale"] = _vec(1, 1, 1);
 		}
@@ -802,7 +819,7 @@ void StudioKimyaGraph::set_key(Dictionary &r_node, const String &p_param, double
 	Dictionary keyframes = r_node["keyframes"];
 	Array keys = _keys(r_node, p_param);
 	const int index = find_key(r_node, p_param, p_time);
-	Dictionary key;
+	Dictionary key = index >= 0 ? Dictionary(keys[index]).duplicate() : Dictionary(); // Keeps its handles.
 	key["t"] = MAX(0.0, p_time);
 	key["v"] = p_value.get_type() == Variant::ARRAY ? Variant(Array(p_value).duplicate()) : p_value;
 	key["interp"] = !p_interp.is_empty() ? p_interp : (index >= 0 ? String(Dictionary(keys[index]).get("interp", "smooth")) : String("smooth"));
@@ -838,6 +855,163 @@ double StudioKimyaGraph::quantize_time(double p_time, double p_fps, int p_animat
 	}
 	// The tiny bias keeps an exact frame time (frame / fps) from rounding down a whole step.
 	return Math::floor(p_time * p_fps / p_animate_on_n + 1e-6) * p_animate_on_n / p_fps;
+}
+
+// The Catmull-Rom tangent (per second) at a key: zero for the first and last, so they ease.
+static double _tangent(const Array &p_keys, int p_index, int p_component) {
+	if (p_index <= 0 || p_index >= p_keys.size() - 1) {
+		return 0.0;
+	}
+	Vector<double> before;
+	Vector<double> after;
+	if (!_comps(Dictionary(p_keys[p_index - 1]).get("v", Variant()), before) || !_comps(Dictionary(p_keys[p_index + 1]).get("v", Variant()), after) || p_component >= before.size() || p_component >= after.size()) {
+		return 0.0;
+	}
+	const double span = _key_time(p_keys[p_index + 1]) - _key_time(p_keys[p_index - 1]);
+	return span > 0.0 ? (after[p_component] - before[p_component]) / span : 0.0;
+}
+
+static double _component_of(const Variant &p_key, int p_component) {
+	Vector<double> c;
+	return _comps(Dictionary(p_key).get("v", Variant()), c) && p_component < c.size() ? c[p_component] : 0.0;
+}
+
+static bool _is_pair(const Variant &p_value) {
+	if (p_value.get_type() != Variant::ARRAY) {
+		return false;
+	}
+	const Array pair = p_value;
+	return pair.size() == 2 && _is_number(pair[0]) && _is_number(pair[1]);
+}
+
+// The handle written in the file. A lone [dt, dv] on a vector key serves every component.
+static bool _stored_handle(const Dictionary &p_key, int p_component, bool p_out, double &r_dt, double &r_dv) {
+	Variant handle = p_key.get(p_out ? "out_handle" : "in_handle", Variant());
+	if (!_is_pair(handle)) {
+		if (handle.get_type() != Variant::ARRAY || p_component >= Array(handle).size() || !_is_pair(Array(handle)[p_component])) {
+			return false;
+		}
+		handle = Array(handle)[p_component];
+	}
+	r_dt = double(Array(handle)[0]);
+	r_dv = double(Array(handle)[1]);
+	return true;
+}
+
+bool StudioKimyaGraph::get_handle(const Array &p_keys, int p_index, int p_component, bool p_out, double &r_dt, double &r_dv) {
+	const int other = p_out ? p_index + 1 : p_index - 1;
+	if (p_index < 0 || p_index >= p_keys.size() || other < 0 || other >= p_keys.size()) {
+		return false;
+	}
+	const int first = MIN(p_index, other);
+	const double span = _key_time(p_keys[first + 1]) - _key_time(p_keys[first]);
+	const String interp = Dictionary(p_keys[first]).get("interp", "smooth");
+	if (interp == "smooth" && _stored_handle(p_keys[p_index], p_component, p_out, r_dt, r_dv)) {
+		r_dt = p_out ? CLAMP(r_dt, 0.0, span) : CLAMP(r_dt, -span, 0.0);
+		return true;
+	}
+	double slope = _tangent(p_keys, p_index, p_component);
+	if (interp == "linear") {
+		slope = span > 0.0 ? (_component_of(p_keys[first + 1], p_component) - _component_of(p_keys[first], p_component)) / span : 0.0;
+	} else if (interp == "stepped") {
+		slope = 0.0;
+	}
+	r_dt = (p_out ? span : -span) / 3.0;
+	r_dv = slope * r_dt;
+	return true;
+}
+
+static void _store_handle(Dictionary &r_key, int p_component, bool p_out, double p_dt, double p_dv) {
+	const String name = p_out ? "out_handle" : "in_handle";
+	Array pair;
+	pair.push_back(p_dt);
+	pair.push_back(p_dv);
+	const Variant value = r_key.get("v", Variant());
+	if (value.get_type() != Variant::ARRAY) {
+		r_key[name] = pair;
+		return;
+	}
+	const Variant old = r_key.get(name, Variant());
+	Array list;
+	list.resize(Array(value).size());
+	for (int c = 0; c < list.size(); c++) {
+		if (_is_pair(old)) {
+			list[c] = Array(old).duplicate();
+		} else if (old.get_type() == Variant::ARRAY && c < Array(old).size()) {
+			list[c] = Array(old)[c];
+		}
+	}
+	if (p_component >= 0 && p_component < list.size()) {
+		list[p_component] = pair;
+	}
+	r_key[name] = list;
+}
+
+void StudioKimyaGraph::set_handle(Array &r_keys, int p_index, int p_component, bool p_out, double p_dt, double p_dv, bool p_break) {
+	const int other = p_out ? p_index + 1 : p_index - 1;
+	if (p_index < 0 || p_index >= r_keys.size() || other < 0 || other >= r_keys.size()) {
+		return;
+	}
+	const int first = MIN(p_index, other);
+	const double span = _key_time(r_keys[first + 1]) - _key_time(r_keys[first]);
+	const double dt = p_out ? CLAMP(p_dt, 0.0, span) : CLAMP(p_dt, -span, 0.0);
+	// The other side is read before the segments turn smooth.
+	double other_dt = 0.0;
+	double other_dv = 0.0;
+	const bool has_other = get_handle(r_keys, p_index, p_component, !p_out, other_dt, other_dv);
+	Dictionary segment = r_keys[first];
+	segment["interp"] = "smooth";
+	Dictionary key = r_keys[p_index];
+	_store_handle(key, p_component, p_out, dt, p_dv);
+	if (p_break) {
+		key["broken"] = true;
+	}
+	if (bool(key.get("broken", false)) || !has_other) {
+		return;
+	}
+	const int other_first = p_out ? p_index - 1 : p_index;
+	Dictionary other_segment = r_keys[other_first];
+	if (String(other_segment.get("interp", "smooth")) != "smooth") {
+		return; // A linear or stepped neighbour keeps its shape.
+	}
+	if (Math::abs(dt) > 1e-9) {
+		_store_handle(key, p_component, !p_out, other_dt, other_dt * p_dv / dt);
+	} else { // Vertical: the other side is vertical too, the other way up.
+		_store_handle(key, p_component, !p_out, 0.0, (p_dv >= 0 ? -1.0 : 1.0) * Math::abs(other_dv));
+	}
+}
+
+void StudioKimyaGraph::align_handles(Array &r_keys, int p_index) {
+	if (p_index < 0 || p_index >= r_keys.size()) {
+		return;
+	}
+	Dictionary key = r_keys[p_index];
+	key.erase("broken");
+	Vector<double> value;
+	_comps(key.get("v", Variant()), value);
+	for (int c = 0; c < value.size(); c++) {
+		double dt = 0.0;
+		double dv = 0.0;
+		if (get_handle(r_keys, p_index, c, true, dt, dv)) {
+			set_handle(r_keys, p_index, c, true, dt, dv, false);
+		}
+	}
+}
+
+// One component of a Bezier segment at p_time. The handles' times stay inside the segment, so time rises along
+// the curve and bisection finds the one point at p_time.
+static double _bezier_at(double p_time, double p_t0, double p_v0, double p_out_dt, double p_out_dv, double p_t1, double p_v1, double p_in_dt, double p_in_dv) {
+	const auto cubic = [](double p_a, double p_b, double p_c, double p_d, double p_s) {
+		const double r = 1.0 - p_s;
+		return r * r * r * p_a + 3.0 * r * r * p_s * p_b + 3.0 * r * p_s * p_s * p_c + p_s * p_s * p_s * p_d;
+	};
+	double low = 0.0;
+	double high = 1.0;
+	for (int i = 0; i < 48; i++) {
+		const double middle = (low + high) * 0.5;
+		(cubic(p_t0, p_t0 + p_out_dt, p_t1 + p_in_dt, p_t1, middle) < p_time ? low : high) = middle;
+	}
+	return cubic(p_v0, p_v0 + p_out_dv, p_v1 + p_in_dv, p_v1, (low + high) * 0.5);
 }
 
 Variant StudioKimyaGraph::sample_curve(const Array &p_keys, double p_time) {
@@ -878,6 +1052,18 @@ Variant StudioKimyaGraph::sample_curve(const Array &p_keys, double p_time) {
 	if (interp == "linear") {
 		for (int c = 0; c < a.size(); c++) {
 			result.write[c] = a[c] + (b[c] - a[c]) * u;
+		}
+		return _from_comps(result, v0);
+	}
+	if (k0.has("out_handle") || k1.has("in_handle")) {
+		for (int c = 0; c < a.size(); c++) {
+			double out_dt = 0.0;
+			double out_dv = 0.0;
+			double in_dt = 0.0;
+			double in_dv = 0.0;
+			get_handle(p_keys, i, c, true, out_dt, out_dv);
+			get_handle(p_keys, i + 1, c, false, in_dt, in_dv);
+			result.write[c] = _bezier_at(p_time, t0, a[c], out_dt, out_dv, t1, b[c], in_dt, in_dv);
 		}
 		return _from_comps(result, v0);
 	}
@@ -1458,6 +1644,18 @@ static Node3D *_build_node(const Dictionary &p_shot, const String &p_id, StudioK
 		Node3D *glyphs = memnew(Node3D);
 		glyphs->set_name("Glyphs");
 		holder->add_child(glyphs);
+	} else if (type == "video_plane") {
+		String problem;
+		const String playable = StudioKimyaVideo::resolve(params.get("video_path", String()), problem);
+		StudioKimyaVideoPlane *plane = memnew(StudioKimyaVideoPlane);
+		plane->set_name("Video");
+		holder->add_child(plane);
+		if (!plane->open(playable, params.get("shaded", false), params.get("chroma_key", false), params.get("billboard", "disabled")) && problem.is_empty()) {
+			problem = vformat(TTR("%s can't be played."), playable);
+		}
+		if (!problem.is_empty()) {
+			r_build.problems.push_back(vformat("%s: %s", String(node.get("name", p_id)), problem));
+		}
 	} else if (StudioKimyaGraph::is_overlay_type(type)) {
 		holder->add_child(StudioKimyaText::build_overlay(type)); // A CanvasLayer: drawn into the viewer's own viewport.
 	}
@@ -1551,6 +1749,64 @@ static void _apply_character(Node3D *p_holder, const Dictionary &p_shot, const D
 	sprite->set_position(Vector3(0, region.size.y * pixel * 0.5, 0)); // Feet at the node's origin.
 }
 
+// The frame is a function of the shot time alone, so any frame can be shown on its own.
+static void _apply_video(Node3D *p_holder, const Dictionary &p_shot, const Dictionary &p_node, double p_time, double p_fps) {
+	StudioKimyaVideoPlane *plane = Object::cast_to<StudioKimyaVideoPlane>(p_holder->get_node_or_null(NodePath("Video")));
+	if (!plane) {
+		return;
+	}
+	const Dictionary params = _params(p_node);
+	const auto number = [&](const char *p_name) {
+		return double(StudioKimyaGraph::evaluate(p_shot, p_node, p_name, p_time, p_fps));
+	};
+	const double t = StudioKimyaGraph::quantize_time(p_time, p_fps, int(p_node.get("animate_on_n", 1)));
+	const double start = number("start_time_sec");
+	const bool shown = t >= start - 1e-6;
+	plane->set_visible(shown);
+	if (shown) {
+		const double length = plane->get_length();
+		const double in = MAX(0.0, number("in_offset_sec"));
+		double at = in + MAX(0.0, t - start) * number("speed");
+		if (length > in) {
+			if (bool(params.get("loop", false))) {
+				at = in + Math::fposmod(at - in, length - in);
+			} else {
+				at = MIN(at, MAX(in, length - 0.05)); // Hold the last frame.
+			}
+		}
+		plane->show_time(MAX(0.0, at));
+	}
+	plane->set_look(number("width_m"), number("opacity"), _to_color(StudioKimyaGraph::evaluate(p_shot, p_node, "chroma_color", p_time, p_fps), Color(0, 1, 0)), number("chroma_threshold"));
+}
+
+void StudioKimyaGraph::camera_pose(const Dictionary &p_shot, const Dictionary &p_node, double p_time, double p_fps, Transform3D &r_transform, real_t &r_fov) {
+	// Camera director moves, evaluated statelessly: each move that has started blends from the shot so far.
+	StudioCameraDirector::Shot shot;
+	shot.position = _eval_vec3(p_shot, p_node, "position", p_time, p_fps, 0, Vector3());
+	shot.rotation_deg = _eval_vec3(p_shot, p_node, "rotation_deg", p_time, p_fps, 0, Vector3());
+	shot.fov = double(evaluate(p_shot, p_node, "fov", p_time, p_fps));
+	const double t = quantize_time(p_time, p_fps, int(p_node.get("animate_on_n", 1)));
+	Array moves = _params(p_node).get("moves", Array());
+	moves = moves.duplicate();
+	_sort_by(moves, "start");
+	for (int i = 0; i < moves.size(); i++) {
+		if (moves[i].get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		const Dictionary move = moves[i];
+		const double start = move.get("start", 0.0);
+		if (t < start) {
+			continue;
+		}
+		const double duration = move.get("duration", 1.0);
+		const double weight = duration > 0.0 ? CLAMP((t - start) / duration, 0.0, 1.0) : 1.0;
+		const StudioCameraDirector::Shot target = StudioCameraDirector::shot_from_dict(move, shot);
+		shot = StudioCameraDirector::interpolate(shot, target, StudioCameraDirector::apply_ease(StudioCameraDirector::ease_from_string(move.get("ease", "linear")), real_t(weight)));
+	}
+	r_transform = shot.get_transform();
+	r_fov = CLAMP(real_t(shot.fov), real_t(1.0), real_t(179.0));
+}
+
 void StudioKimyaGraph::apply(const Dictionary &p_shot, const Build &p_build, double p_time, double p_fps) {
 	for (const KeyValue<String, Vector<Node3D *>> &E : p_build.nodes) {
 		const Dictionary node = find_node(p_shot, E.key);
@@ -1573,31 +1829,7 @@ void StudioKimyaGraph::apply(const Dictionary &p_shot, const Build &p_build, dou
 		}
 		real_t fov = 40.0;
 		if (type == "camera") {
-			// Camera director moves, evaluated statelessly: each move that has started blends from the shot so far.
-			StudioCameraDirector::Shot shot;
-			shot.position = position;
-			shot.rotation_deg = rotation;
-			shot.fov = double(evaluate(p_shot, node, "fov", p_time, p_fps));
-			const double t = quantize_time(p_time, p_fps, int(node.get("animate_on_n", 1)));
-			Array moves = _params(node).get("moves", Array());
-			moves = moves.duplicate();
-			_sort_by(moves, "start");
-			for (int i = 0; i < moves.size(); i++) {
-				if (moves[i].get_type() != Variant::DICTIONARY) {
-					continue;
-				}
-				const Dictionary move = moves[i];
-				const double start = move.get("start", 0.0);
-				if (t < start) {
-					continue;
-				}
-				const double duration = move.get("duration", 1.0);
-				const double weight = duration > 0.0 ? CLAMP((t - start) / duration, 0.0, 1.0) : 1.0;
-				const StudioCameraDirector::Shot target = StudioCameraDirector::shot_from_dict(move, shot);
-				shot = StudioCameraDirector::interpolate(shot, target, StudioCameraDirector::apply_ease(StudioCameraDirector::ease_from_string(move.get("ease", "linear")), real_t(weight)));
-			}
-			transform = shot.get_transform();
-			fov = shot.fov;
+			camera_pose(p_shot, node, p_time, p_fps, transform, fov);
 		}
 		for (Node3D *holder : E.value) {
 			holder->set_transform(transform);
@@ -1607,7 +1839,7 @@ void StudioKimyaGraph::apply(const Dictionary &p_shot, const Build &p_build, dou
 				}
 			} else if (type == "camera") {
 				if (Camera3D *camera = Object::cast_to<Camera3D>(holder->get_node_or_null(NodePath("Camera")))) {
-					camera->set_fov(CLAMP(fov, real_t(1.0), real_t(179.0)));
+					camera->set_fov(fov);
 				}
 			} else if (type == "light") {
 				if (Light3D *light = Object::cast_to<Light3D>(holder->get_node_or_null(NodePath("Light")))) {
@@ -1622,6 +1854,8 @@ void StudioKimyaGraph::apply(const Dictionary &p_shot, const Build &p_build, dou
 				}
 			} else if (type == "character") {
 				_apply_character(holder, p_shot, node, p_time, p_fps);
+			} else if (type == "video_plane") {
+				_apply_video(holder, p_shot, node, p_time, p_fps);
 			} else if (type == "puppet") {
 				StudioKimyaPuppet::apply(holder, p_shot, node, p_time, p_fps);
 			} else if (type == "text3d") {
@@ -1683,6 +1917,25 @@ String StudioKimyaGraph::self_test() {
 	check(evaluate_expression("clamp(t * 10, 0, 5)", vars, result, error) && close_to(result, 5.0), "clamp");
 	check(!evaluate_expression("OS.get_name()", vars, result, error), "no engine access");
 	check(!evaluate_expression("1 +", vars, result, error) && !evaluate_expression("1 / 0", vars, result, error), "errors");
+
+	// Handles left where the curve puts them change nothing; a dragged one bends the curve and mirrors.
+	Dictionary curved = default_node("transform", "transform_1");
+	set_key(curved, "energy", 0.0, 0.0, "smooth");
+	set_key(curved, "energy", 1.0, 3.0, "smooth");
+	set_key(curved, "energy", 2.0, 4.0, "smooth");
+	Array bent = Dictionary(curved["keyframes"])["energy"];
+	const double plain = sample_curve(bent, 0.4);
+	double dt = 0.0;
+	double dv = 0.0;
+	check(get_handle(bent, 1, 0, true, dt, dv), "a middle key has an out handle");
+	set_handle(bent, 1, 0, true, dt, dv, false);
+	check(Math::abs(double(sample_curve(bent, 0.4)) - plain) < 1e-4, "default handles keep the shape");
+	set_handle(bent, 1, 0, true, 0.25, 1.0, false);
+	double in_dt = 0.0;
+	double in_dv = 0.0;
+	get_handle(bent, 1, 0, false, in_dt, in_dv);
+	check(close_to(in_dv / in_dt, 4.0), "aligned handles share a slope");
+	check(close_to(sample_curve(bent, 1.0), 3.0), "keys stay on a bent curve");
 
 	Dictionary shot = default_shot("test", "Test");
 	Array nodes = shot["nodes"];

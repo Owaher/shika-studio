@@ -54,7 +54,7 @@ Outputs: game cutscenes `.ogv` (Theora + Vorbis), 1920x1080, 12 fps; music video
 | Tab | Page | Phase |
 |---|---|---|
 | Nodes | Graph + live viewer | Built in 2 |
-| Timeline | Shots, music, beats | Placeholder in 1, built in 5 |
+| Timeline | Shots, music, beats | Built in 5 |
 | Sets | The Side Scroll page renamed: the 3D editor on `res://scenes` | 1 |
 | Characters | Cast, NPC Generator (unchanged) | 1 |
 | Assets | Sub-tabs: Prop Maker, Raw Assets, Prop Library | 2 (Phase 1 leftover) |
@@ -126,6 +126,7 @@ Outputs: game cutscenes `.ogv` (Theora + Vorbis), 1920x1080, 12 fps; music video
 | `merge` | 4 | | Groups its inputs |
 | `light` | 0 | `light_type` (`directional` / `omni` / `spot`), `preset`, `color`, `energy`, `range`, `spot_angle`, `shadow`, `position`, `rotation_deg` | A `Light3D`. Picking a lighting preset copies its sun into the params; the preset's environment is used by the viewer |
 | `camera` | 0 | `position`, `rotation_deg`, `fov`, `moves` | A `Camera3D`. `moves` = `[{start, duration, ease, position, rotation_deg, fov}]`: each started move blends from the shot so far (`StudioCameraDirector::interpolate` / `apply_ease`), evaluated statelessly |
+| `video_plane` | 0 | see Phase 5, VideoPlane | A video on a quad |
 | `render` | 1 | | The output: its upstream tree is the shot's scene. The first Camera upstream is the render camera |
 
 ### Modifiers (`modifiers`, applied in order)
@@ -142,12 +143,148 @@ Outputs: game cutscenes `.ogv` (Theora + Vorbis), 1920x1080, 12 fps; music video
 
 ### Nodes page
 
-- Toolbar: Shot (res://shots), **+ New Shot** (a Camera and a Sun into a Merge into a Render), **Save Shot** (also Save All / Ctrl+S; the tab shows `*`), **Duration (s)**, **+ Add Node** (also the graph's right-click menu; a new source joins the first free Merge input), Move / Rotate / Scale, **Auto Key**, **Render Camera**. Switching shots with unsaved edits asks for Save All first.
-- Playback: Play / Pause (loops), Stop, a scrubber, the frame / seconds / fps readout, and **Curves**. The shown time is always a whole frame at the project fps.
-- Workspace: the graph (with the curve drawer under it), the inspector (name, Animate on Ns, parameters with a key button each, Camera Moves, the modifier stack), and the live viewer at the output's aspect ratio.
+**Layout** (viewport first):
+
+- Toolbar: Shot (res://shots), **+ New Shot** (a Camera and a Sun into a Merge into a Render), **Save Shot** (also Save All / Ctrl+S; the tab shows `*`), **Duration (s)**, **+ Add Node** (a new source joins the first free Merge input), Move / Rotate / Scale, **Auto Key**. Switching shots with unsaved edits asks for Save All first.
+- Upper split (about 65% of the height):
+  - Left (about 70% of the width): the live viewer at the output's aspect ratio, with the **Camera View / Free Roam** button.
+  - Right (about 30%): the **Stage Outliner** (the shot's Camera, Lights, Assets / Props, Characters, Puppets, Text3D and Overlays; click selects, right-click opens the node menu) over the inspector (name, Animate on Ns, parameters with a key button each, Camera Moves, the modifier stack).
+  - Under them, the timeline (below).
+- Lower panel, full width (about 35%): the curve drawer (when **Curves** is on) over the node graph. **Hide Graph / Show Graph** collapses the graph. Node title bars are coloured by type.
+
+**Camera preview**
+
+- **Tab** switches Camera View and Free Roam (held Tab repeats are swallowed), unless a text or numeric field has the focus.
+- Camera View looks through the render camera's position, rotation, FOV and moves, including upstream Transforms. With no camera wired to Render it uses the selected camera, else the first one in the shot.
+- Free Roam is the orbit / fly view (hold the right button: look and W A S D, Q / E). Every Camera node is drawn as a camera body and a 2 m view frustum (the selected one yellow) and can be moved with the gizmo, wired or not. The gizmo is hidden on the camera being looked through.
+- A new Camera node is at (0, 1.5, 6), pitched down to aim at (0, 0, 0).
+- A selected node with 2 or more position keys shows its motion path as a dotted line, with a cross at each key. The path is the curve without modifiers, in the parent's current space.
+
+**Timeline**
+
+- Play / Pause (loops), Stop, the frame / seconds / fps readout, **Tracks**, **Curves**, **Hide Graph**. The shown time is always a whole frame at the project fps.
+- Ruler with frame ticks, frame numbers and one grid line per second; drag to move the playhead.
+- The selected node's row shows one diamond per key time (all its parameters together). Click selects and jumps there, drag retimes (snapped to frames; it can't land on another key of the same parameter), right-click or Delete / Backspace removes.
+- **Tracks**: one row per node with keys, enabled modifiers or camera moves (4 shown, the wheel scrolls). Keys are diamonds; modifiers and camera moves are bars over their time span (Path and moves: start to end; the others: the whole shot). The tooltip lists key times. Click a row to select its node.
+
+**Editing keys and menu**
+
+| Keys | Action |
+|---|---|
+| Tab | Camera View / Free Roam |
+| Delete, Backspace | Delete the selected nodes and their wires (on the timeline or curve editor: the selected key) |
+| Ctrl+D | Duplicate |
+| Ctrl+C / Ctrl+X / Ctrl+V | Copy / Cut / Paste |
+| Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y | Undo / Redo |
+
+- They are ignored while a text or numeric field has the focus; all but Tab are also left to other editor docks while one of those has the focus.
+- Copies keep parameters, keys, curves, modifiers and the wires between the copied nodes; they get new IDs, sit (40, 40) down and right, and Follow / Look-at / balloon targets that were copied too point at the copies. External wires are not copied. The clipboard survives switching shots.
+- Right-clicking a node, empty graph space or an outliner entry: Add Node, Duplicate, Cut, Copy, Paste, Disconnect Wires, Delete.
+- Undo is the page's own: up to 100 whole-shot snapshots, one per edit (a drag is one step). Loading or creating a shot clears it.
+
+**Editing values**
+
 - Editing a keyable value keys it at the current time when Auto Key is on or the value already has keys; otherwise it sets the static value. The gizmo writes the selected node's `position` / `rotation_deg` / `scale` the same way (position converted into its parent's space).
 - Curves: pick a parameter and component; click a key to select it and jump there, drag it (snapped to frames; it can't land on another key), set its time and interpolation, or delete it. Click elsewhere to move the playhead.
 - In debug builds the Studio runs `StudioKimyaGraph::self_test()` at start and prints any failure.
+
+## Phase 5
+
+### Godot UI toggle
+
+- **Godot UI** (top right of the Studio bar) replaces Godot Advanced. Off (the default) while the Studio is shown: the scene tab strip, the 2D / 3D / Script / Game / Asset Store / Studio switcher, the run / play / movie buttons and the bottom dock (Output, Debugger, Audio, Animation, Shader Editor) are hidden, and so are the side docks (distraction-free mode). On: all of them show.
+- Saved in EditorSettings project metadata, `kimya_studio` / `godot_ui`.
+- Leaving the Studio always shows the bars again. Hidden buttons don't take their shortcuts (F5, Ctrl+F1..), so use the toggle first.
+- The bars are found by class in the editor's node tree (`EditorSceneTabs`, `EditorRunBar`, `EditorBottomPanel`, and the main screen buttons' parent in `EditorTitleBar`); no editor file is changed.
+
+### Layout
+
+- Every split on every Studio page keeps its dragged offset in EditorSettings project metadata, section `kimya_layout`, key `<page>_split_<n>` (`nodes`, `timeline`, `sets`, `characters`, `assets`, ...; `n` is the split's order on the page), restored when the project opens. Adding a split to a page renumbers the ones after it.
+- Splits' panels are clipped, with size floors capped at 140 x 80; each page scrolls when the window is smaller than its content; the Nodes and Timeline toolbars wrap. Deliver is still a placeholder with no split.
+
+### VideoPlane
+
+Node type `video_plane` (0 inputs, one output): a video on a quad, wired into Merge or Transform.
+
+| Param | Default | Meaning |
+|---|---|---|
+| `video_path` | `""` | `.ogv`, or `.mp4` / `.mov` / `.webm` |
+| `start_time_sec` | 0 | Shot time the clip appears; hidden before it |
+| `in_offset_sec` | 0 | Video time shown at that moment |
+| `speed` | 1 | Video seconds per shot second |
+| `loop` | false | Loops from `in_offset_sec` to the end; off holds the last frame |
+| `width_m` | 4 | Quad width; the height follows the video |
+| `opacity` | 1 | |
+| `billboard` | `disabled` | `disabled`, `enabled`, `fixed_y` |
+| `shaded` | false | Off shows the video's own colours |
+| `chroma_key`, `chroma_color`, `chroma_threshold` | false, green, 0.4 | Keys a colour out |
+| `position`, `rotation_deg`, `scale` | (0, 1.5, 0), 0, 1 | As other objects |
+
+- Video time = `in_offset_sec + (t - start_time_sec) * speed`, a function of the shot time alone (nothing plays on its own; the frame is decoded or seeked). The video's sound is not played.
+- Conversion: FFmpeg (PATH, or Editor Settings > Kimya > FFmpeg Path) writes `res://renders/video_cache/<name>_<hash of path and modified time>.ogv` in the background (Theora q 7, a keyframe every 12 frames, no audio). It writes `.part.ogv` and renames it when finished. The viewer rebuilds when it's done.
+- Code: `studio_kimya_video.{h,cpp}`.
+
+### Bezier handles
+
+- A key may hold `in_handle` and `out_handle`, offsets `[dt, dv]` from the key, and `broken` (bool). A vector key's handle is an array with one pair or `null` per component. All optional: old files are unchanged.
+- Handles apply to `smooth` segments. With neither handle the segment is the Catmull-Rom Hermite as before; a missing side is that tangent as a handle (a third of the segment long), so the first drag doesn't jump. `dt` is clamped inside the segment, so time never runs backwards.
+- Curve editor: the selected key shows both handles. Dragging a tip shapes the curve and turns the segment smooth; the other side keeps the same slope. **Shift** drag moves one side alone and marks the key broken until **Align Handles**.
+- Changing a key's value (inspector, gizmo, Auto Key) keeps its handles.
+
+## Timeline page (Phase 5)
+
+### `res://data/kimya_timeline.json`
+
+```json
+{
+	"schema_version": 1,
+	"audio_path": "res://music/song.wav",
+	"audio_offset_sec": 0.0,
+	"bpm": 120.0,
+	"snap_to_beats": true,
+	"beat_markers": [0.0, 0.5, 1.0],
+	"clips": [ { "id": "clip_1", "shot_path": "res://shots/kv_shot_01.json", "in_sec": 0.0, "out_sec": 5.0 } ]
+}
+```
+
+- Clips play one after another in array order; `in_sec` / `out_sec` are shot times. `audio_offset_sec` is where the music file starts on the timeline (negative skips into it). `beat_markers` are timeline seconds.
+- Code: `studio_kimya_timeline.{h,cpp}` (`StudioKimyaSequence`: data), `studio_kimya_timeline_page.{h,cpp}`. Saved by Save All / Ctrl+S; the tab shows `*`.
+
+### Page
+
+- Preview (viewer at the output's aspect) of the active clip's shot at its local time, through its render camera; settings column on the right; tracks below.
+- **Video / Shot track:** drag a clip to reorder; drag an edge to trim (later clips follow; with Snap to Beats the clip's end lands on a marker within 10 px, else on a whole frame); double-click opens the shot in Nodes.
+- **Audio track:** waveform for `.wav`, placeholder bars for `.ogg` / `.mp3`; beat markers can be dragged. **Make Beat Grid** replaces them with one every 60 / BPM seconds from the music's start.
+- Keys: Space play / pause, **M** marker at the playhead, Delete the selected clip or marker. Wheel zooms, Shift+wheel or middle-drag pans.
+- The preview reads shots from disk (save on Nodes first); it re-reads them each time the tab is shown. The page has no undo.
+
+## Phase 6
+
+### Video conversion progress
+
+- FFmpeg runs through non-blocking pipes (`-progress` on stdout, the video's `Duration:` on stderr). Both are drained every frame until no job is left, so a conversion finishes with its page closed.
+- The VideoPlane inspector and the trim dialog show "Converting video..." with a progress bar (indeterminate until FFmpeg reports a length). The viewer rebuilds when it's done.
+
+### VideoPlane inspector and trim dialog
+
+- Inspector: **Choose Video...**, **Trim and Configure Video...**, a start / end / length summary, then **Timing and Playback** (speed, loop), **3D Plane and Framing** (width, billboard, position, rotation, scale) and **Appearance** (opacity, unshaded, chroma key). The file format is unchanged; Unshaded is `shaded` inverted.
+- Dialog: preview with Play / Pause and a scrubber; a bar of the whole video with a draggable **Start Marker** (`in_offset_sec`) and the shaded **Shot Span**, `(duration - start_time_sec) * speed`; then every setting in the same groups (billboard: Off, Y-Axis, Full). Edits apply at once and undo like inspector edits.
+
+### Picking and tool keys (Nodes)
+
+- A click without a drag, off the gizmo, selects the nearest object by its bounds: asset, character, puppet, Text3D, VideoPlane, light, and in Free Roam camera. Overlays and Transform / Merge aren't pickable.
+- **Select** (V or Esc, no gizmo), **Move** (M), **Rotate** (R), **Scale** (E), **F** frames the selection in Free Roam. Ignored while typing and while the right button flies.
+
+### Nodes layout
+
+- The viewer fills its panel. Camera View darkens what lies outside the output's frame and widens the view's FOV so the frame matches the render; Free Roam only outlines it. Overlays lay out inside the frame (the SubViewport's `kimya_frame` meta; absent in a render).
+- Stage Outliner and Node Inspector are framed, titled panels. Opening or switching shots centres the graph on its nodes.
+- The Studio bar's Save All status label is gone (the toast says the same).
+
+### Timeline audio
+
+- Audio comes from the imported resource, else it is read straight from the `.wav` / `.ogg` / `.mp3` file.
+- Dragging the playhead while stopped plays 0.1 s of the music there.
 
 ## Branch rules
 

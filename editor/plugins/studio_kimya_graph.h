@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/math/transform_3d.h"
 #include "core/string/ustring.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/vector.h"
@@ -51,7 +52,7 @@ inline constexpr int SCHEMA_VERSION = 1;
 inline constexpr int MAX_MERGE_INPUTS = 4;
 
 // Vocabulary.
-PackedStringArray get_node_types(); // asset, character, puppet, text3d, transform, merge, light, camera, overlays, render.
+PackedStringArray get_node_types(); // asset, character, puppet, text3d, transform, merge, light, camera, overlays, video_plane, render.
 String get_type_label(const String &p_type); // Translated.
 int get_input_count(const String &p_type); // 0, 1, or MAX_MERGE_INPUTS (merge).
 bool has_output(const String &p_type); // Every type but render.
@@ -88,6 +89,9 @@ void disconnect_input(Dictionary &r_shot, const String &p_to, int p_port);
 void remove_node(Dictionary &r_shot, const String &p_id); // With its connections.
 
 // Keyframes: node.keyframes[param] = [{t, v, interp}] sorted by t; interp is the segment leaving that key.
+// A key may also hold Bezier handles for "smooth" segments, as offsets [dt, dv] from the key: in_handle and
+// out_handle (one pair for a number; an array with a pair or null per component for a vector) and broken (the two
+// sides no longer move together). A side without a handle keeps the Catmull-Rom tangent.
 static constexpr double KEY_TIME_EPSILON = 0.0005; // Keys closer than half a millisecond are the same key.
 int find_key(const Dictionary &p_node, const String &p_param, double p_time); // -1 when none.
 bool has_keys(const Dictionary &p_node, const String &p_param);
@@ -101,6 +105,13 @@ void sort_keys(Array &r_keys);
 double quantize_time(double p_time, double p_fps, int p_animate_on_n);
 // The curve's value at p_time (held before the first and after the last key); Variant() with no keys.
 Variant sample_curve(const Array &p_keys, double p_time);
+// The handle of p_component on one side of a key: the stored one, else the one that draws the segment as it is.
+// False when there is no segment on that side.
+bool get_handle(const Array &p_keys, int p_index, int p_component, bool p_out, double &r_dt, double &r_dv);
+// Stores it (clamped so time never runs backwards) and makes that segment "smooth". With p_break false, and a key
+// that isn't broken, the other side turns to the same slope.
+void set_handle(Array &r_keys, int p_index, int p_component, bool p_out, double p_dt, double p_dv, bool p_break);
+void align_handles(Array &r_keys, int p_index); // Clears broken: the in side follows the out side.
 // The parameter at p_time: its curve (or static value) at the node's quantized time, then its modifiers in order.
 Variant evaluate(const Dictionary &p_shot, const Dictionary &p_node, const String &p_param, double p_time, double p_fps);
 // Deterministic value noise in -1..1, smooth in p_x, one independent stream per seed and component.
@@ -120,6 +131,9 @@ struct Build {
 	PackedStringArray problems;
 };
 Build build(const Dictionary &p_shot);
+// A Camera node's pose at p_time in its parent's space: its parameters, then its Camera Director moves. Works for a
+// camera that isn't built (not wired to Render), for the viewer and its frustum drawing.
+void camera_pose(const Dictionary &p_shot, const Dictionary &p_node, double p_time, double p_fps, Transform3D &r_transform, real_t &r_fov);
 // Sets every built node's animated values for p_time.
 void apply(const Dictionary &p_shot, const Build &p_build, double p_time, double p_fps);
 

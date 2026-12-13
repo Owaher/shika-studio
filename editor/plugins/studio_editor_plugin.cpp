@@ -51,6 +51,9 @@
 #include "editor/plugins/studio_folder_tree.h"
 #include "editor/plugins/studio_kimya_nodes_page.h" // Kimya
 #include "editor/plugins/studio_kimya_project.h" // Kimya
+#include "editor/plugins/studio_kimya_timeline_page.h" // Kimya
+#include "editor/plugins/studio_kimya_video.h" // Kimya
+#include "editor/settings/editor_settings.h" // Kimya
 #include "editor/plugins/studio_prop_library.h" // Kimya
 #include "editor/plugins/studio_raw_assets_page.h" // Kimya
 #include "editor/plugins/studio_play_page.h"
@@ -68,10 +71,12 @@
 #include "scene/gui/line_edit.h"
 #include "scene/gui/option_button.h"
 #include "scene/gui/panel_container.h"
+#include "scene/gui/scroll_container.h" // Kimya
 #include "scene/gui/spin_box.h" // Kimya
 #include "scene/gui/split_container.h"
 #include "scene/gui/tab_bar.h"
 #include "scene/gui/tab_container.h"
+#include "scene/main/window.h" // Kimya
 #include "scene/resources/style_box_flat.h"
 #include "scene/scene_string_names.h"
 
@@ -782,6 +787,8 @@ bool StudioEditorPlugin::_is_page_unsaved(int p_page) const {
 			return assets_page && assets_page->has_unsaved_changes();
 		case PAGE_NODES:
 			return nodes_page && nodes_page->has_unsaved_changes(); // Kimya
+		case PAGE_TIMELINE:
+			return timeline_page && timeline_page->has_unsaved_changes(); // Kimya
 		case PAGE_PLAY:
 			return play_page && play_page->has_unsaved_changes(); // Test presets.
 		default:
@@ -805,7 +812,7 @@ void StudioEditorPlugin::_refresh_tab_titles() {
 // Save All (Ctrl+S): saves every tab with unsaved edits, in tab order. A tab that refuses (a duplicate
 // Door ID, an empty Title, ...) has already shown why; Save All stops there and switches to that tab.
 void StudioEditorPlugin::_save_all() {
-	const int order[] = { PAGE_NODES, PAGE_STORY, PAGE_MAPS, PAGE_EVENTS, PAGE_DIALOGUE, PAGE_DATABASE, PAGE_CHARACTERS, PAGE_ASSETS, PAGE_PLAY };
+	const int order[] = { PAGE_NODES, PAGE_TIMELINE, PAGE_STORY, PAGE_MAPS, PAGE_EVENTS, PAGE_DIALOGUE, PAGE_DATABASE, PAGE_CHARACTERS, PAGE_ASSETS, PAGE_PLAY };
 	PackedStringArray saved;
 	bool refused = false;
 	for (const int page : order) {
@@ -828,6 +835,8 @@ void StudioEditorPlugin::_save_all() {
 			ok = assets_page->save_if_dirty(summary);
 		} else if (page == PAGE_NODES) {
 			ok = nodes_page->save_if_dirty(summary); // Kimya
+		} else if (page == PAGE_TIMELINE) {
+			ok = timeline_page->save_if_dirty(summary); // Kimya
 		} else if (page == PAGE_PLAY) {
 			ok = play_page->save_if_dirty(summary);
 		} else {
@@ -854,14 +863,9 @@ void StudioEditorPlugin::_save_all() {
 		saved.push_back(vformat("%s: %s", page_titles[page], summary.get_slicec('\n', 0)));
 	}
 	if (saved.is_empty()) {
-		save_status_label->set_text(TTR("Nothing to save."));
-		save_status_label->set_tooltip_text(String());
 		StudioUiFx::show_toast(main_vbox, TTR("Nothing to save."), StudioUiFx::TOAST_INFO);
 		return;
 	}
-	const String full = String("\n").join(saved);
-	save_status_label->set_text(saved.size() == 1 ? saved[0] : vformat(TTR("%d results (hover for details)"), saved.size()));
-	save_status_label->set_tooltip_text(full);
 	_refresh_tab_titles();
 	// A refused save keeps its warning popup; the toast only says how it went.
 	if (refused) {
@@ -903,42 +907,107 @@ StudioEditorPlugin::~StudioEditorPlugin() {
 	StudioUiFx::shutdown(); // Frees the synthesised sounds before the engine shuts down.
 }
 
+// Kimya: Godot's own chrome: the scene tab strip, the main screen switcher, the run / play / movie buttons and the
+// bottom dock. Found by class in the editor's node tree, so no editor file has to change.
+static void _find_editor_chrome(Node *p_node, const Node *p_skip, bool p_in_title_bar, Vector<Control *> &r_chrome) {
+	if (p_node == p_skip) {
+		return; // The Studio itself.
+	}
+	const String type = p_node->get_class();
+	if (type == "EditorSceneTabs" || type == "EditorRunBar" || type == "EditorBottomPanel") {
+		if (Control *control = Object::cast_to<Control>(p_node)) {
+			r_chrome.push_back(control);
+		}
+		return;
+	}
+	const bool in_title_bar = p_in_title_bar || type == "EditorTitleBar";
+	if (in_title_bar) {
+		Button *button = Object::cast_to<Button>(p_node);
+		if (button && (button->get_theme_type_variation() == StringName("MainScreenButton") || button->get_text() == "2D" || button->get_text() == "3D")) {
+			Control *switcher = Object::cast_to<Control>(button->get_parent());
+			if (switcher && !r_chrome.has(switcher)) {
+				r_chrome.push_back(switcher);
+			}
+		}
+	}
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		_find_editor_chrome(p_node->get_child(i), p_skip, in_title_bar, r_chrome);
+	}
+}
+
+void StudioEditorPlugin::_apply_studio_chrome() {
+	if (studio_active && !godot_ui_button->is_pressed()) {
+		Vector<Control *> chrome;
+		_find_editor_chrome(EditorNode::get_singleton(), main_vbox, false, chrome);
+		for (Control *control : chrome) {
+			if (control->is_visible()) {
+				control->set_visible(false);
+				hidden_chrome.push_back(control->get_instance_id());
+			}
+		}
+		return;
+	}
+	for (const ObjectID &id : hidden_chrome) {
+		if (Control *control = Object::cast_to<Control>(ObjectDB::get_instance(id))) {
+			control->set_visible(true);
+		}
+	}
+	hidden_chrome.clear();
+}
+
 void StudioEditorPlugin::_apply_studio_docks() {
 	if (!studio_active) {
 		return;
 	}
-	// "Godot Advanced" off hides the side docks. Uses distraction-free mode so the
-	// editor's own toggle and shortcut stay in sync. The bottom panel is never hidden.
-	EditorNode::get_singleton()->set_distraction_free_mode(!advanced_button->is_pressed());
+	// "Godot UI" off hides the side docks (distraction-free mode) and the four editor bars.
+	EditorNode::get_singleton()->set_distraction_free_mode(!godot_ui_button->is_pressed());
+	_apply_studio_chrome();
 }
 
-void StudioEditorPlugin::_advanced_toggled(bool p_pressed) {
+void StudioEditorPlugin::_godot_ui_toggled(bool p_pressed) {
+	if (EditorSettings::get_singleton()) {
+		EditorSettings::get_singleton()->set_project_metadata("kimya_studio", "godot_ui", p_pressed);
+	}
 	_apply_studio_docks();
 }
 
-// The plugin is built inside EditorNode's constructor, before EditorNode is in ClassDB, so its signals
-// can only be connected once the plugin enters the tree.
-void StudioEditorPlugin::_notification(int p_what) {
-	EditorNode *editor = EditorNode::get_singleton();
-	if (!editor) {
-		return;
-	}
-	const Callable callback = callable_mp(this, &StudioEditorPlugin::_distraction_free_mode_changed);
-	if (p_what == NOTIFICATION_ENTER_TREE) {
-		if (!editor->is_connected(SNAME("distraction_free_mode_changed"), callback)) {
-			editor->connect(SNAME("distraction_free_mode_changed"), callback);
-		}
-	} else if (p_what == NOTIFICATION_EXIT_TREE) {
-		if (editor->is_connected(SNAME("distraction_free_mode_changed"), callback)) {
-			editor->disconnect(SNAME("distraction_free_mode_changed"), callback);
-		}
+// Kimya: a clip double-clicked on the Timeline opens its shot in Nodes.
+void StudioEditorPlugin::_open_shot_from_timeline(const String &p_path) {
+	nav_tabs->set_current_tab(PAGE_NODES);
+	nodes_page->open_shot(p_path);
+}
+
+// Kimya: every split on a page keeps its dragged offset in the project's editor metadata ("kimya_layout"), keyed
+// by page and order, and gets low size floors and clipped panels so nothing jams when resized.
+static void _split_dragged(int p_offset, const String &p_key) {
+	if (EditorSettings::get_singleton()) {
+		EditorSettings::get_singleton()->set_project_metadata("kimya_layout", p_key, p_offset);
 	}
 }
 
-void StudioEditorPlugin::_distraction_free_mode_changed(bool p_enabled) {
-	// Keep the button in sync if distraction-free mode is toggled another way while in Studio.
-	if (studio_active) {
-		advanced_button->set_pressed_no_signal(!p_enabled);
+static void _persist_splits(Node *p_node, const String &p_page, int &r_index) {
+	if (Object::cast_to<Window>(p_node)) {
+		return; // Dialogs keep their own layout.
+	}
+	if (SplitContainer *split = Object::cast_to<SplitContainer>(p_node)) {
+		const String key = p_page + "_split_" + itos(r_index++);
+		if (EditorSettings::get_singleton()) {
+			const Variant saved = EditorSettings::get_singleton()->get_project_metadata("kimya_layout", key, Variant());
+			if (saved.get_type() == Variant::INT) {
+				split->set_split_offset(int(saved));
+			}
+		}
+		split->connect("dragged", callable_mp_static(&_split_dragged).bind(key));
+		for (int i = 0; i < split->get_child_count(); i++) {
+			if (Control *child = Object::cast_to<Control>(split->get_child(i))) {
+				const Size2 floor = child->get_custom_minimum_size();
+				child->set_custom_minimum_size(Size2(MIN(floor.x, real_t(140 * EDSCALE)), MIN(floor.y, real_t(80 * EDSCALE))));
+				child->set_clip_contents(true);
+			}
+		}
+	}
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		_persist_splits(p_node->get_child(i), p_page, r_index);
 	}
 }
 
@@ -1183,6 +1252,7 @@ void StudioEditorPlugin::make_visible(bool p_visible) {
 		callable_mp(this, &StudioEditorPlugin::_apply_studio_docks).call_deferred();
 	} else if (studio_active) {
 		studio_active = false;
+		_apply_studio_chrome(); // Kimya: give Godot its bars back.
 		EditorNode::get_singleton()->set_distraction_free_mode(distraction_free_before_studio);
 	}
 }
@@ -1194,8 +1264,9 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	main_vbox->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT);
 	main_vbox->hide();
 	StudioUiFx::init(main_vbox); // Settings, and the synthesised UI sounds.
+	StudioKimyaVideo::register_settings(); // Kimya: the FFmpeg path.
 
-	// Top navigation bar: sub-tabs on the left, "Godot Advanced" toggle on the right.
+	// Top navigation bar: sub-tabs on the left, "Godot UI" toggle on the right.
 	HBoxContainer *nav_bar = memnew(HBoxContainer);
 	main_vbox->add_child(nav_bar);
 
@@ -1209,12 +1280,6 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	nav_bar->add_child(search);
 
 	// Save All: one button (and Ctrl+S) for every tab; tabs with unsaved edits show " *".
-	save_status_label = memnew(Label);
-	save_status_label->set_mouse_filter(Control::MOUSE_FILTER_PASS); // So its tooltip shows.
-	save_status_label->set_max_lines_visible(1);
-	save_status_label->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_ELLIPSIS);
-	save_status_label->set_custom_minimum_size(Size2(160, 0) * EDSCALE);
-	nav_bar->add_child(save_status_label);
 	problems_button = memnew(Button);
 	problems_button->set_text(TTRC("Problems"));
 	problems_button->set_tooltip_text(TTRC("Check every scene, map, event, dialogue and data file for broken links and missing files."));
@@ -1231,13 +1296,6 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	nav_bar->add_child(save_all_button);
 	main_vbox->connect(SceneStringName(gui_input), callable_mp(this, &StudioEditorPlugin::_main_gui_input));
 
-	advanced_button = memnew(Button);
-	advanced_button->set_text(TTRC("Godot Advanced"));
-	advanced_button->set_toggle_mode(true);
-	advanced_button->set_tooltip_text(TTRC("Show Godot's side docks (Scene, Inspector, FileSystem) while in the Studio tab."));
-	advanced_button->connect(SceneStringName(toggled), callable_mp(this, &StudioEditorPlugin::_advanced_toggled));
-	nav_bar->add_child(advanced_button);
-
 	sfx_button = memnew(Button);
 	sfx_button->set_text(TTRC("SFX"));
 	sfx_button->set_toggle_mode(true);
@@ -1245,6 +1303,15 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	sfx_button->set_tooltip_text(TTRC("Studio UI sounds (tab switch, popups, save, play). The volume and popup / panel animations are in Editor Settings > Studio > UI Fx."));
 	sfx_button->connect(SceneStringName(toggled), callable_mp(this, &StudioEditorPlugin::_sfx_toggled));
 	nav_bar->add_child(sfx_button);
+
+	// Kimya: one switch for all of Godot's chrome, at the top right.
+	godot_ui_button = memnew(Button);
+	godot_ui_button->set_text(TTRC("Godot UI"));
+	godot_ui_button->set_toggle_mode(true);
+	godot_ui_button->set_pressed_no_signal(EditorSettings::get_singleton() && bool(EditorSettings::get_singleton()->get_project_metadata("kimya_studio", "godot_ui", false)));
+	godot_ui_button->set_tooltip_text(TTRC("Show Godot's scene tabs, 2D / 3D / Script switcher, run buttons, bottom dock and side docks while in the Studio. Leaving the Studio always shows them."));
+	godot_ui_button->connect(SceneStringName(toggled), callable_mp(this, &StudioEditorPlugin::_godot_ui_toggled));
+	nav_bar->add_child(godot_ui_button);
 
 	// Kimya: the project bar: the project, its output preset and size, or an ID box and "Initialize Kimya
 	// Project" ("Make Kimya Project" on a game project).
@@ -1302,7 +1369,7 @@ StudioEditorPlugin::StudioEditorPlugin() {
 
 	const char *page_names[PAGE_MAX] = {
 		TTRC("Nodes"), // Kimya: placeholder until Phase 2.
-		TTRC("Timeline"), // Kimya: placeholder until Phase 5.
+		TTRC("Timeline"), // Kimya
 		TTRC("Sets"), // Kimya: was "Side Scroll".
 		TTRC("Maps"),
 		TTRC("Events"),
@@ -1353,6 +1420,9 @@ StudioEditorPlugin::StudioEditorPlugin() {
 		} else if (i == PAGE_NODES) {
 			nodes_page = memnew(StudioKimyaNodesPage); // Kimya
 			page = nodes_page;
+		} else if (i == PAGE_TIMELINE) {
+			timeline_page = memnew(StudioKimyaTimelinePage); // Kimya
+			page = timeline_page;
 		} else if (i == PAGE_CHARACTERS) {
 			characters_tabs = memnew(TabContainer);
 			characters_page = memnew(StudioCharactersPage);
@@ -1374,9 +1444,17 @@ StudioEditorPlugin::StudioEditorPlugin() {
 			placeholder->set_vertical_alignment(VERTICAL_ALIGNMENT_CENTER);
 			page = placeholder;
 		}
-		page_host->add_child(page);
-		page->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT);
-		pages.push_back(page);
+		// Kimya: each page scrolls when the window is smaller than it, and keeps its split layout.
+		static const char *layout_keys[PAGE_MAX] = { "nodes", "timeline", "sets", "maps", "events", "dialogue", "database", "characters", "assets", "play", "deliver" };
+		page->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+		page->set_v_size_flags(Control::SIZE_EXPAND_FILL);
+		ScrollContainer *scroll = memnew(ScrollContainer);
+		scroll->add_child(page);
+		page_host->add_child(scroll);
+		scroll->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT);
+		pages.push_back(scroll);
+		int split_index = 0;
+		_persist_splits(page, layout_keys[i], split_index);
 	}
 	// Kimya: game-only tabs are hidden, not removed, so every set_current_tab(PAGE_X) keeps working.
 	for (const int page : { PAGE_MAPS, PAGE_EVENTS, PAGE_DIALOGUE, PAGE_DATABASE, PAGE_PLAY }) {
@@ -1396,6 +1474,8 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	assets_page->set_dirty_callback(refresh_titles);
 	prop_library->set_open_callback(callable_mp(this, &StudioEditorPlugin::_open_prop_in_maker)); // Kimya
 	nodes_page->set_dirty_callback(refresh_titles); // Kimya
+	timeline_page->set_dirty_callback(refresh_titles); // Kimya
+	timeline_page->set_open_shot_callback(callable_mp(this, &StudioEditorPlugin::_open_shot_from_timeline)); // Kimya
 	play_page->set_dirty_callback(refresh_titles);
 	_refresh_tab_titles();
 	// Show only page 0 (Nodes) at launch, matching the TabBar's initial current tab.

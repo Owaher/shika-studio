@@ -36,21 +36,91 @@
 #include "editor/plugins/studio_kimya_graph.h"
 #include "scene/gui/box_container.h"
 
-class AspectRatioContainer;
 class EditorFileDialog;
 class StudioKimyaRigEditor;
 class Button;
 class GraphEdit;
-class HSlider;
+class ItemList;
 class Label;
 class MenuButton;
+class MeshInstance3D;
 class OptionButton;
 class PopupMenu;
+class ProgressBar;
 class SpinBox;
+class StudioKimyaVideoTrimDialog;
 class StudioPropViewport;
 
+// Drawn over the Nodes viewport: the output's frame inside a panel of any shape.
+class StudioKimyaFrameGuide : public Control {
+	GDCLASS(StudioKimyaFrameGuide, Control);
+
+	double aspect = 16.0 / 9.0;
+	bool masked = false;
+
+protected:
+	void _notification(int p_what);
+
+public:
+	static Rect2 fit(const Size2 &p_size, double p_aspect); // The largest centred rectangle of that aspect.
+	void set_frame(double p_aspect, bool p_masked); // Masked darkens what the camera doesn't see.
+};
+
+// The Nodes page's timeline: a frame / second ruler with the playhead, the selected node's keyframe diamonds
+// (click, drag to retime, right-click or Delete to remove) and one track row per animated node.
+class StudioKimyaTimeline : public Control {
+	GDCLASS(StudioKimyaTimeline, Control);
+
+	enum DragMode {
+		DRAG_NONE,
+		DRAG_PLAYHEAD,
+		DRAG_KEY,
+	};
+
+	Dictionary shot; // Shared with the page, read when drawing.
+	String selected_id;
+	double duration = 5.0;
+	double fps = 12.0;
+	double time = 0.0;
+	double selected_key_time = -1.0;
+	bool tracks_visible = true;
+	int scroll = 0; // First shown track row.
+	DragMode drag = DRAG_NONE;
+	double drag_from = 0.0;
+	real_t drag_press_x = 0.0;
+	bool drag_moved = false;
+
+	Callable seek_callback; // (seconds)
+	Callable node_callback; // (node id)
+	Callable key_select_callback; // (seconds; -1 clears)
+	Callable key_move_callback; // (from, to) -> bool
+	Callable key_delete_callback; // (seconds)
+
+	Vector<String> _track_ids() const; // Nodes with keys, enabled modifiers or camera moves.
+	Vector<double> _key_times(const String &p_id) const; // Every parameter's key times, merged.
+	int _shown_rows() const;
+	real_t _gutter() const;
+	real_t _time_to_x(double p_time) const;
+	double _x_to_time(real_t p_x) const; // Snapped to a frame.
+	int _key_at(const Point2 &p_position, const Vector<double> &p_times) const;
+
+protected:
+	void _notification(int p_what);
+
+public:
+	virtual void gui_input(const Ref<InputEvent> &p_event) override;
+	virtual String get_tooltip(const Point2 &p_pos) const override;
+	virtual Size2 get_minimum_size() const override;
+	void set_data(const Dictionary &p_shot, const String &p_selected_id, double p_duration, double p_fps, double p_time, double p_selected_key_time);
+	void set_tracks_visible(bool p_visible);
+	void set_callbacks(const Callable &p_seek, const Callable &p_node, const Callable &p_key_select, const Callable &p_key_move, const Callable &p_key_delete);
+
+	StudioKimyaTimeline();
+};
+
 // The Nodes page's curve editor: the selected parameter's keys over the shot, one line per component.
-// Click a key to select it and drag it (time and value); click elsewhere to move the playhead.
+// Click a key to select it and drag it (time and value); click elsewhere to move the playhead. The selected key
+// shows its Bezier handles: drag a tip to shape the curve (Shift moves that side alone).
 class StudioKimyaCurveView : public Control {
 	GDCLASS(StudioKimyaCurveView, Control);
 
@@ -61,16 +131,19 @@ class StudioKimyaCurveView : public Control {
 	int component = -1; // -1 draws every component.
 	int drag_key = -1;
 	int drag_component = 0;
+	int handle_drag = 0; // -1 the selected key's in handle, 1 its out handle, 0 none.
 	double value_min = 0.0;
 	double value_max = 1.0;
 	Callable select_callback; // (index)
 	Callable seek_callback; // (seconds)
 	Callable move_callback; // (index, seconds, component, value)
+	Callable handle_callback; // (index, component, out, dt, dv, break)
 
 	void _update_range();
 	Vector2 _point(double p_time, double p_value) const;
 	double _key_component(int p_key, int p_component) const;
 	int _component_count() const;
+	bool _tip(int p_component, bool p_out, double &r_time, double &r_value) const; // The selected key's handle tip.
 
 protected:
 	void _notification(int p_what);
@@ -78,7 +151,7 @@ protected:
 public:
 	virtual void gui_input(const Ref<InputEvent> &p_event) override;
 	void set_curve(const Array &p_keys, double p_duration, double p_time, int p_selected, int p_component);
-	void set_callbacks(const Callable &p_select, const Callable &p_seek, const Callable &p_move);
+	void set_callbacks(const Callable &p_select, const Callable &p_seek, const Callable &p_move, const Callable &p_handle);
 
 	StudioKimyaCurveView();
 };
@@ -106,23 +179,46 @@ class StudioKimyaNodesPage : public VBoxContainer, public StudioGizmo3D::Host {
 	int selected_key = -1;
 	HashMap<String, Button *> key_buttons; // Inspector key toggles, by parameter.
 
+	// Undo: whole-shot snapshots. Edits made while the left mouse button is down become one step.
+	Vector<Dictionary> undo_stack;
+	Vector<Dictionary> redo_stack;
+	Dictionary history_state; // The shot as of the newest step.
+	bool history_pending = false;
+
+	// Clipboard (kept across shots).
+	Array clipboard_nodes;
+	Array clipboard_links;
+	Vector<String> pending_selection; // Selected after the next graph rebuild.
+	bool syncing_selection = false;
+
+	double selected_key_time = -1.0; // The timeline's selected keyframe.
+	bool graph_visible = true;
+	bool overlays_dirty = true;
+	int video_generation = 0; // StudioKimyaVideo::poll()'s last number seen.
+
 	// Toolbar.
 	OptionButton *shot_option = nullptr;
 	Button *save_button = nullptr;
 	SpinBox *duration_spin = nullptr;
 	MenuButton *add_node_button = nullptr;
-	Button *mode_buttons[3] = {}; // Move, Rotate, Scale.
+	Button *mode_buttons[4] = {}; // Select, Move, Rotate, Scale.
 	Button *auto_key_button = nullptr;
 	Button *camera_view_button = nullptr;
 	Button *play_button = nullptr;
-	HSlider *scrubber = nullptr;
+	StudioKimyaTimeline *timeline = nullptr;
 	Label *time_label = nullptr;
 	Button *curves_button = nullptr;
+	Button *tracks_button = nullptr;
+	Button *graph_button = nullptr;
 	Label *status_label = nullptr;
 
 	// Workspace.
 	GraphEdit *graph = nullptr;
 	PopupMenu *graph_menu = nullptr;
+	PopupMenu *graph_add_menu = nullptr;
+	VBoxContainer *graph_panel = nullptr;
+	ItemList *outliner = nullptr;
+	MeshInstance3D *overlay_lines = nullptr; // Camera frustums and motion paths.
 	VBoxContainer *inspector = nullptr;
 	VBoxContainer *curve_drawer = nullptr;
 	OptionButton *curve_param_option = nullptr;
@@ -131,7 +227,14 @@ class StudioKimyaNodesPage : public VBoxContainer, public StudioGizmo3D::Host {
 	SpinBox *key_time_spin = nullptr;
 	OptionButton *key_interp_option = nullptr;
 	Button *delete_key_button = nullptr;
-	AspectRatioContainer *viewer_frame = nullptr;
+	Button *align_button = nullptr;
+	StudioKimyaFrameGuide *frame_guide = nullptr;
+	double frame_aspect = 16.0 / 9.0; // The output's.
+	real_t view_fov = 40.0; // The camera's own FOV while looked through; the viewport's is widened to fit.
+	bool select_mode = false; // No gizmo.
+	bool pick_pending = false; // Left button down off the gizmo.
+	Point2 pick_press;
+	int graph_frame_delay = 0; // Frames until the graph is centred on its nodes.
 	StudioPropViewport *viewport = nullptr;
 	StudioGizmo3D gizmo;
 
@@ -167,9 +270,47 @@ class StudioKimyaNodesPage : public VBoxContainer, public StudioGizmo3D::Host {
 	void _seek(double p_time);
 	void _play_pressed();
 	void _stop_pressed();
-	void _scrubber_changed(double p_value);
 	void _update_time_ui();
 	void _camera_view_toggled(bool p_pressed);
+	bool _camera_pose(const String &p_id, Transform3D &r_transform, real_t &r_fov) const;
+	String _view_camera_id() const; // The render camera, or a camera node when none is wired to Render.
+	void _update_overlays();
+
+	// Timeline.
+	void _refresh_timeline();
+	void _timeline_seek(double p_time);
+	void _timeline_select_node(const String &p_id);
+	void _timeline_select_key(double p_time);
+	bool _timeline_move_key(double p_from, double p_to);
+	void _timeline_delete_key(double p_time);
+	void _tracks_toggled(bool p_pressed);
+
+	// Selection, clipboard, context menu, outliner and undo.
+	Vector<String> _selected_ids() const;
+	void _select_only(const String &p_id);
+	void _node_deselected(Object *p_node);
+	void _delete_nodes(const Vector<String> &p_ids);
+	void _collect_nodes(const Vector<String> &p_ids, Array &r_nodes, Array &r_links) const;
+	void _paste_nodes(const Array &p_nodes, const Array &p_links);
+	void _copy_selection();
+	void _cut_selection();
+	void _paste_clipboard();
+	void _duplicate_selection();
+	void _disconnect_selection();
+	void _graph_node_input(const Ref<InputEvent> &p_event, const String &p_id);
+	void _show_graph_menu(const Vector2 &p_screen_position);
+	void _graph_menu_pressed(int p_id);
+	void _graph_toggle_pressed();
+	void _update_graph_panel();
+	void _rebuild_outliner();
+	void _sync_outliner();
+	void _outliner_selected(int p_index);
+	void _outliner_clicked(int p_index, const Vector2 &p_position, int p_button);
+	void _reset_history();
+	void _commit_history();
+	void _restore_history();
+	void _undo();
+	void _redo();
 
 	// Inspector. A scope names what a field edits: "node", "param", "mod:<index>" or "move:<index>".
 	void _queue_inspector();
@@ -200,6 +341,21 @@ class StudioKimyaNodesPage : public VBoxContainer, public StudioGizmo3D::Host {
 	void _lyrics_selected(const String &p_path);
 	void _clear_cues();
 
+	// Kimya Phase 5: the VideoPlane node's file.
+	EditorFileDialog *video_dialog = nullptr;
+	void _choose_video_pressed();
+	void _video_chosen(const String &p_path);
+
+	// Kimya Phase 6: the grouped video inspector, the trim dialog and conversion progress.
+	StudioKimyaVideoTrimDialog *video_trim = nullptr;
+	ProgressBar *video_progress = nullptr; // In the inspector; null unless a VideoPlane is shown.
+	Label *video_status = nullptr;
+	void _build_video_inspector(const Dictionary &p_node);
+	void _unshaded_toggled(bool p_pressed);
+	void _open_video_trim();
+	void _video_edited(const String &p_param, const Variant &p_value);
+	void _update_video_progress();
+
 	// Curves.
 	void _curves_toggled(bool p_pressed);
 	void _refresh_curves();
@@ -211,15 +367,23 @@ class StudioKimyaNodesPage : public VBoxContainer, public StudioGizmo3D::Host {
 	void _key_time_changed(double p_value);
 	void _key_interp_selected(int p_index);
 	void _delete_key();
+	void _curve_handle_moved(int p_index, int p_component, bool p_out, double p_dt, double p_dv, bool p_break);
+	void _align_handles();
 	Array _curve_keys() const;
 
 	// Viewer.
 	Node3D *_selected_holder() const;
 	void _viewport_input(const Ref<InputEvent> &p_event);
 	void _mode_pressed(int p_mode);
+	void _viewport_resized();
+	String _pick_node(const Point2 &p_position) const; // The nearest object under the pointer, or "".
+	void _frame_selected();
+	void _frame_graph();
 
 protected:
 	void _notification(int p_what);
+	// Tab, Delete / Backspace, the clipboard keys and undo, before the GUI (and the editor's shortcuts) see them.
+	virtual void input(const Ref<InputEvent> &p_event) override;
 
 public:
 	virtual StudioGizmo3D::State gizmo_get_state() const override;
@@ -230,6 +394,7 @@ public:
 	void set_dirty_callback(const Callable &p_callback) { dirty_callback = p_callback; }
 	bool has_unsaved_changes() const { return dirty; }
 	bool save_if_dirty(String &r_summary);
+	void open_shot(const String &p_path); // From the Timeline page.
 
 	StudioKimyaNodesPage();
 };

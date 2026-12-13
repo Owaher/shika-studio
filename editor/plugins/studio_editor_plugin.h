@@ -44,6 +44,7 @@ class PanelContainer;
 class SpinBox;
 class StudioAssetsPage;
 class StudioKimyaNodesPage;
+class StudioKimyaTimelinePage;
 class StudioPropLibrary;
 class StudioCharactersPage;
 class StudioDatabasePage;
@@ -171,8 +172,8 @@ class StudioEditorPlugin : public EditorPlugin {
 	Button *problems_button = nullptr;
 	StudioProblemChecker *problem_checker = nullptr;
 	StudioSearch *search = nullptr; // Studio-wide search (Ctrl+F).
-	Label *save_status_label = nullptr; // The last Save All result; the full summary is its tooltip.
-	Button *advanced_button = nullptr;
+	Button *godot_ui_button = nullptr; // Kimya: Godot's own bars and side docks, on / off.
+	Vector<ObjectID> hidden_chrome; // Kimya: the editor bars this plugin hid, to show again.
 	Button *sfx_button = nullptr; // UI sounds on / off (StudioUiFx; the volume is in Editor Settings).
 	Vector<Control *> pages;
 	Vector<String> page_titles; // Translated tab titles, without the " *" unsaved marker.
@@ -195,6 +196,7 @@ class StudioEditorPlugin : public EditorPlugin {
 
 	// Kimya: the Nodes page (shot graphs in res://shots).
 	StudioKimyaNodesPage *nodes_page = nullptr;
+	StudioKimyaTimelinePage *timeline_page = nullptr; // Kimya: res://data/kimya_timeline.json.
 
 	// Characters page: two sub-tabs, Cast (the Character & Sprite Setup editor, characters.json) and
 	// NPC Generator (npc_presets.json).
@@ -229,10 +231,11 @@ class StudioEditorPlugin : public EditorPlugin {
 	void _reveal_problem(const Dictionary &p_problem);
 	void _save_all();
 	void _main_gui_input(const Ref<InputEvent> &p_event);
-	void _advanced_toggled(bool p_pressed);
+	void _godot_ui_toggled(bool p_pressed); // Kimya
 	void _sfx_toggled(bool p_pressed);
-	void _distraction_free_mode_changed(bool p_enabled);
 	void _apply_studio_docks();
+	void _apply_studio_chrome(); // Kimya
+	void _open_shot_from_timeline(const String &p_path); // Kimya
 
 	void _open_prop_in_maker(const String &p_path);
 	void _refresh_installment_view();
@@ -243,9 +246,6 @@ class StudioEditorPlugin : public EditorPlugin {
 	void _kimya_size_changed(double p_value); // Kimya
 	void _open_dialogue(const String &p_key);
 	void _edit_event_from_trigger(const String &p_event_id, const String &p_legacy_dialogue);
-
-protected:
-	void _notification(int p_what);
 
 public:
 	virtual String get_plugin_name() const override { return TTRC("Studio"); }

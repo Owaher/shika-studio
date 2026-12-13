@@ -1304,3 +1304,29 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - Self-check: `StudioKimyaGraph::self_test()` (curves, Animate on Ns, noise, expressions, loops, modifier timing) runs at Studio start in debug builds and prints failures. Not run yet (needs the build).
 - Not done: undo / redo on the Nodes page, renaming shots or node IDs, the Sets trigger "Edit Event" link to the hidden Events tab, GDScript twins (the graph is editor-only until Deliver bakes it in Phase 6).
 - Next: user compiles (scons), then makes a shot with a set, a character and a camera move, plays it on 1s and 2s, drags with the gizmo with Auto Key on and off, edits curves, saves, and reopens it.
+
+## Kimya Phase 4: camera preview, clipboard, viewport-first layout, timeline tracks (C++ not compiled yet)
+- Camera: Camera View / Free Roam toggle (button and Tab, echoes swallowed); new Camera nodes at (0, 1.5, 6) aimed at the origin; `StudioKimyaGraph::camera_pose()` (shared by `apply()` and the viewer); Camera View falls back to the selected or first camera when none is wired to Render; camera bodies and frustums in Free Roam, gizmo on unwired cameras; dotted motion paths.
+- Editing: Delete / Backspace, Ctrl+D / C / X / V, right-click menu on nodes, empty graph and outliner, Disconnect Wires. Page-local undo / redo (Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y), which Phase 2 didn't have.
+- Layout: viewer (70%) with Stage Outliner over the inspector (30%) on top, full-width collapsible graph below, coloured node title bars.
+- Timeline: `StudioKimyaTimeline` replaces the scrubber slider: frame ruler, playhead, draggable / deletable key diamonds, track rows for keys, modifiers and camera moves.
+- Unchanged: + New Shot still makes its Camera / Sun / Merge / Render graph; Add Node and Transform behave as before.
+- Not compiled or run: the changes were only read over (declarations match definitions, braces balance).
+- Next: user compiles (scons), then tries Tab (also held, and while typing), Camera View on a wired and an unwired camera, the frustum and gizmo, copy / paste of wired nodes with a Follow target, undo after delete and after a gizmo drag, Hide Graph, and retiming and deleting keys on the timeline.
+
+## Kimya Phase 5 (2026-12-13, written, not compiled)
+
+- **Godot UI toggle** replaces Godot Advanced: hides the scene tabs, main screen switcher, run bar, bottom dock and side docks while in the Studio; saved in project metadata. `studio_editor_plugin.{h,cpp}`.
+- **Layouts:** every split persists (`kimya_layout` project metadata), low floors, clipped panels, pages scroll. One helper in the plugin walks each page, so Characters, Sets, Assets and Prop Library didn't need their own code. Small floor fixes in `studio_scene3d_editor.cpp` and `studio_assets_page.cpp`.
+- **VideoPlane node:** new `studio_kimya_video.{h,cpp}` (FFmpeg cache, frame-by-time playback); graph, inspector, outliner.
+- **Bezier handles:** graph evaluation and curve editor; `set_key` now keeps a key's extra fields; three new self-test checks.
+- **Timeline page:** new `studio_kimya_timeline.{h,cpp}` and `studio_kimya_timeline_page.{h,cpp}`; in Save All; double-click opens a shot in Nodes.
+- **To check after building:** the four bars hide and come back; splits survive a restart; a `.ogv` and an `.mp4` on a VideoPlane show the right frame when scrubbing and playing (Theora seeking is the untested part); handle drag and Shift-drag; timeline reorder, trim, snap, waveform and sync.
+
+## Kimya Phase 6 (2026-12-14, written, not compiled)
+
+- **Video:** conversion progress (`execute_with_pipe`, pumped each frame); `StudioKimyaVideoDecoder` shared by the plane and the new trim dialog (`studio_kimya_video.{h,cpp}`); grouped VideoPlane inspector.
+- **Nodes:** click picking, V / Esc / M / R / E / F, a Select tool, the viewer fills its panel with a 16:9 guide, framed outliner and inspector, graph centred on open. `studio_kimya_nodes_page.{h,cpp}`; overlays follow the guide (`studio_kimya_text.cpp`).
+- **Timeline:** direct `.wav` / `.ogg` / `.mp3` loading, zero-length streams play, scrub preview. The cause of the silent playback wasn't reproduced.
+- **Studio bar:** removed the Save All status label.
+- **To check after building:** convert an `.mp4` and watch the bar; drag the Start Marker; an `.ogv` that reports no length; picking and F on each object type; subtitle, balloon and dialogue box against a rendered frame; audio on Play and while scrubbing.
