@@ -49,6 +49,10 @@
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_events_page.h"
 #include "editor/plugins/studio_folder_tree.h"
+#include "editor/plugins/studio_kimya_nodes_page.h" // Kimya
+#include "editor/plugins/studio_kimya_project.h" // Kimya
+#include "editor/plugins/studio_prop_library.h" // Kimya
+#include "editor/plugins/studio_raw_assets_page.h" // Kimya
 #include "editor/plugins/studio_play_page.h"
 #include "editor/plugins/studio_problem_checker.h"
 #include "editor/plugins/studio_scene3d_editor.h"
@@ -64,6 +68,7 @@
 #include "scene/gui/line_edit.h"
 #include "scene/gui/option_button.h"
 #include "scene/gui/panel_container.h"
+#include "scene/gui/spin_box.h" // Kimya
 #include "scene/gui/split_container.h"
 #include "scene/gui/tab_bar.h"
 #include "scene/gui/tab_container.h"
@@ -775,6 +780,8 @@ bool StudioEditorPlugin::_is_page_unsaved(int p_page) const {
 			return (characters_page && characters_page->has_unsaved_changes()) || (npc_generator && npc_generator->has_unsaved_changes());
 		case PAGE_ASSETS:
 			return assets_page && assets_page->has_unsaved_changes();
+		case PAGE_NODES:
+			return nodes_page && nodes_page->has_unsaved_changes(); // Kimya
 		case PAGE_PLAY:
 			return play_page && play_page->has_unsaved_changes(); // Test presets.
 		default:
@@ -798,7 +805,7 @@ void StudioEditorPlugin::_refresh_tab_titles() {
 // Save All (Ctrl+S): saves every tab with unsaved edits, in tab order. A tab that refuses (a duplicate
 // Door ID, an empty Title, ...) has already shown why; Save All stops there and switches to that tab.
 void StudioEditorPlugin::_save_all() {
-	const int order[] = { PAGE_STORY, PAGE_MAPS, PAGE_EVENTS, PAGE_DIALOGUE, PAGE_DATABASE, PAGE_CHARACTERS, PAGE_ASSETS, PAGE_PLAY };
+	const int order[] = { PAGE_NODES, PAGE_STORY, PAGE_MAPS, PAGE_EVENTS, PAGE_DIALOGUE, PAGE_DATABASE, PAGE_CHARACTERS, PAGE_ASSETS, PAGE_PLAY };
 	PackedStringArray saved;
 	bool refused = false;
 	for (const int page : order) {
@@ -819,6 +826,8 @@ void StudioEditorPlugin::_save_all() {
 			ok = database_page->save_if_dirty(summary);
 		} else if (page == PAGE_ASSETS) {
 			ok = assets_page->save_if_dirty(summary);
+		} else if (page == PAGE_NODES) {
+			ok = nodes_page->save_if_dirty(summary); // Kimya
 		} else if (page == PAGE_PLAY) {
 			ok = play_page->save_if_dirty(summary);
 		} else {
@@ -938,7 +947,7 @@ void StudioEditorPlugin::_refresh_installment_view() {
 	bool show_form = false;
 	String active_installment_id;
 	if (!FileAccess::exists(STUDIO_PROJECT_PATH)) {
-		installment_label->set_text(TTR("No installment in this project."));
+		installment_label->set_text(TTR("No Kimya project here.")); // Kimya
 		show_form = true;
 	} else {
 		Ref<JSON> json;
@@ -952,20 +961,40 @@ void StudioEditorPlugin::_refresh_installment_view() {
 		if (id.get_type() == Variant::STRING && _is_valid_installment_id(id)) {
 			active_installment_id = id;
 			const String title = project.get("title", String());
-			const int chapter = project.get("current_chapter", 1);
-			installment_label->set_text(vformat(TTR("Installment: %s | %s | Chapter %d"), String(id), title, chapter));
+			installment_label->set_text(vformat(TTR("Project: %s | %s"), String(id), title)); // Kimya: no chapter.
 		} else {
 			installment_label->set_text(vformat(TTR("%s can't be read. Fix or delete it, then reopen the Studio tab."), STUDIO_PROJECT_PATH));
 		}
 	}
 	installment_id_edit->set_visible(show_form);
-	initialize_button->set_visible(show_form);
+	// Kimya: Initialize Kimya Project on an empty project; Make Kimya Project on a game project; else the output.
+	const bool project_ok = !active_installment_id.is_empty();
+	const bool is_kimya = StudioKimyaProject::exists();
+	initialize_button->set_visible(show_form || (project_ok && !is_kimya));
+	initialize_button->set_text(show_form ? TTR("Initialize Kimya Project") : TTR("Make Kimya Project"));
+	kimya_output_box->set_visible(project_ok && is_kimya);
+	if (project_ok && !is_kimya) {
+		installment_label->set_text(installment_label->get_text() + " | " + TTR("Game project (no Kimya file yet)"));
+	} else if (project_ok) {
+		String error;
+		const Dictionary output = StudioKimyaProject::read_output(error);
+		kimya_preset_option->select(StudioKimyaProject::find_preset(output["preset"]));
+		kimya_width_spin->set_value_no_signal(output["width"]);
+		kimya_height_spin->set_value_no_signal(output["height"]);
+		if (!error.is_empty()) {
+			installment_label->set_text(installment_label->get_text() + " | " + error);
+		}
+	}
+	installment_label->set_tooltip_text(installment_label->get_text()); // The bar trims long messages.
 	if (characters_page) {
 		characters_page->set_installment_id(active_installment_id); // Prefix for new character IDs.
 		npc_generator->set_installment_id(active_installment_id); // Prefix for new preset IDs.
 	}
 	if (scene_editor) {
 		scene_editor->set_installment_id(active_installment_id); // Prefix for new scene IDs.
+	}
+	if (nodes_page) {
+		nodes_page->set_installment_id(active_installment_id); // Kimya: prefix for new shot IDs.
 	}
 	if (map_editor) {
 		map_editor->set_installment_id(active_installment_id); // Prefix for new map IDs.
@@ -984,15 +1013,16 @@ void StudioEditorPlugin::_refresh_installment_view() {
 	}
 }
 
-void StudioEditorPlugin::_initialize_installment() {
+// Returns false when it stopped on a problem (already shown).
+bool StudioEditorPlugin::_initialize_installment() {
 	const String installment_id = installment_id_edit->get_text().strip_edges();
 	if (!_is_valid_installment_id(installment_id)) {
-		EditorNode::get_singleton()->show_warning(TTR("The installment ID must use lowercase letters, digits, or underscores, and can't start with a digit (for example \"rm\")."));
-		return;
+		EditorNode::get_singleton()->show_warning(TTR("The installment ID must use lowercase letters, digits, or underscores, and can't start with a digit (for example \"kv\")."));
+		return false;
 	}
 	if (FileAccess::exists(STUDIO_PROJECT_PATH)) {
 		_refresh_installment_view(); // Already initialized; never overwrite.
-		return;
+		return true;
 	}
 
 	for (const char *folder : INSTALLMENT_FOLDERS) {
@@ -1000,7 +1030,7 @@ void StudioEditorPlugin::_initialize_installment() {
 		if (err != OK && err != ERR_ALREADY_EXISTS) {
 			EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't create the folder %s (error %d)."), folder, err));
 			_refresh_installment_view();
-			return;
+			return false;
 		}
 	}
 
@@ -1071,7 +1101,7 @@ void StudioEditorPlugin::_initialize_installment() {
 		if (err != OK) {
 			EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't write %s (error %d)."), paths[i], err));
 			_refresh_installment_view();
-			return;
+			return false;
 		}
 	}
 
@@ -1080,15 +1110,50 @@ void StudioEditorPlugin::_initialize_installment() {
 		efs->scan(); // Show the new folders and files in the FileSystem dock.
 	}
 	_refresh_installment_view();
+	return true;
 }
 
 void StudioEditorPlugin::_installment_id_submitted(const String &p_text) {
-	_initialize_installment();
+	_initialize_kimya_project(); // Kimya
+}
+
+// Kimya: Initialize Kimya Project runs the shared initializer (skipped on a game project: Make Kimya
+// Project), then adds res://shots, res://puppets, res://renders and kimya_project.json. Never overwrites.
+void StudioEditorPlugin::_initialize_kimya_project() {
+	if (!FileAccess::exists(STUDIO_PROJECT_PATH) && !_initialize_installment()) {
+		return;
+	}
+	const String error = StudioKimyaProject::initialize();
+	if (!error.is_empty()) {
+		EditorNode::get_singleton()->show_warning(error);
+	}
+	EditorFileSystem *efs = EditorFileSystem::get_singleton();
+	if (efs && !efs->is_scanning()) {
+		efs->scan();
+	}
+	_refresh_installment_view();
+}
+
+// Kimya: the project bar writes kimya_project.json at once (it isn't a tab, so it's not part of Save All).
+void StudioEditorPlugin::_kimya_preset_selected(int p_index) {
+	Dictionary output = StudioKimyaProject::apply_preset(StudioKimyaProject::get_default_output(), StudioKimyaProject::get_preset_id(p_index));
+	output["width"] = int(kimya_width_spin->get_value());
+	output["height"] = int(kimya_height_spin->get_value());
+	const String error = StudioKimyaProject::write_output(output);
+	if (!error.is_empty()) {
+		EditorNode::get_singleton()->show_warning(error);
+	}
+	_refresh_installment_view();
+}
+
+void StudioEditorPlugin::_kimya_size_changed(double p_value) {
+	_kimya_preset_selected(kimya_preset_option->get_selected());
 }
 
 // Database > Prop Library > Open in Prop Maker.
 void StudioEditorPlugin::_open_prop_in_maker(const String &p_path) {
 	nav_tabs->set_current_tab(PAGE_ASSETS);
+	assets_tabs->set_current_tab(0); // Kimya: Prop Maker.
 	assets_page->request_open(p_path);
 }
 
@@ -1181,25 +1246,54 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	sfx_button->connect(SceneStringName(toggled), callable_mp(this, &StudioEditorPlugin::_sfx_toggled));
 	nav_bar->add_child(sfx_button);
 
-	// Installment status bar: active installment, or an ID box and "Initialize Installment".
+	// Kimya: the project bar: the project, its output preset and size, or an ID box and "Initialize Kimya
+	// Project" ("Make Kimya Project" on a game project).
 	HBoxContainer *installment_bar = memnew(HBoxContainer);
 	main_vbox->add_child(installment_bar);
 
 	installment_label = memnew(Label);
+	installment_label->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+	installment_label->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_ELLIPSIS);
+	installment_label->set_mouse_filter(Control::MOUSE_FILTER_PASS); // So its tooltip shows.
 	installment_bar->add_child(installment_label);
 
 	installment_id_edit = memnew(LineEdit);
-	installment_id_edit->set_text("rm");
-	installment_id_edit->set_placeholder(TTRC("Installment ID"));
+	installment_id_edit->set_text("kv"); // Kimya
+	installment_id_edit->set_placeholder(TTRC("Project ID"));
+	installment_id_edit->set_tooltip_text(TTRC("A short lowercase ID that prefixes new IDs (for example \"kv\")."));
 	installment_id_edit->set_custom_minimum_size(Size2(120, 0) * EDSCALE);
 	installment_id_edit->connect("text_submitted", callable_mp(this, &StudioEditorPlugin::_installment_id_submitted));
 	installment_bar->add_child(installment_id_edit);
 
 	initialize_button = memnew(Button);
-	initialize_button->set_text(TTRC("Initialize Installment"));
-	initialize_button->set_tooltip_text(TTRC("Create the installment folders and starter data files in res://. Existing files are never overwritten."));
-	initialize_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEditorPlugin::_initialize_installment));
+	initialize_button->set_text(TTRC("Initialize Kimya Project"));
+	initialize_button->set_tooltip_text(TTRC("Create the project folders (including res://shots, res://puppets and res://renders), res://data/kimya_project.json and the starter data files. Existing files are never overwritten."));
+	initialize_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEditorPlugin::_initialize_kimya_project));
 	installment_bar->add_child(initialize_button);
+
+	kimya_output_box = memnew(HBoxContainer);
+	installment_bar->add_child(kimya_output_box);
+	Label *output_label = memnew(Label);
+	output_label->set_text(TTRC("Output:"));
+	kimya_output_box->add_child(output_label);
+	kimya_preset_option = memnew(OptionButton);
+	for (int i = 0; i < StudioKimyaProject::get_preset_count(); i++) {
+		kimya_preset_option->add_item(StudioKimyaProject::get_preset_label(i));
+	}
+	kimya_preset_option->set_tooltip_text(TTRC("The output preset: its format and frame rate. Saved to res://data/kimya_project.json at once."));
+	kimya_preset_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioEditorPlugin::_kimya_preset_selected));
+	kimya_output_box->add_child(kimya_preset_option);
+	for (SpinBox **spin : { &kimya_width_spin, &kimya_height_spin }) {
+		*spin = memnew(SpinBox);
+		(*spin)->set_min(16);
+		(*spin)->set_max(7680);
+		(*spin)->set_step(2); // Steps from 16, so every value is even (H.264 yuv420p).
+		(*spin)->set_suffix("px");
+		(*spin)->connect(SceneStringName(value_changed), callable_mp(this, &StudioEditorPlugin::_kimya_size_changed));
+		kimya_output_box->add_child(*spin);
+	}
+	kimya_width_spin->set_tooltip_text(TTRC("Output width: even, 16 to 7680."));
+	kimya_height_spin->set_tooltip_text(TTRC("Output height: even, 16 to 7680."));
 
 	// Page host: one placeholder panel per sub-tab, stacked; only the current one is visible.
 	Control *page_host = memnew(Control);
@@ -1207,7 +1301,9 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	main_vbox->add_child(page_host);
 
 	const char *page_names[PAGE_MAX] = {
-		TTRC("Side Scroll"),
+		TTRC("Nodes"), // Kimya: placeholder until Phase 2.
+		TTRC("Timeline"), // Kimya: placeholder until Phase 5.
+		TTRC("Sets"), // Kimya: was "Side Scroll".
 		TTRC("Maps"),
 		TTRC("Events"),
 		TTRC("Dialogue"),
@@ -1215,6 +1311,7 @@ StudioEditorPlugin::StudioEditorPlugin() {
 		TTRC("Characters"),
 		TTRC("Assets"),
 		TTRC("Play"),
+		TTRC("Deliver"), // Kimya: placeholder until Phase 6.
 	};
 	for (int i = 0; i < PAGE_MAX; i++) {
 		nav_tabs->add_tab(page_names[i]);
@@ -1239,8 +1336,23 @@ StudioEditorPlugin::StudioEditorPlugin() {
 			play_page = memnew(StudioPlayPage);
 			page = play_page;
 		} else if (i == PAGE_ASSETS) {
+			// Kimya: Raw Assets and Prop Library live here while Database is hidden.
+			assets_tabs = memnew(TabContainer);
 			assets_page = memnew(StudioAssetsPage);
-			page = assets_page;
+			assets_tabs->add_child(assets_page);
+			assets_tabs->set_tab_title(0, TTRC("Prop Maker"));
+			StudioRawAssetsPage *raw_assets = memnew(StudioRawAssetsPage);
+			assets_tabs->add_child(raw_assets);
+			assets_tabs->set_tab_title(1, TTRC("Raw Assets"));
+			assets_tabs->set_tab_tooltip(1, TTRC("Import files into the project folders and find unused ones."));
+			prop_library = memnew(StudioPropLibrary);
+			assets_tabs->add_child(prop_library);
+			assets_tabs->set_tab_title(2, TTRC("Prop Library"));
+			assets_tabs->set_tab_tooltip(2, TTRC("The 3D props in res://props (Prop Maker .json files and .glb models), with a 360 degree preview."));
+			page = assets_tabs;
+		} else if (i == PAGE_NODES) {
+			nodes_page = memnew(StudioKimyaNodesPage); // Kimya
+			page = nodes_page;
 		} else if (i == PAGE_CHARACTERS) {
 			characters_tabs = memnew(TabContainer);
 			characters_page = memnew(StudioCharactersPage);
@@ -1266,6 +1378,10 @@ StudioEditorPlugin::StudioEditorPlugin() {
 		page->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT);
 		pages.push_back(page);
 	}
+	// Kimya: game-only tabs are hidden, not removed, so every set_current_tab(PAGE_X) keeps working.
+	for (const int page : { PAGE_MAPS, PAGE_EVENTS, PAGE_DIALOGUE, PAGE_DATABASE, PAGE_PLAY }) {
+		nav_tabs->set_tab_hidden(page, true);
+	}
 	nav_tabs->connect("tab_changed", callable_mp(this, &StudioEditorPlugin::_nav_tab_changed));
 	// Unsaved markers: every saving page reports changes to its unsaved state.
 	const Callable refresh_titles = callable_mp(this, &StudioEditorPlugin::_refresh_tab_titles);
@@ -1278,8 +1394,10 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	database_page->set_dirty_callback(refresh_titles);
 	database_page->set_open_prop_callback(callable_mp(this, &StudioEditorPlugin::_open_prop_in_maker));
 	assets_page->set_dirty_callback(refresh_titles);
+	prop_library->set_open_callback(callable_mp(this, &StudioEditorPlugin::_open_prop_in_maker)); // Kimya
+	nodes_page->set_dirty_callback(refresh_titles); // Kimya
 	play_page->set_dirty_callback(refresh_titles);
 	_refresh_tab_titles();
-	// Show only page 0 (Story) at launch, matching the TabBar's initial current tab.
+	// Show only page 0 (Nodes) at launch, matching the TabBar's initial current tab.
 	_nav_tab_changed(nav_tabs->get_current_tab());
 }

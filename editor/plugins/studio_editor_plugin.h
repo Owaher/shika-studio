@@ -41,7 +41,10 @@ class Label;
 class LineEdit;
 class OptionButton;
 class PanelContainer;
+class SpinBox;
 class StudioAssetsPage;
+class StudioKimyaNodesPage;
+class StudioPropLibrary;
 class StudioCharactersPage;
 class StudioDatabasePage;
 class StudioDialogueEditor;
@@ -145,8 +148,12 @@ public:
 class StudioEditorPlugin : public EditorPlugin {
 	GDCLASS(StudioEditorPlugin, EditorPlugin);
 
+	// Kimya: the tab index is the page enum. Nodes and Timeline go first and Deliver last so the visible tabs
+	// read Nodes | Timeline | Sets | Characters | Assets | Deliver; game-only pages are hidden, not removed.
 	enum Page {
-		PAGE_STORY,
+		PAGE_NODES,
+		PAGE_TIMELINE,
+		PAGE_STORY, // Shown as "Sets".
 		PAGE_MAPS,
 		PAGE_EVENTS,
 		PAGE_DIALOGUE,
@@ -154,6 +161,7 @@ class StudioEditorPlugin : public EditorPlugin {
 		PAGE_CHARACTERS,
 		PAGE_ASSETS,
 		PAGE_PLAY, // Milestone 3: the Cutscenes tab is now Database > Cutscene Videos.
+		PAGE_DELIVER,
 		PAGE_MAX,
 	};
 
@@ -169,13 +177,24 @@ class StudioEditorPlugin : public EditorPlugin {
 	Vector<Control *> pages;
 	Vector<String> page_titles; // Translated tab titles, without the " *" unsaved marker.
 
-	// Installment status bar.
+	// Kimya: the project bar (was the installment bar): project, output preset and size, and
+	// "Initialize Kimya Project" / "Make Kimya Project".
 	Label *installment_label = nullptr;
 	LineEdit *installment_id_edit = nullptr;
 	Button *initialize_button = nullptr;
+	HBoxContainer *kimya_output_box = nullptr;
+	OptionButton *kimya_preset_option = nullptr;
+	SpinBox *kimya_width_spin = nullptr;
+	SpinBox *kimya_height_spin = nullptr;
 
 	// Assets page: the 3D Prop Maker.
 	StudioAssetsPage *assets_page = nullptr;
+	// Kimya: the Assets tab's sub-tabs: Prop Maker, Raw Assets and Prop Library (the last two were Database's).
+	TabContainer *assets_tabs = nullptr;
+	StudioPropLibrary *prop_library = nullptr;
+
+	// Kimya: the Nodes page (shot graphs in res://shots).
+	StudioKimyaNodesPage *nodes_page = nullptr;
 
 	// Characters page: two sub-tabs, Cast (the Character & Sprite Setup editor, characters.json) and
 	// NPC Generator (npc_presets.json).
@@ -217,8 +236,11 @@ class StudioEditorPlugin : public EditorPlugin {
 
 	void _open_prop_in_maker(const String &p_path);
 	void _refresh_installment_view();
-	void _initialize_installment();
+	bool _initialize_installment();
 	void _installment_id_submitted(const String &p_text);
+	void _initialize_kimya_project(); // Kimya
+	void _kimya_preset_selected(int p_index); // Kimya
+	void _kimya_size_changed(double p_value); // Kimya
 	void _open_dialogue(const String &p_key);
 	void _edit_event_from_trigger(const String &p_event_id, const String &p_legacy_dialogue);
 
