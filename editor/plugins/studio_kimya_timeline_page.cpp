@@ -30,6 +30,7 @@
 
 #include "studio_kimya_timeline_page.h"
 
+#include "core/input/input.h"
 #include "core/input/input_event.h"
 #include "core/io/file_access.h"
 #include "core/io/resource_loader.h"
@@ -544,9 +545,87 @@ StudioKimyaTracks::StudioKimyaTracks() {
 
 void StudioKimyaTimelinePage::_load() {
 	String error;
-	data = StudioKimyaSequence::read(error);
+	const Dictionary fresh = StudioKimyaSequence::read(error);
+	// Undo survives a reload that changes nothing (Save All, then back to this tab).
+	if (!loaded || !(fresh == data)) {
+		data = fresh;
+		_reset_history();
+	}
 	loaded = true;
 	status_label->set_text(error);
+}
+
+void StudioKimyaTimelinePage::_reset_history() {
+	undo_stack.clear();
+	redo_stack.clear();
+	committed = data.duplicate(true);
+	history_pending = false;
+}
+
+void StudioKimyaTimelinePage::_commit_history() {
+	history_pending = false;
+	if (data == committed) {
+		return;
+	}
+	undo_stack.push_back(committed);
+	if (undo_stack.size() > HISTORY_LIMIT) {
+		undo_stack.remove_at(0);
+	}
+	redo_stack.clear();
+	committed = data.duplicate(true);
+}
+
+void StudioKimyaTimelinePage::_restore(const Dictionary &p_data) {
+	data = p_data.duplicate(true);
+	committed = data.duplicate(true);
+	tracks->set_data(data, fps);
+	_refresh_fields();
+	_load_audio();
+	_set_dirty();
+	history_pending = false; // _set_dirty() marks one; this state is already on the stack.
+	_seek(MIN(time, _length()));
+}
+
+void StudioKimyaTimelinePage::_undo() {
+	if (history_pending) {
+		_commit_history();
+	}
+	if (undo_stack.is_empty()) {
+		status_label->set_text(TTR("Nothing to undo."));
+		return;
+	}
+	redo_stack.push_back(data.duplicate(true));
+	const Dictionary previous = undo_stack[undo_stack.size() - 1];
+	undo_stack.remove_at(undo_stack.size() - 1);
+	_restore(previous);
+	status_label->set_text(TTR("Undone."));
+}
+
+void StudioKimyaTimelinePage::_redo() {
+	if (history_pending) {
+		_commit_history();
+	}
+	if (redo_stack.is_empty()) {
+		status_label->set_text(TTR("Nothing to redo."));
+		return;
+	}
+	undo_stack.push_back(data.duplicate(true));
+	const Dictionary next = redo_stack[redo_stack.size() - 1];
+	redo_stack.remove_at(redo_stack.size() - 1);
+	_restore(next);
+	status_label->set_text(TTR("Redone."));
+}
+
+void StudioKimyaTimelinePage::_split_pressed() {
+	String error;
+	const int index = StudioKimyaSequence::split_clip(data, playing ? clock : time, error);
+	if (index < 0) {
+		status_label->set_text(error);
+		return;
+	}
+	tracks->set_data(data, fps);
+	_tracks_changed();
+	status_label->set_text(vformat(TTR("Split into clips %d and %d."), index, index + 1));
 }
 
 void StudioKimyaTimelinePage::_refresh_view() {
@@ -588,6 +667,7 @@ void StudioKimyaTimelinePage::_refresh_fields() {
 }
 
 void StudioKimyaTimelinePage::_set_dirty() {
+	history_pending = true; // Every edit passes here; it becomes an undo step once the mouse is up.
 	if (dirty) {
 		return;
 	}
@@ -896,7 +976,7 @@ void StudioKimyaTimelinePage::_open_shot(const String &p_path) {
 
 void StudioKimyaTimelinePage::input(const Ref<InputEvent> &p_event) {
 	const Ref<InputEventKey> key = p_event;
-	if (key.is_null() || !key->is_pressed() || !is_visible_in_tree() || key->is_command_or_control_pressed() || key->is_alt_pressed()) {
+	if (key.is_null() || !key->is_pressed() || !is_visible_in_tree() || key->is_alt_pressed()) {
 		return;
 	}
 	Control *focus = get_viewport()->gui_get_focus_owner();
@@ -904,14 +984,26 @@ void StudioKimyaTimelinePage::input(const Ref<InputEvent> &p_event) {
 		return;
 	}
 	const Key code = key->get_keycode();
-	if (code != Key::M && code != Key::SPACE && code != Key::KEY_DELETE && code != Key::BACKSPACE) {
+	const bool command = key->is_command_or_control_pressed();
+	const bool shift = key->is_shift_pressed();
+	const bool undo = command && !shift && code == Key::Z;
+	const bool redo = command && ((shift && code == Key::Z) || (!shift && code == Key::Y));
+	const bool split = (command && !shift && code == Key::B) || (!command && !shift && code == Key::S);
+	const bool plain = !command && (code == Key::M || code == Key::SPACE || code == Key::KEY_DELETE || code == Key::BACKSPACE);
+	if (!undo && !redo && !split && !plain) {
 		return;
 	}
 	get_viewport()->set_input_as_handled();
 	if (key->is_echo()) {
 		return;
 	}
-	if (code == Key::M) {
+	if (undo) {
+		_undo();
+	} else if (redo) {
+		_redo();
+	} else if (split) {
+		_split_pressed();
+	} else if (code == Key::M) {
 		_marker_pressed();
 	} else if (code == Key::SPACE) {
 		_play_pressed();
@@ -928,6 +1020,9 @@ void StudioKimyaTimelinePage::_notification(int p_what) {
 			_play_pressed(); // Pause, so the music doesn't play on behind another tab.
 		}
 	} else if (p_what == NOTIFICATION_PROCESS && is_visible_in_tree()) {
+		if (history_pending && !Input::get_singleton()->is_mouse_button_pressed(MouseButton::LEFT)) {
+			_commit_history(); // A whole drag is one undo step.
+		}
 		const int generation = StudioKimyaVideo::poll();
 		if (generation != video_generation) {
 			video_generation = generation;
@@ -997,6 +1092,7 @@ StudioKimyaTimelinePage::StudioKimyaTimelinePage() {
 	toolbar->add_child(shot_option);
 	_button(toolbar, TTR("+ Add Clip"), TTR("Add this shot after the selected clip, or at the end."), callable_mp(this, &StudioKimyaTimelinePage::_add_clip_pressed));
 	_button(toolbar, TTR("Delete"), TTR("Remove the selected clip or beat marker (Delete)."), callable_mp(this, &StudioKimyaTimelinePage::_delete_pressed));
+	_button(toolbar, TTR("Split at Playhead"), TTR("Split the clip under the playhead in two (S or Ctrl+B). The shot file isn't changed."), callable_mp(this, &StudioKimyaTimelinePage::_split_pressed));
 	_button(toolbar, TTR("+ Marker"), TTR("A beat marker at the playhead (M)."), callable_mp(this, &StudioKimyaTimelinePage::_marker_pressed));
 	status_label = memnew(Label);
 	status_label->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_ELLIPSIS);

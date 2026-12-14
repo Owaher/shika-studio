@@ -31,7 +31,9 @@
 #pragma once
 
 #include "core/string/ustring.h"
+#include "core/variant/array.h"
 #include "core/variant/dictionary.h"
+#include "core/variant/variant.h"
 
 // The Kimya project file, res://data/kimya_project.json (see KIMYA_SPEC.md, "Project").
 // The output is a Dictionary {preset, format, fps, width, height}; the file stores the values, not just the preset.
@@ -61,4 +63,18 @@ String write_output(const Dictionary &p_output);
 // Creates res://shots, res://puppets, res://renders and the file with the defaults. Never overwrites.
 // Returns an error message, or "".
 String initialize();
+
+// Import from Project (Phase 7, see KIMYA_SPEC.md "Import from Project"): characters, props and sets copied from
+// another Shika or Kimya project, with every file they name, so this project stays self-contained.
+inline constexpr const char *IMPORTED_DIR = "res://assets/imported";
+bool is_project_folder(const String &p_dir); // Holds project.godot.
+// The other project's characters (data/characters.json), props (props/*.json, props/**/*.glb) and sets
+// (scenes/*.json): [{kind: "character" | "prop" | "set", id, name, file (absolute), needs: ["prop:<id>",
+// "character:<id>"], exists (the ID is already here)}].
+Array scan_project(const String &p_dir, String &r_error);
+// Copies p_items (entries of scan_project) in. Definitions keep their IDs (res://props, res://scenes, merged
+// into res://data/characters.json); every res:// file they name is copied to
+// res://assets/imported/<project>/<its path> and the text rewritten. IDs already here are skipped unless
+// p_replace. One line per item (and per problem) goes into r_report. Returns how many were imported.
+int import_items(const String &p_dir, const Array &p_items, bool p_replace, PackedStringArray &r_report);
 } // namespace StudioKimyaProject

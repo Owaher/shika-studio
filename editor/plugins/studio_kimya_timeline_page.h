@@ -176,9 +176,22 @@ class StudioKimyaTimelinePage : public VBoxContainer {
 	void _snap_toggled(bool p_pressed);
 	void _open_shot(const String &p_path);
 
+	// Kimya Phase 7: undo (whole snapshots of data; a drag is one step) and splitting.
+	static constexpr int HISTORY_LIMIT = 100;
+	Vector<Dictionary> undo_stack;
+	Vector<Dictionary> redo_stack;
+	Dictionary committed; // data as of the last undo step.
+	bool history_pending = false;
+	void _reset_history();
+	void _commit_history();
+	void _restore(const Dictionary &p_data);
+	void _undo();
+	void _redo();
+	void _split_pressed();
+
 protected:
 	void _notification(int p_what);
-	// Space, M and Delete while the page is shown and no field has the focus.
+	// Space, M, Delete, S / Ctrl+B and undo while the page is shown and no field has the focus.
 	virtual void input(const Ref<InputEvent> &p_event) override;
 
 public:

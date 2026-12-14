@@ -32,8 +32,12 @@
 
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/config/project_settings.h"
 #include "core/io/json.h"
 #include "core/math/math_funcs.h"
+#include "core/templates/hash_map.h"
+#include "editor/plugins/studio_prop_builder.h"
+#include "editor/plugins/studio_scene3d_builder.h"
 
 static constexpr int KIMYA_SCHEMA_VERSION = 1;
 static constexpr int MIN_SIZE = 16;
@@ -216,4 +220,304 @@ String StudioKimyaProject::initialize() {
 	data["schema_version"] = KIMYA_SCHEMA_VERSION;
 	data["output"] = get_default_output();
 	return _store(data);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Import from Project.
+
+static constexpr const char *CHARACTERS_FILE = "res://data/characters.json";
+
+bool StudioKimyaProject::is_project_folder(const String &p_dir) {
+	return !p_dir.is_empty() && FileAccess::exists(p_dir.path_join("project.godot"));
+}
+
+static Variant _parse_file(const String &p_path) {
+	if (!FileAccess::exists(p_path)) {
+		return Variant();
+	}
+	return JSON::parse_string(FileAccess::get_file_as_string(p_path));
+}
+
+// Every string under p_key anywhere in p_value.
+static void _collect_ids(const Variant &p_value, const String &p_key, const String &p_kind, Array &r_needs) {
+	if (p_value.get_type() == Variant::DICTIONARY) {
+		const Dictionary dict = p_value;
+		const Array keys = dict.keys();
+		for (int i = 0; i < keys.size(); i++) {
+			const Variant value = dict[keys[i]];
+			if (String(keys[i]) == p_key && value.get_type() == Variant::STRING && !String(value).is_empty()) {
+				const String need = p_kind + ":" + String(value);
+				if (!r_needs.has(need)) {
+					r_needs.push_back(need);
+				}
+			} else {
+				_collect_ids(value, p_key, p_kind, r_needs);
+			}
+		}
+	} else if (p_value.get_type() == Variant::ARRAY) {
+		const Array array = p_value;
+		for (int i = 0; i < array.size(); i++) {
+			_collect_ids(array[i], p_key, p_kind, r_needs);
+		}
+	}
+}
+
+static Dictionary _item(const String &p_kind, const String &p_id, const String &p_name, const String &p_file, bool p_exists) {
+	Dictionary item;
+	item["kind"] = p_kind;
+	item["id"] = p_id;
+	item["name"] = p_name.is_empty() ? p_id : p_name;
+	item["file"] = p_file;
+	item["needs"] = Array();
+	item["exists"] = p_exists;
+	return item;
+}
+
+static void _find_glbs(const String &p_dir, PackedStringArray &r_files) {
+	for (const String &file : DirAccess::get_files_at(p_dir)) {
+		if (file.get_extension().to_lower() == "glb") {
+			r_files.push_back(p_dir.path_join(file));
+		}
+	}
+	for (const String &folder : DirAccess::get_directories_at(p_dir)) {
+		if (!folder.begins_with(".")) {
+			_find_glbs(p_dir.path_join(folder), r_files);
+		}
+	}
+}
+
+Array StudioKimyaProject::scan_project(const String &p_dir, String &r_error) {
+	r_error = String();
+	Array items;
+	if (!is_project_folder(p_dir)) {
+		r_error = vformat(TTR("%s isn't a Godot project (no project.godot)."), p_dir);
+		return items;
+	}
+	if (ProjectSettings::get_singleton()->globalize_path("res://").simplify_path().trim_suffix("/") == p_dir.simplify_path().trim_suffix("/")) {
+		r_error = TTR("That's this project. Choose another one.");
+		return items;
+	}
+
+	const Dictionary local_characters = StudioScene3D::load_characters();
+	const Variant characters = _parse_file(p_dir.path_join("data/characters.json"));
+	if (characters.get_type() == Variant::DICTIONARY) {
+		const Array list = Dictionary(characters).get("characters", Array());
+		for (int i = 0; i < list.size(); i++) {
+			if (list[i].get_type() != Variant::DICTIONARY) {
+				continue;
+			}
+			const Dictionary record = list[i];
+			const String id = record.get("id", String());
+			if (!id.is_empty()) {
+				items.push_back(_item("character", id, record.get("name", String()), p_dir.path_join("data/characters.json"), local_characters.has(id)));
+			}
+		}
+	}
+
+	const String props_dir = p_dir.path_join("props");
+	if (DirAccess::dir_exists_absolute(props_dir)) {
+		PackedStringArray files = DirAccess::get_files_at(props_dir);
+		files.sort();
+		for (const String &file : files) {
+			if (file.get_extension().to_lower() != "json") {
+				continue;
+			}
+			const Variant prop = _parse_file(props_dir.path_join(file));
+			if (prop.get_type() != Variant::DICTIONARY || Dictionary(prop).get("parts", Variant()).get_type() != Variant::ARRAY) {
+				continue; // Not a prop.
+			}
+			const String id = file.get_basename();
+			items.push_back(_item("prop", id, Dictionary(prop).get("name", String()), props_dir.path_join(file), !StudioPropBuilder::resolve_prop_id(id).is_empty()));
+		}
+		PackedStringArray glbs;
+		_find_glbs(props_dir, glbs);
+		glbs.sort();
+		for (const String &file : glbs) {
+			const String id = file.get_file().get_basename();
+			items.push_back(_item("prop", id, file.get_file(), file, !StudioPropBuilder::resolve_prop_id(id).is_empty()));
+		}
+	}
+
+	const String scenes_dir = p_dir.path_join("scenes");
+	if (DirAccess::dir_exists_absolute(scenes_dir)) {
+		PackedStringArray files = DirAccess::get_files_at(scenes_dir);
+		files.sort();
+		for (const String &file : files) {
+			if (file.get_extension().to_lower() != "json") {
+				continue;
+			}
+			const Variant scene = _parse_file(scenes_dir.path_join(file));
+			if (scene.get_type() != Variant::DICTIONARY) {
+				continue;
+			}
+			const String id = file.get_basename();
+			Dictionary item = _item("set", id, Dictionary(scene).get("title", String()), scenes_dir.path_join(file), FileAccess::exists(String("res://scenes").path_join(file)));
+			Array needs;
+			_collect_ids(scene, "prop_id", "prop", needs);
+			_collect_ids(scene, "character_id", "character", needs);
+			item["needs"] = needs;
+			items.push_back(item);
+		}
+	}
+	if (items.is_empty()) {
+		r_error = TTR("No characters, props or sets found (data/characters.json, props/, scenes/).");
+	}
+	return items;
+}
+
+// Copies the files p_value names and returns it with the new paths.
+struct ImportCopier {
+	String source_dir;
+	String target_dir; // res://assets/imported/<project>
+	HashMap<String, String> copied; // Old res:// path -> new.
+	int unresolved_uids = 0;
+	PackedStringArray failures;
+
+	String copy_file(const String &p_path) {
+		if (copied.has(p_path)) {
+			return copied[p_path];
+		}
+		const String relative = p_path.trim_prefix("res://");
+		const String source = source_dir.path_join(relative);
+		if (!FileAccess::exists(source)) {
+			return p_path; // Not a file of that project (or a folder): left as it is.
+		}
+		const String target = target_dir.path_join(relative);
+		DirAccess::make_dir_recursive_absolute(target.get_base_dir());
+		if (DirAccess::copy_absolute(source, ProjectSettings::get_singleton()->globalize_path(target)) != OK) {
+			failures.push_back(vformat(TTR("Couldn't copy %s."), source));
+			return p_path;
+		}
+		copied[p_path] = target;
+		return target;
+	}
+
+	Variant rewrite(const Variant &p_value) {
+		if (p_value.get_type() == Variant::STRING) {
+			const String text = p_value;
+			if (text.begins_with("uid://")) {
+				unresolved_uids++;
+			}
+			return text.begins_with("res://") ? Variant(copy_file(text)) : p_value;
+		}
+		if (p_value.get_type() == Variant::DICTIONARY) {
+			const Dictionary source = p_value;
+			Dictionary result;
+			const Array keys = source.keys();
+			for (int i = 0; i < keys.size(); i++) {
+				result[keys[i]] = rewrite(source[keys[i]]);
+			}
+			return result;
+		}
+		if (p_value.get_type() == Variant::ARRAY) {
+			const Array source = p_value;
+			Array result;
+			for (int i = 0; i < source.size(); i++) {
+				result.push_back(rewrite(source[i]));
+			}
+			return result;
+		}
+		return p_value;
+	}
+};
+
+static bool _store_json(const String &p_path, const Variant &p_data) {
+	DirAccess::make_dir_recursive_absolute(p_path.get_base_dir());
+	const Ref<FileAccess> file = FileAccess::open(p_path, FileAccess::WRITE);
+	return file.is_valid() && file->store_string(JSON::stringify(p_data, "\t", false) + "\n");
+}
+
+int StudioKimyaProject::import_items(const String &p_dir, const Array &p_items, bool p_replace, PackedStringArray &r_report) {
+	ImportCopier copier;
+	copier.source_dir = p_dir;
+	String slug = StudioPropBuilder::slugify(p_dir.simplify_path().trim_suffix("/").get_file());
+	copier.target_dir = String(IMPORTED_DIR).path_join(slug.is_empty() ? String("project") : slug);
+	int imported = 0;
+
+	// Characters are merged into one file, written once at the end.
+	Variant local = _parse_file(CHARACTERS_FILE);
+	Dictionary characters_file = local.get_type() == Variant::DICTIONARY ? Dictionary(local) : Dictionary();
+	Array local_characters = characters_file.get("characters", Array());
+	bool characters_changed = false;
+	const Variant other = _parse_file(p_dir.path_join("data/characters.json"));
+	const Array other_characters = other.get_type() == Variant::DICTIONARY ? Array(Dictionary(other).get("characters", Array())) : Array();
+
+	for (int i = 0; i < p_items.size(); i++) {
+		const Dictionary item = p_items[i];
+		const String kind = item.get("kind", String());
+		const String id = item.get("id", String());
+		const String file = item.get("file", String());
+		if (bool(item.get("exists", false)) && !p_replace) {
+			r_report.push_back(vformat(TTR("Skipped %s %s: already in this project."), kind, id));
+			continue;
+		}
+		if (kind == "character") {
+			Variant record;
+			for (int c = 0; c < other_characters.size(); c++) {
+				if (other_characters[c].get_type() == Variant::DICTIONARY && String(Dictionary(other_characters[c]).get("id", String())) == id) {
+					record = copier.rewrite(other_characters[c]);
+				}
+			}
+			if (record.get_type() != Variant::DICTIONARY) {
+				r_report.push_back(vformat(TTR("Character %s wasn't found."), id));
+				continue;
+			}
+			int at = -1;
+			for (int c = 0; c < local_characters.size(); c++) {
+				if (local_characters[c].get_type() == Variant::DICTIONARY && String(Dictionary(local_characters[c]).get("id", String())) == id) {
+					at = c;
+				}
+			}
+			if (at >= 0) {
+				local_characters[at] = record;
+			} else {
+				local_characters.push_back(record);
+			}
+			characters_changed = true;
+		} else if (kind == "prop" && file.get_extension().to_lower() == "glb") {
+			// A model keeps its place under props/, with the files beside it that share its name.
+			const String props_dir = p_dir.path_join("props");
+			const String relative = file.trim_prefix(props_dir).trim_prefix("/");
+			const String target = String("res://props").path_join(relative);
+			DirAccess::make_dir_recursive_absolute(target.get_base_dir());
+			bool ok = true;
+			for (const String &sibling : DirAccess::get_files_at(file.get_base_dir())) {
+				if (sibling.get_basename() == file.get_file().get_basename() && sibling.get_extension().to_lower() != "import") {
+					ok = DirAccess::copy_absolute(file.get_base_dir().path_join(sibling), ProjectSettings::get_singleton()->globalize_path(target.get_base_dir().path_join(sibling))) == OK && ok;
+				}
+			}
+			if (!ok) {
+				r_report.push_back(vformat(TTR("Couldn't copy %s."), file));
+				continue;
+			}
+		} else {
+			const Variant data = _parse_file(file);
+			if (data.get_type() != Variant::DICTIONARY) {
+				r_report.push_back(vformat(TTR("%s can't be read."), file));
+				continue;
+			}
+			const String target = String(kind == "prop" ? "res://props" : "res://scenes").path_join(id + ".json");
+			if (!_store_json(target, copier.rewrite(data))) {
+				r_report.push_back(vformat(TTR("Couldn't write %s."), target));
+				continue;
+			}
+		}
+		imported++;
+		r_report.push_back(vformat(TTR("Imported %s %s."), kind, id));
+	}
+
+	if (characters_changed) {
+		characters_file["characters"] = local_characters;
+		if (!_store_json(CHARACTERS_FILE, characters_file)) {
+			r_report.push_back(vformat(TTR("Couldn't write %s: the characters weren't added."), CHARACTERS_FILE));
+		}
+	}
+	if (!copier.copied.is_empty()) {
+		r_report.push_back(vformat(TTR("Copied %d file(s) into %s."), copier.copied.size(), copier.target_dir));
+	}
+	r_report.append_array(copier.failures);
+	if (copier.unresolved_uids > 0) {
+		r_report.push_back(vformat(TTR("%d uid:// reference(s) were left as they are: they point into the other project. Re-pick those files here."), copier.unresolved_uids));
+	}
+	return imported;
 }

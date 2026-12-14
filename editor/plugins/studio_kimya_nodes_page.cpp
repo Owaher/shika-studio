@@ -3177,6 +3177,12 @@ void StudioKimyaNodesPage::_mode_pressed(int p_mode) {
 	gizmo.update();
 }
 
+void StudioKimyaNodesPage::_import_pressed() {
+	if (import_callback.is_valid()) {
+		import_callback.call();
+	}
+}
+
 void StudioKimyaNodesPage::_viewport_resized() {
 	_apply_time();
 }
@@ -3418,6 +3424,11 @@ StudioKimyaNodesPage::StudioKimyaNodesPage() {
 	video_trim->set_edit_callback(callable_mp(this, &StudioKimyaNodesPage::_video_edited));
 	add_child(video_trim);
 	shot_bar->add_child(add_node_button);
+	Button *import_button = memnew(Button);
+	import_button->set_text(TTR("Import..."));
+	import_button->set_tooltip_text(TTR("Import from Project: characters, props and sets from another Shika or Kimya project."));
+	import_button->connect(SceneStringName(pressed), callable_mp(this, &StudioKimyaNodesPage::_import_pressed));
+	shot_bar->add_child(import_button);
 	const char *mode_names[] = { TTRC("Select"), TTRC("Move"), TTRC("Rotate"), TTRC("Scale") };
 	const char *mode_keys[] = { "V / Esc", "M", "R", "E" };
 	for (int i = 0; i < 4; i++) {

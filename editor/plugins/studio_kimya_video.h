@@ -30,7 +30,10 @@
 
 #pragma once
 
+#include "core/io/file_access.h"
+#include "core/os/process_id.h"
 #include "core/string/ustring.h"
+#include "core/templates/list.h"
 #include "core/variant/dictionary.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/gui/dialogs.h"
@@ -48,6 +51,32 @@ class ShaderMaterial;
 class SpinBox;
 class StandardMaterial3D;
 class TextureRect;
+
+// One FFmpeg process on non-blocking pipes (see KIMYA_SPEC.md, "Video conversion progress"): call poll()
+// every frame until it returns false; both pipes are drained so FFmpeg never stalls. Pass "-progress pipe:1"
+// for get_done(). Copies share the process; nothing is killed unless cancel() is called.
+class StudioKimyaFFmpeg {
+	ProcessID pid = 0;
+	bool running = false;
+	int exit_code = -1;
+	Ref<FileAccess> output;
+	Ref<FileAccess> log;
+	String output_tail;
+	String log_tail;
+	double duration = 0.0;
+	double done = 0.0;
+
+public:
+	static String get_executable(); // Editor Settings > Kimya > FFmpeg Path, else "ffmpeg".
+	bool start(const List<String> &p_args);
+	bool poll(); // True while it runs.
+	bool is_running() const { return running; }
+	int get_exit_code() const { return exit_code; } // -1 until it ends.
+	double get_duration() const { return duration; } // Of its first input, from its log; 0 until known.
+	double get_done() const { return done; } // Seconds of output written.
+	String get_log_tail() const { return log_tail; }
+	void cancel();
+};
 
 // Video clips for the VideoPlane node (see KIMYA_SPEC.md, "VideoPlane"). Godot plays Ogg Theora only, so
 // .mp4 / .mov / .webm files are converted with FFmpeg into cached .ogv files, in the background.

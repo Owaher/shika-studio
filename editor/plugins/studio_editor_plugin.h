@@ -44,6 +44,8 @@ class PanelContainer;
 class SpinBox;
 class StudioAssetsPage;
 class StudioKimyaNodesPage;
+class StudioKimyaDeliverPage;
+class StudioKimyaImportDialog;
 class StudioKimyaTimelinePage;
 class StudioPropLibrary;
 class StudioCharactersPage;
@@ -197,6 +199,8 @@ class StudioEditorPlugin : public EditorPlugin {
 	// Kimya: the Nodes page (shot graphs in res://shots).
 	StudioKimyaNodesPage *nodes_page = nullptr;
 	StudioKimyaTimelinePage *timeline_page = nullptr; // Kimya: res://data/kimya_timeline.json.
+	StudioKimyaDeliverPage *deliver_page = nullptr; // Kimya Phase 7: renders.
+	StudioKimyaImportDialog *import_dialog = nullptr; // Kimya Phase 7: Import from Project.
 
 	// Characters page: two sub-tabs, Cast (the Character & Sprite Setup editor, characters.json) and
 	// NPC Generator (npc_presets.json).
@@ -236,6 +240,9 @@ class StudioEditorPlugin : public EditorPlugin {
 	void _apply_studio_docks();
 	void _apply_studio_chrome(); // Kimya
 	void _open_shot_from_timeline(const String &p_path); // Kimya
+	void _import_from_project(); // Kimya
+	void _project_imported(); // Kimya
+	bool _kimya_has_unsaved() const; // Kimya: the Nodes or Timeline tab, for Deliver.
 
 	void _open_prop_in_maker(const String &p_path);
 	void _refresh_installment_view();

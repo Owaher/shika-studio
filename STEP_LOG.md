@@ -1330,3 +1330,10 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - **Timeline:** direct `.wav` / `.ogg` / `.mp3` loading, zero-length streams play, scrub preview. The cause of the silent playback wasn't reproduced.
 - **Studio bar:** removed the Save All status label.
 - **To check after building:** convert an `.mp4` and watch the bar; drag the Start Marker; an `.ogv` that reports no length; picking and F on each object type; subtitle, balloon and dialogue box against a rendered frame; audio on Play and while scrubbing.
+
+## Kimya Phase 7 (2026-12-14, written, not compiled)
+
+- **Deliver page:** new `studio_kimya_deliver_page.{h,cpp}`: timeline or one shot, `.ogv` / `.mp4` / PNG, frames through a hidden SubViewport then FFmpeg with the music, progress and Cancel, render history. `StudioKimyaFFmpeg` split out of the video conversion code so both use it.
+- **Import from Project:** scanning and copying in `studio_kimya_project.{h,cpp}`, the checklist in new `studio_kimya_import_dialog.{h,cpp}`; buttons in the Studio bar and on the Nodes toolbar. Sets, Characters and Assets have no button of their own (the bar's shows on every tab).
+- **Timeline:** undo / redo snapshots and Split at Playhead (`StudioKimyaSequence::split_clip`).
+- **To check after building:** render a short timeline to each format and play it (audio offset positive and negative); Cancel in both stages; minimised editor; import a set with props and a character from a Shika project and open it in Sets; undo after a trim drag, a split and a BPM change.

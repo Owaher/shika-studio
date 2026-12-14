@@ -196,6 +196,30 @@ String StudioKimyaSequence::make_clip_id(const Dictionary &p_data) {
 	}
 }
 
+int StudioKimyaSequence::split_clip(Dictionary &r_data, double p_time, String &r_error) {
+	r_error = String();
+	double shot_time = 0.0;
+	const int index = resolve(r_data, p_time, shot_time);
+	if (index < 0 || p_time < 0.0 || p_time >= total_length(r_data)) {
+		r_error = TTR("Put the playhead over a clip to split it.");
+		return -1;
+	}
+	Array clips = r_data["clips"];
+	Dictionary first = clips[index];
+	const double in = first.get("in_sec", 0.0);
+	const double out = first.get("out_sec", 0.0);
+	if (shot_time - in < MIN_CLIP || out - shot_time < MIN_CLIP) {
+		r_error = TTR("The playhead is on a cut: move it into the clip to split it.");
+		return -1;
+	}
+	Dictionary second = first.duplicate(true);
+	second["id"] = make_clip_id(r_data);
+	second["in_sec"] = shot_time;
+	first["out_sec"] = shot_time;
+	clips.insert(index + 1, second);
+	return index + 1;
+}
+
 double StudioKimyaSequence::snap_to_marker(const Dictionary &p_data, double p_time, double p_range) {
 	const Array markers = _array(p_data, "beat_markers");
 	double best = p_range;

@@ -51,6 +51,8 @@
 #include "editor/plugins/studio_folder_tree.h"
 #include "editor/plugins/studio_kimya_nodes_page.h" // Kimya
 #include "editor/plugins/studio_kimya_project.h" // Kimya
+#include "editor/plugins/studio_kimya_deliver_page.h" // Kimya
+#include "editor/plugins/studio_kimya_import_dialog.h" // Kimya
 #include "editor/plugins/studio_kimya_timeline_page.h" // Kimya
 #include "editor/plugins/studio_kimya_video.h" // Kimya
 #include "editor/settings/editor_settings.h" // Kimya
@@ -971,6 +973,25 @@ void StudioEditorPlugin::_godot_ui_toggled(bool p_pressed) {
 	_apply_studio_docks();
 }
 
+// Kimya: Import from Project (top bar and Nodes).
+void StudioEditorPlugin::_import_from_project() {
+	import_dialog->start();
+}
+
+void StudioEditorPlugin::_project_imported() {
+	_refresh_tab_titles();
+	if (nav_tabs->get_current_tab() >= 0 && nav_tabs->get_current_tab() < pages.size()) {
+		// Showing the page again makes it reread its files.
+		Control *page = pages[nav_tabs->get_current_tab()];
+		page->hide();
+		page->show();
+	}
+}
+
+bool StudioEditorPlugin::_kimya_has_unsaved() const {
+	return nodes_page->has_unsaved_changes() || timeline_page->has_unsaved_changes();
+}
+
 // Kimya: a clip double-clicked on the Timeline opens its shot in Nodes.
 void StudioEditorPlugin::_open_shot_from_timeline(const String &p_path) {
 	nav_tabs->set_current_tab(PAGE_NODES);
@@ -1285,6 +1306,14 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	problems_button->set_tooltip_text(TTRC("Check every scene, map, event, dialogue and data file for broken links and missing files."));
 	problems_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEditorPlugin::_show_problems));
 	nav_bar->add_child(problems_button);
+	Button *import_button = memnew(Button); // Kimya
+	import_button->set_text(TTRC("Import from Project..."));
+	import_button->set_tooltip_text(TTRC("Copy characters, 3D props and 3D sets from another Shika or Kimya project, with every file they use, into this one."));
+	import_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEditorPlugin::_import_from_project));
+	nav_bar->add_child(import_button);
+	import_dialog = memnew(StudioKimyaImportDialog);
+	import_dialog->set_imported_callback(callable_mp(this, &StudioEditorPlugin::_project_imported));
+	main_vbox->add_child(import_dialog);
 	problem_checker = memnew(StudioProblemChecker);
 	problem_checker->set_reveal_callback(callable_mp(this, &StudioEditorPlugin::_reveal_problem));
 	main_vbox->add_child(problem_checker);
@@ -1378,7 +1407,7 @@ StudioEditorPlugin::StudioEditorPlugin() {
 		TTRC("Characters"),
 		TTRC("Assets"),
 		TTRC("Play"),
-		TTRC("Deliver"), // Kimya: placeholder until Phase 6.
+		TTRC("Deliver"), // Kimya
 	};
 	for (int i = 0; i < PAGE_MAX; i++) {
 		nav_tabs->add_tab(page_names[i]);
@@ -1423,6 +1452,9 @@ StudioEditorPlugin::StudioEditorPlugin() {
 		} else if (i == PAGE_TIMELINE) {
 			timeline_page = memnew(StudioKimyaTimelinePage); // Kimya
 			page = timeline_page;
+		} else if (i == PAGE_DELIVER) {
+			deliver_page = memnew(StudioKimyaDeliverPage); // Kimya
+			page = deliver_page;
 		} else if (i == PAGE_CHARACTERS) {
 			characters_tabs = memnew(TabContainer);
 			characters_page = memnew(StudioCharactersPage);
@@ -1476,6 +1508,8 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	nodes_page->set_dirty_callback(refresh_titles); // Kimya
 	timeline_page->set_dirty_callback(refresh_titles); // Kimya
 	timeline_page->set_open_shot_callback(callable_mp(this, &StudioEditorPlugin::_open_shot_from_timeline)); // Kimya
+	deliver_page->set_unsaved_callback(callable_mp(this, &StudioEditorPlugin::_kimya_has_unsaved)); // Kimya
+	nodes_page->set_import_callback(callable_mp(this, &StudioEditorPlugin::_import_from_project)); // Kimya
 	play_page->set_dirty_callback(refresh_titles);
 	_refresh_tab_titles();
 	// Show only page 0 (Nodes) at launch, matching the TabBar's initial current tab.

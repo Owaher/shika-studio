@@ -234,6 +234,7 @@ class StudioKimyaNodesPage : public VBoxContainer, public StudioGizmo3D::Host {
 	bool select_mode = false; // No gizmo.
 	bool pick_pending = false; // Left button down off the gizmo.
 	Point2 pick_press;
+	Callable import_callback;
 	int graph_frame_delay = 0; // Frames until the graph is centred on its nodes.
 	StudioPropViewport *viewport = nullptr;
 	StudioGizmo3D gizmo;
@@ -376,6 +377,7 @@ class StudioKimyaNodesPage : public VBoxContainer, public StudioGizmo3D::Host {
 	void _viewport_input(const Ref<InputEvent> &p_event);
 	void _mode_pressed(int p_mode);
 	void _viewport_resized();
+	void _import_pressed();
 	String _pick_node(const Point2 &p_position) const; // The nearest object under the pointer, or "".
 	void _frame_selected();
 	void _frame_graph();
@@ -395,6 +397,7 @@ public:
 	bool has_unsaved_changes() const { return dirty; }
 	bool save_if_dirty(String &r_summary);
 	void open_shot(const String &p_path); // From the Timeline page.
+	void set_import_callback(const Callable &p_callback) { import_callback = p_callback; } // Import from Project.
 
 	StudioKimyaNodesPage();
 };

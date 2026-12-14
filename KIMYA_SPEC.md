@@ -58,7 +58,7 @@ Outputs: game cutscenes `.ogv` (Theora + Vorbis), 1920x1080, 12 fps; music video
 | Sets | The Side Scroll page renamed: the 3D editor on `res://scenes` | 1 |
 | Characters | Cast, NPC Generator (unchanged) | 1 |
 | Assets | Sub-tabs: Prop Maker, Raw Assets, Prop Library | 2 (Phase 1 leftover) |
-| Deliver | Output and render | Placeholder in 1, built in 6 (takes over Cutscene Videos) |
+| Deliver | Output and render | Placeholder in 1, built in 7 (takes over Cutscene Videos) |
 
 - Hidden (built but not shown): Maps, Events, Dialogue, Database, Play.
 - The tab index stays equal to the page enum. New pages are added to the enum (`PAGE_NODES`, `PAGE_TIMELINE` first, `PAGE_DELIVER` last) and the hidden pages use `TabBar::set_tab_hidden`. That keeps every existing `set_current_tab(PAGE_X)` call working.
@@ -200,7 +200,7 @@ Outputs: game cutscenes `.ogv` (Theora + Vorbis), 1920x1080, 12 fps; music video
 ### Layout
 
 - Every split on every Studio page keeps its dragged offset in EditorSettings project metadata, section `kimya_layout`, key `<page>_split_<n>` (`nodes`, `timeline`, `sets`, `characters`, `assets`, ...; `n` is the split's order on the page), restored when the project opens. Adding a split to a page renumbers the ones after it.
-- Splits' panels are clipped, with size floors capped at 140 x 80; each page scrolls when the window is smaller than its content; the Nodes and Timeline toolbars wrap. Deliver is still a placeholder with no split.
+- Splits' panels are clipped, with size floors capped at 140 x 80; each page scrolls when the window is smaller than its content; the Nodes and Timeline toolbars wrap. Deliver's settings / history split is kept the same way (Phase 7).
 
 ### VideoPlane
 
@@ -286,6 +286,30 @@ Node type `video_plane` (0 inputs, one output): a video on a quad, wired into Me
 - Audio comes from the imported resource, else it is read straight from the `.wav` / `.ogg` / `.mp3` file.
 - Dragging the playhead while stopped plays 0.1 s of the music there.
 
+## Phase 7
+
+### Deliver page
+
+- **Source:** Full Timeline Sequence (every clip in order, with the Timeline's music) or Single Shot (silent). Deliver renders the saved files and says so when Nodes or Timeline has unsaved edits.
+- **Format:** Shika Studio Cutscene (`.ogv`, Theora + Vorbis, 12 / 24 / 30 fps), Music Video Master (`.mp4`, H.264 + AAC, 24 / 30 / 60 fps), PNG Frame Sequence (12 / 24 / 30 / 60). Quality High / Medium / Draft: Theora q 9 / 7 / 5, Vorbis q 6 / 5 / 3; x264 CRF 16 / 20 / 26 with presets slow / medium / veryfast, AAC 192k. The size is the project bar's Output; the format and frame rate start at the project's each time the tab opens.
+- **Rendering:** a hidden SubViewport (its own 3D world) at the output size. One frame per editor frame: apply the shot at `frame / fps`, draw once, read the image on the next frame, save `res://renders/.tmp_frames/f%08d.png` (the folder has `.gdignore`). The view is the render camera holder's pose and FOV, as in the Timeline preview. With no Light node a default sun lights the shot; with no environment a default grey one is used, which may differ slightly from the viewer's. A shot without a Render node or a wired camera stops the render. A video still converting refuses to start.
+- **Encoding:** FFmpeg through `StudioKimyaFFmpeg` (the shared non-blocking pipe helper in `studio_kimya_video.{h,cpp}`), with progress from `-progress`. The music is delayed (`adelay`) by a positive `audio_offset_sec` or trimmed (`-ss`) by a negative one, padded, and cut to the video's length. It writes `<name>.part.<ext>` and renames it when done; the frames are then deleted. PNG output moves the frames to `res://renders/<name>_frames/`.
+- Names are `timeline_<date>_<time>` or `<shot>_<date>_<time>`. Progress shows the frame, elapsed and remaining time; **Cancel** stops either stage and deletes the temporary files. A render keeps going with the tab hidden; the editor window must not be minimised.
+- **Render History:** the `.ogv`, `.mp4` and `_frames` folders in `res://renders`, with format, length and fps (from `res://renders/kimya_renders.json`, written per render) and size. **Open Renders Folder**; **Delete Render** moves it to the system Trash after a confirmation.
+- Code: `studio_kimya_deliver_page.{h,cpp}`.
+
+### Import from Project
+
+- **Import from Project...** in the Studio bar (every tab) and **Import...** on the Nodes toolbar. Pick another project's folder (it must hold `project.godot` and not be this project).
+- The list shows its Characters (`data/characters.json`), 3D Props (`props/*.json` that are props, `props/**/*.glb`) and 3D Sets (`scenes/*.json`), with a filter. Ticking a set ticks the props and characters it names (`prop_id`, `character_id`); ones missing from that project are listed.
+- Import: props go to `res://props/<id>.json` (a `.glb` keeps its path under `props/`, with the files beside it of the same name), sets to `res://scenes/<id>.json`, characters are merged into `res://data/characters.json`. Every `res://` string in them that is a file of the other project is copied to `res://assets/imported/<project folder>/<its path>` and rewritten. `uid://` references are counted and left. IDs this project already has are skipped unless **Replace existing** is ticked. A report lists what happened; the file system is rescanned.
+- Code: `StudioKimyaProject::scan_project` / `import_items` (`studio_kimya_project.{h,cpp}`), `studio_kimya_import_dialog.{h,cpp}`.
+
+### Timeline undo and split
+
+- Every edit (clips added, deleted, moved, trimmed, split, markers, audio file, offset, BPM, snap) is an undo step; a whole drag is one. Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z; 100 steps. The history survives a reload that changes nothing (Save All, then back to the tab).
+- **Split at Playhead** (S or Ctrl+B): the clip under the playhead becomes two (the second gets a new ID, same shot), refused within `MIN_CLIP` of a cut. The shot file is untouched.
+
 ## Branch rules
 
 - Merge main into `kimya-studio`; never rebase.
@@ -300,5 +324,4 @@ See the Implementation Map in `KIMYA_VISION.md`.
 ## Open
 
 - A mockup of the Nodes workspace (graph, viewer, curves), before Phase 2.
-- Delivering into a game: how Deliver picks the target game project (Phase 6).
-- Whether Deliver also offers PNG-sequence output for outside editing (not planned).
+- Delivering into a game: how Deliver picks the target game project (Deliver writes to res://renders only).

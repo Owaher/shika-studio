@@ -57,6 +57,9 @@ double total_length(const Dictionary &p_data); // Of the clips.
 // last clip holds its out point.
 int resolve(const Dictionary &p_data, double p_time, double &r_shot_time);
 String make_clip_id(const Dictionary &p_data); // clip_<n>, unused.
+// Splits the clip at p_time into two that play on one after the other (the shot file is untouched). Returns
+// the second clip's index, or -1 with r_error when p_time is outside the clips or within MIN_CLIP of a cut.
+int split_clip(Dictionary &r_data, double p_time, String &r_error);
 // The beat marker nearest p_time, when it is within p_range seconds; else p_time.
 double snap_to_marker(const Dictionary &p_data, double p_time, double p_range);
 // A beat every 60 / p_bpm seconds from p_first up to p_end.

@@ -58,15 +58,7 @@
 
 static constexpr const char *SETTING_FFMPEG = "kimya/ffmpeg_path";
 
-struct Job {
-	ProcessID pid = 0;
-	Ref<FileAccess> output; // FFmpeg's -progress lines.
-	Ref<FileAccess> log; // Its stderr, which says how long the video is.
-	String output_tail;
-	String log_tail;
-	double duration = 0.0;
-	double done = 0.0;
-};
+using Job = StudioKimyaFFmpeg;
 
 // Cache path -> the FFmpeg process writing it. On the heap and freed when empty, so no pipe outlives the engine.
 using JobMap = HashMap<String, Job>;
@@ -106,27 +98,67 @@ static String _read_pipe(const Ref<FileAccess> &p_pipe) {
 	return String::utf8((const char *)buffer.ptr(), read);
 }
 
-static void _read_job(Job &r_job) {
-	// Both pipes are drained every frame: FFmpeg stalls when one fills up.
-	r_job.log_tail += _read_pipe(r_job.log);
-	if (r_job.duration <= 0.0) {
-		const int at = r_job.log_tail.find("Duration: ");
-		const int end = at < 0 ? -1 : r_job.log_tail.find(",", at);
+String StudioKimyaFFmpeg::get_executable() {
+	const String path = EditorSettings::get_singleton() ? String(EDITOR_GET(SETTING_FFMPEG)) : String();
+	return path.is_empty() ? String("ffmpeg") : path;
+}
+
+bool StudioKimyaFFmpeg::start(const List<String> &p_args) {
+	const Dictionary process = OS::get_singleton()->execute_with_pipe(get_executable(), p_args, false);
+	if (!process.has("pid")) {
+		return false;
+	}
+	pid = int64_t(process["pid"]);
+	output = process["stdio"];
+	log = process["stderr"];
+	running = true;
+	exit_code = -1;
+	duration = 0.0;
+	done = 0.0;
+	return true;
+}
+
+bool StudioKimyaFFmpeg::poll() {
+	if (!running) {
+		return false;
+	}
+	const bool alive = OS::get_singleton()->is_process_running(pid);
+	log_tail += _read_pipe(log);
+	if (duration <= 0.0) {
+		const int at = log_tail.find("Duration: ");
+		const int end = at < 0 ? -1 : log_tail.find(",", at);
 		if (end > at) {
-			const PackedStringArray parts = r_job.log_tail.substr(at + 10, end - at - 10).split(":");
+			const PackedStringArray parts = log_tail.substr(at + 10, end - at - 10).split(":");
 			if (parts.size() == 3) {
-				r_job.duration = parts[0].to_float() * 3600.0 + parts[1].to_float() * 60.0 + parts[2].to_float();
+				duration = parts[0].to_float() * 3600.0 + parts[1].to_float() * 60.0 + parts[2].to_float();
 			}
 		}
 	}
-	r_job.log_tail = r_job.log_tail.right(400);
-	r_job.output_tail += _read_pipe(r_job.output);
-	const int at = r_job.output_tail.rfind("out_time_us=");
-	const int end = at < 0 ? -1 : r_job.output_tail.find("\n", at);
+	log_tail = log_tail.right(1500);
+	output_tail += _read_pipe(output);
+	const int at = output_tail.rfind("out_time_us=");
+	const int end = at < 0 ? -1 : output_tail.find("\n", at);
 	if (end > at) {
-		r_job.done = r_job.output_tail.substr(at + 12, end - at - 12).to_float() / 1000000.0;
+		done = output_tail.substr(at + 12, end - at - 12).to_float() / 1000000.0;
 	}
-	r_job.output_tail = r_job.output_tail.right(400);
+	output_tail = output_tail.right(400);
+	if (!alive) {
+		running = false;
+		exit_code = OS::get_singleton()->get_process_exit_code(pid);
+		output.unref(); // Closes the pipes.
+		log.unref();
+	}
+	return running;
+}
+
+void StudioKimyaFFmpeg::cancel() {
+	if (running) {
+		OS::get_singleton()->kill(pid);
+		running = false;
+		exit_code = -1;
+		output.unref();
+		log.unref();
+	}
 }
 
 // Runs every frame while anything converts, so a conversion finishes even with its page closed.
@@ -136,15 +168,13 @@ static void _pump() {
 	}
 	Vector<String> ended;
 	for (KeyValue<String, Job> &E : *jobs) {
-		const bool running = OS::get_singleton()->is_process_running(E.value.pid);
-		_read_job(E.value);
-		if (!running) {
+		if (!E.value.poll()) {
 			ended.push_back(E.key);
 		}
 	}
 	for (const String &cache : ended) {
-		const bool ok = OS::get_singleton()->get_process_exit_code((*jobs)[cache].pid) == 0 && FileAccess::exists(_part_path(cache));
-		jobs->erase(cache); // Closes the pipes.
+		const bool ok = (*jobs)[cache].get_exit_code() == 0 && FileAccess::exists(_part_path(cache));
+		jobs->erase(cache);
 		// Only a finished file gets the cache name, so a half-written one is never played.
 		if (!ok || DirAccess::rename_absolute(_part_path(cache), cache) != OK) {
 			DirAccess::remove_absolute(_part_path(cache));
@@ -194,10 +224,6 @@ String StudioKimyaVideo::resolve(const String &p_source, String &r_problem) {
 		return String();
 	}
 	DirAccess::make_dir_recursive_absolute(CACHE_DIR);
-	String ffmpeg = EditorSettings::get_singleton() ? String(EDITOR_GET(SETTING_FFMPEG)) : String();
-	if (ffmpeg.is_empty()) {
-		ffmpeg = "ffmpeg";
-	}
 	ProjectSettings *project = ProjectSettings::get_singleton();
 	List<String> args;
 	for (const String &arg : { String("-y"), String("-hide_banner"), String("-nostats"), String("-loglevel"), String("info"), String("-progress"), String("pipe:1"), String("-i"), project->globalize_path(p_source),
@@ -207,16 +233,12 @@ String StudioKimyaVideo::resolve(const String &p_source, String &r_problem) {
 		args.push_back(arg);
 	}
 	// Non-blocking pipes: the editor keeps running while FFmpeg works.
-	const Dictionary process = OS::get_singleton()->execute_with_pipe(ffmpeg, args, false);
-	if (!process.has("pid")) {
+	Job job;
+	if (!job.start(args)) {
 		failed.insert(cache);
 		r_problem = missing;
 		return String();
 	}
-	Job job;
-	job.pid = int64_t(process["pid"]);
-	job.output = process["stdio"];
-	job.log = process["stderr"];
 	if (!jobs) {
 		jobs = memnew(JobMap);
 		if (SceneTree::get_singleton()) {
@@ -242,7 +264,7 @@ float StudioKimyaVideo::get_progress(const String &p_source) {
 		return -1.0f;
 	}
 	const Job &job = (*jobs)[_cache_path(p_source)];
-	return job.duration > 0.0 ? float(CLAMP(job.done / job.duration, 0.0, 1.0)) : -1.0f;
+	return job.get_duration() > 0.0 ? float(CLAMP(job.get_done() / job.get_duration(), 0.0, 1.0)) : -1.0f;
 }
 
 // The playback wants somewhere to put its sound; a video plane is silent.
