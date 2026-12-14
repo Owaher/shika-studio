@@ -30,8 +30,11 @@
 
 #include "studio_kimya_graph.h"
 
+#include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/io/image.h"
+#include "core/io/resource_loader.h"
 #include "core/io/json.h"
 #include "core/math/basis.h"
 #include "core/math/math_funcs.h"
@@ -49,6 +52,7 @@
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/node_3d.h"
 #include "scene/3d/sprite_3d.h"
+#include "scene/resources/image_texture.h"
 
 static constexpr const char *NODE_TYPES[] = { "asset", "character", "puppet", "text3d", "transform", "merge", "light", "camera", "dialogue_box", "balloon", "subtitle", "video_plane", "render" };
 static constexpr const char *NODE_LABELS[] = { TTRC("Asset"), TTRC("Character"), TTRC("Puppet"), TTRC("Text3D"), TTRC("Transform"), TTRC("Merge"), TTRC("Light"), TTRC("Camera"), TTRC("Dialogue Box"), TTRC("Balloon"), TTRC("Subtitle"), TTRC("Video Plane"), TTRC("Render") };
@@ -452,7 +456,7 @@ static String _free_id(const HashSet<String> &p_used, const String &p_type) {
 	}
 }
 
-static Array _clean_keys(const Variant &p_keys) {
+static Array _clean_keys(const Variant &p_keys, const String &p_param) {
 	Array keys;
 	if (p_keys.get_type() != Variant::ARRAY) {
 		return keys;
@@ -464,12 +468,16 @@ static Array _clean_keys(const Variant &p_keys) {
 		}
 		const Dictionary key = source[i];
 		Vector<double> c;
-		if (!_is_number(key.get("t", Variant())) || !_comps(key.get("v", Variant()), c)) {
+		const bool text = p_param == StudioKimyaGraph::ANIMATION_PARAM && key.get("v", Variant()).get_type() == Variant::STRING;
+		if (!_is_number(key.get("t", Variant())) || (!text && !_comps(key.get("v", Variant()), c))) {
 			continue;
 		}
 		Dictionary clean = key.duplicate();
 		clean["t"] = MAX(0.0, double(key["t"]));
-		if (!StudioKimyaGraph::get_interpolations().has(String(key.get("interp", "")))) {
+		if (text) {
+			clean["interp"] = "stepped";
+			clean["restart_frame"] = bool(key.get("restart_frame", true));
+		} else if (!StudioKimyaGraph::get_interpolations().has(String(key.get("interp", "")))) {
 			clean["interp"] = "smooth";
 		}
 		keys.push_back(clean);
@@ -536,7 +544,7 @@ Dictionary StudioKimyaGraph::normalize(const Dictionary &p_shot) {
 			const Dictionary source_keyframes = node["keyframes"];
 			const Array params_keyed = source_keyframes.keys();
 			for (int k = 0; k < params_keyed.size(); k++) {
-				const Array keys = _clean_keys(source_keyframes[params_keyed[k]]);
+				const Array keys = _clean_keys(source_keyframes[params_keyed[k]], params_keyed[k]);
 				if (!keys.is_empty()) {
 					keyframes[params_keyed[k]] = keys;
 				}
@@ -823,6 +831,10 @@ void StudioKimyaGraph::set_key(Dictionary &r_node, const String &p_param, double
 	key["t"] = MAX(0.0, p_time);
 	key["v"] = p_value.get_type() == Variant::ARRAY ? Variant(Array(p_value).duplicate()) : p_value;
 	key["interp"] = !p_interp.is_empty() ? p_interp : (index >= 0 ? String(Dictionary(keys[index]).get("interp", "smooth")) : String("smooth"));
+	if (p_value.get_type() == Variant::STRING) {
+		key["interp"] = "stepped";
+		key["restart_frame"] = bool(key.get("restart_frame", true));
+	}
 	if (index >= 0) {
 		keys[index] = key;
 	} else {
@@ -1397,7 +1409,31 @@ static Vector3 _path_point(const Array &p_points, double p_u, bool p_smooth) {
 	return points[i].cubic_interpolate(points[i + 1], before, after, f);
 }
 
+String StudioKimyaGraph::animation_at(const Dictionary &p_node, double p_time, double p_fps, double &r_elapsed) {
+	const Variant params = p_node.get("params", Variant());
+	String name = params.get_type() == Variant::DICTIONARY ? String(Dictionary(params).get(ANIMATION_PARAM, "idle")) : String("idle");
+	const double t = quantize_time(p_time, p_fps, int(p_node.get("animate_on_n", 1)));
+	const Array keys = _keys(p_node, ANIMATION_PARAM);
+	double start = 0.0;
+	for (int i = 0; i < keys.size(); i++) {
+		const Dictionary key = keys[i];
+		if (_key_time(key) > t + KEY_TIME_EPSILON) {
+			break;
+		}
+		name = key.get("v", name);
+		if (bool(key.get("restart_frame", true))) {
+			start = _key_time(key);
+		}
+	}
+	r_elapsed = MAX(0.0, t - start);
+	return name;
+}
+
 static Variant _evaluate(const Dictionary &p_shot, const Dictionary &p_node, const String &p_param, double p_time, double p_fps, int p_depth) {
+	if (p_param == StudioKimyaGraph::ANIMATION_PARAM && String(p_node.get("type", String())) == "character") {
+		double elapsed = 0.0;
+		return StudioKimyaGraph::animation_at(p_node, p_time, p_fps, elapsed); // Before its first key the parameter, not that key.
+	}
 	const Variant params_value = p_node.get("params", Variant());
 	const Dictionary params = params_value.get_type() == Variant::DICTIONARY ? Dictionary(params_value) : Dictionary();
 	Variant value = params.get(p_param, Variant());
@@ -1568,7 +1604,33 @@ static Node3D *_build_asset(const Dictionary &p_node, StudioKimyaGraph::Build &r
 		}
 		return StudioScene3D::build(scene);
 	}
-	if (source.get_extension().to_lower() == "glb") {
+	const String extension = source.get_extension().to_lower();
+	if (extension == "png" || extension == "jpg" || extension == "jpeg" || extension == "webp") {
+		// A picture stands 2 m tall; the node's scale sizes it.
+		Ref<Texture2D> texture;
+		if (ResourceLoader::exists(source, "Texture2D")) {
+			texture = ResourceLoader::load(source, "Texture2D");
+		}
+		if (texture.is_null()) { // Not imported yet.
+			Ref<Image> image;
+			image.instantiate();
+			if (image->load(ProjectSettings::get_singleton()->globalize_path(source)) == OK) {
+				texture = ImageTexture::create_from_image(image);
+			}
+		}
+		if (texture.is_null() || texture->get_height() <= 0) {
+			r_build.problems.push_back(vformat(TTR("%s: %s can't be loaded."), name, source));
+			return nullptr;
+		}
+		Sprite3D *sprite = memnew(Sprite3D);
+		sprite->set_texture(texture);
+		sprite->set_pixel_size(2.0 / texture->get_height());
+		sprite->set_position(Vector3(0, 1, 0));
+		Node3D *holder = memnew(Node3D);
+		holder->add_child(sprite);
+		return holder;
+	}
+	if (extension == "glb") {
 		Node3D *glb = StudioPropBuilder::build_glb(source, false);
 		if (!glb) {
 			r_build.problems.push_back(vformat(TTR("%s: %s can't be loaded."), name, source));
@@ -1730,14 +1792,14 @@ static void _apply_character(Node3D *p_holder, const Dictionary &p_shot, const D
 	const String billboard = params.get("billboard", "fixed_y");
 	sprite->set_pixel_size(pixel);
 	sprite->set_billboard_mode(billboard == "enabled" ? StandardMaterial3D::BILLBOARD_ENABLED : (billboard == "fixed_y" ? StandardMaterial3D::BILLBOARD_FIXED_Y : StandardMaterial3D::BILLBOARD_DISABLED));
-	const String animation = params.get("animation", "idle");
+	double elapsed = 0.0; // Since the keyed animation started.
+	const String animation = StudioKimyaGraph::animation_at(p_node, p_time, p_fps, elapsed);
 	const String facing = params.get("facing", "right");
 	const int frame = int(Math::floor(double(StudioKimyaGraph::evaluate(p_shot, p_node, "frame", p_time, p_fps))));
-	const double t = StudioKimyaGraph::quantize_time(p_time, p_fps, int(p_node.get("animate_on_n", 1)));
 	Rect2 region;
 	bool mirror = false;
 	const bool ok = frame >= 0 ? _explicit_frame(record, sheet, rpg, animation, frame, facing, region, mirror)
-							   : StudioScene3D::character_frame(record, sheet, rpg, facing, params.get("moving", false), animation, real_t(t), region, mirror);
+							   : StudioScene3D::character_frame(record, sheet, rpg, facing, params.get("moving", false), animation, real_t(elapsed), region, mirror);
 	if (!ok) {
 		sprite->set_texture(Ref<Texture2D>());
 		return;
@@ -1954,6 +2016,16 @@ String StudioKimyaGraph::self_test() {
 	shaky["modifiers"] = modifiers;
 	shaky["animate_on_n"] = 2;
 	check(_to_vec3(evaluate(shot, shaky, "position", 0.54, 24), Vector3()).is_equal_approx(Vector3(0, 0.5, 0)), "modifiers use the quantized time");
+
+	Dictionary actor = default_node("character", "character_1");
+	set_key(actor, ANIMATION_PARAM, 1.0, "walk");
+	set_key(actor, ANIMATION_PARAM, 2.0, "attack");
+	double elapsed = 0.0;
+	check(animation_at(actor, 0.5, 24, elapsed) == "idle" && close_to(elapsed, 0.5), "the parameter plays before the first animation key");
+	check(animation_at(actor, 2.5, 24, elapsed) == "attack" && close_to(elapsed, 0.5), "frames restart at an animation key");
+	Dictionary second_key = Array(Dictionary(actor["keyframes"])[ANIMATION_PARAM])[1];
+	second_key["restart_frame"] = false;
+	check(animation_at(actor, 2.5, 24, elapsed) == "attack" && close_to(elapsed, 1.5), "without a restart the frames run on");
 
 	const String text_failures = StudioKimyaText::self_test();
 	if (!text_failures.is_empty()) {

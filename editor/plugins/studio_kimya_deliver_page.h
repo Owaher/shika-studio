@@ -38,11 +38,15 @@
 
 class Button;
 class Camera3D;
+class CheckBox;
+class ColorRect;
+class TextureRect;
 class ConfirmationDialog;
 class DirectionalLight3D;
 class Label;
 class OptionButton;
 class ProgressBar;
+class SpinBox;
 class SubViewport;
 class Tree;
 class WorldEnvironment;
@@ -68,7 +72,13 @@ class StudioKimyaDeliverPage : public VBoxContainer {
 	Dictionary sequence; // The timeline, as saved.
 	String single_shot;
 	String format; // "ogv", "mp4" or "png".
-	int quality = 0; // 0 High, 1 Medium, 2 Draft.
+	int quality = 0; // 0 High, 1 Medium, 2 Draft: the x264 speed preset.
+	int quality_value = 16; // x264 CRF (0 to 51, lower is better) or Theora quality (0 to 10, higher is better).
+	int video_kbps = 0; // A target video bitrate instead of quality_value; 0 is off.
+	int audio_kbps = 192;
+	bool yuv420 = true; // MP4 only; off writes yuv444p.
+	Size2i render_size = Size2i(1920, 1080);
+	double estimate_bytes = 0.0; // The uncalibrated size guess for this render (0 with a target bitrate).
 	double render_fps = 12.0;
 	double duration = 0.0;
 	int frame_count = 0;
@@ -84,6 +94,11 @@ class StudioKimyaDeliverPage : public VBoxContainer {
 
 	SubViewport *render_view = nullptr;
 	Camera3D *render_camera = nullptr;
+	ColorRect *render_backdrop = nullptr; // Black over the 3D view: gaps and behind videos.
+	TextureRect *render_video = nullptr; // A video clip's frame.
+	StudioKimyaVideoDecoder video;
+	String video_path; // What the decoder has open.
+	HashMap<String, String> video_files; // Video clip path -> the .ogv to play, found when the render starts.
 	WorldEnvironment *render_environment = nullptr;
 	DirectionalLight3D *render_sun = nullptr;
 	Ref<Environment> default_environment;
@@ -91,8 +106,15 @@ class StudioKimyaDeliverPage : public VBoxContainer {
 	OptionButton *source_option = nullptr;
 	OptionButton *shot_option = nullptr;
 	OptionButton *format_option = nullptr;
-	OptionButton *fps_option = nullptr;
+	SpinBox *fps_spin = nullptr;
 	OptionButton *quality_option = nullptr;
+	Label *quality_value_label = nullptr;
+	SpinBox *quality_spin = nullptr;
+	SpinBox *bitrate_spin = nullptr;
+	OptionButton *audio_option = nullptr;
+	CheckBox *yuv_check = nullptr;
+	Label *estimate_time_label = nullptr;
+	Label *estimate_size_label = nullptr;
 	Label *size_label = nullptr;
 	Label *note_label = nullptr;
 	Button *render_button = nullptr;
@@ -105,8 +127,19 @@ class StudioKimyaDeliverPage : public VBoxContainer {
 	Button *delete_button = nullptr;
 	ConfirmationDialog *delete_dialog = nullptr;
 
+	// What the estimates are made from, read when the tab is shown.
+	double timeline_duration = 0.0;
+	bool timeline_has_audio = false;
+	HashMap<String, double> shot_durations;
+	double estimate_poll = 0.0; // Since the project bar's Output size was last looked at.
+
 	void _refresh();
-	void _refresh_fps();
+	void _read_sources();
+	void _apply_quality_preset();
+	void _quality_selected(int p_index);
+	void _number_changed(double p_value);
+	void _option_changed(int p_index);
+	void _update_estimates();
 	void _refresh_history();
 	void _update_controls();
 	void _source_selected(int p_index);

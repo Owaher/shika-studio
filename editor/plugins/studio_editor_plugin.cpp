@@ -31,6 +31,7 @@
 #include "studio_editor_plugin.h"
 
 #include "core/config/project_settings.h"
+#include "core/input/input.h" // Kimya
 #include "core/input/input_event.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
@@ -53,6 +54,7 @@
 #include "editor/plugins/studio_kimya_project.h" // Kimya
 #include "editor/plugins/studio_kimya_deliver_page.h" // Kimya
 #include "editor/plugins/studio_kimya_import_dialog.h" // Kimya
+#include "editor/plugins/studio_kimya_timeline.h" // Kimya
 #include "editor/plugins/studio_kimya_timeline_page.h" // Kimya
 #include "editor/plugins/studio_kimya_video.h" // Kimya
 #include "editor/settings/editor_settings.h" // Kimya
@@ -78,6 +80,10 @@
 #include "scene/gui/split_container.h"
 #include "scene/gui/tab_bar.h"
 #include "scene/gui/tab_container.h"
+#include "scene/gui/text_edit.h" // Kimya
+#include "scene/main/scene_tree.h" // Kimya
+#include "scene/main/timer.h" // Kimya
+#include "scene/main/window.h" // Kimya
 #include "scene/main/window.h" // Kimya
 #include "scene/resources/style_box_flat.h"
 #include "scene/scene_string_names.h"
@@ -121,6 +127,29 @@ void StudioUI::style_delete_button(Button *p_button) {
 	p_button->add_theme_color_override(SNAME("font_hover_color"), red.lightened(0.2));
 	p_button->add_theme_color_override(SNAME("font_pressed_color"), red.darkened(0.15));
 	p_button->add_theme_color_override(SNAME("font_focus_color"), red);
+}
+
+static ObjectID studio_root_id; // Kimya.
+
+void StudioUI::set_studio_root(const Control *p_root) {
+	studio_root_id = p_root->get_instance_id();
+}
+
+bool StudioUI::space_plays(const Control *p_page) {
+	if (!p_page->is_visible_in_tree() || p_page->get_window()->get_exclusive_child()) {
+		return false;
+	}
+	const Control *focus = p_page->get_viewport()->gui_get_focus_owner();
+	if (!focus) {
+		return true;
+	}
+	// A SpinBox's focus is its LineEdit; a CodeEdit is a TextEdit.
+	if (Object::cast_to<LineEdit>(focus) || Object::cast_to<TextEdit>(focus) || Object::cast_to<SpinBox>(focus)) {
+		return false;
+	}
+	// The Studio's own bar (a tab just clicked) counts as the page.
+	const Control *root = Object::cast_to<Control>(ObjectDB::get_instance(studio_root_id));
+	return focus == p_page || p_page->is_ancestor_of(focus) || (root && (focus == root || root->is_ancestor_of(focus)));
 }
 
 // ---------------------------------------------------------------------------
@@ -869,6 +898,9 @@ void StudioEditorPlugin::_save_all() {
 		return;
 	}
 	_refresh_tab_titles();
+	if (!refused && !autosave_held) {
+		StudioKimyaProject::clear_autosave(); // Kimya
+	}
 	// A refused save keeps its warning popup; the toast only says how it went.
 	if (refused) {
 		StudioUiFx::show_toast(main_vbox, saved[saved.size() - 1], StudioUiFx::TOAST_WARNING);
@@ -892,6 +924,7 @@ void StudioEditorPlugin::_main_gui_input(const Ref<InputEvent> &p_event) {
 }
 
 void StudioEditorPlugin::_nav_tab_changed(int p_tab) {
+	callable_mp(this, &StudioEditorPlugin::_hook_file_drop).call_deferred(); // Kimya
 	for (int i = 0; i < pages.size(); i++) {
 		pages[i]->set_visible(i == p_tab);
 	}
@@ -993,9 +1026,152 @@ bool StudioEditorPlugin::_kimya_has_unsaved() const {
 }
 
 // Kimya: a clip double-clicked on the Timeline opens its shot in Nodes.
-void StudioEditorPlugin::_open_shot_from_timeline(const String &p_path) {
+void StudioEditorPlugin::_open_shot_from_timeline(const String &p_path, const String &p_clip_id) {
 	nav_tabs->set_current_tab(PAGE_NODES);
-	nodes_page->open_shot(p_path);
+	nodes_page->open_shot(p_path, p_clip_id);
+}
+
+// Kimya: safe to call again; EditorNode may connect its handler after Studio is first shown.
+void StudioEditorPlugin::_hook_file_drop() {
+	if (!studio_active) {
+		return;
+	}
+	Window *root = EditorNode::get_singleton()->get_tree()->get_root();
+	const Array connections = root->call("get_signal_connection_list", "files_dropped");
+	for (int i = 0; i < connections.size(); i++) {
+		const Callable handler = Dictionary(connections[i]).get("callable", Callable());
+		if (handler.get_object() == EditorNode::get_singleton()) {
+			root->disconnect("files_dropped", handler);
+			editor_drop_handlers.push_back(handler);
+		}
+	}
+	const Callable own = callable_mp(this, &StudioEditorPlugin::_files_dropped);
+	if (!root->is_connected("files_dropped", own)) {
+		root->connect("files_dropped", own);
+	}
+}
+
+void StudioEditorPlugin::_unhook_file_drop() {
+	Window *root = EditorNode::get_singleton()->get_tree()->get_root();
+	const Callable own = callable_mp(this, &StudioEditorPlugin::_files_dropped);
+	if (root->is_connected("files_dropped", own)) {
+		root->disconnect("files_dropped", own);
+	}
+	for (const Callable &handler : editor_drop_handlers) {
+		if (!root->is_connected("files_dropped", handler)) {
+			root->connect("files_dropped", handler);
+		}
+	}
+	editor_drop_handlers.clear();
+}
+
+static constexpr const char *SETTING_AUTOSAVE = "kimya/autosave_interval_sec";
+
+void StudioEditorPlugin::_autosave_tick() {
+	if (!autosave_checked) {
+		if (studio_active) {
+			_check_autosave(); // A project initialized since Studio was shown.
+		}
+		return;
+	}
+	if (autosave_held || !StudioKimyaProject::exists()) {
+		return;
+	}
+	const double interval = EditorSettings::get_singleton() ? double(EditorSettings::get_singleton()->get_setting(SETTING_AUTOSAVE)) : 60.0;
+	autosave_elapsed += autosave_timer->get_wait_time();
+	// A drag in progress is left alone: the next tick takes it once the button is up.
+	if (interval <= 0.0 || autosave_elapsed < interval || Input::get_singleton()->is_mouse_button_pressed(MouseButton::LEFT)) {
+		return;
+	}
+	autosave_elapsed = 0.0;
+	Array entries;
+	String path;
+	Dictionary data;
+	if (nodes_page->get_autosave(path, data)) {
+		Dictionary entry;
+		entry["kind"] = "shot";
+		entry["source"] = path;
+		entry["data"] = data;
+		entries.push_back(entry);
+	}
+	Dictionary timeline;
+	if (timeline_page->get_autosave(timeline)) {
+		Dictionary entry;
+		entry["kind"] = "timeline";
+		entry["source"] = String(StudioKimyaSequence::PATH);
+		entry["data"] = timeline;
+		entries.push_back(entry);
+	}
+	const String error = StudioKimyaProject::write_autosave(entries);
+	if (!error.is_empty() && !autosave_warned) {
+		autosave_warned = true; // Once: not every minute.
+		StudioUiFx::show_toast(main_vbox, error, StudioUiFx::TOAST_WARNING);
+	}
+}
+
+void StudioEditorPlugin::_check_autosave() {
+	if (autosave_checked || !StudioKimyaProject::exists()) {
+		return;
+	}
+	autosave_checked = true;
+	autosave_found = StudioKimyaProject::read_autosave();
+	if (autosave_found.is_empty()) {
+		autosave_held = false;
+		return;
+	}
+	PackedStringArray names;
+	for (int i = 0; i < autosave_found.size(); i++) {
+		const Dictionary entry = autosave_found[i];
+		names.push_back(String(entry["source"]).trim_prefix("res://"));
+	}
+	autosave_dialog->set_text(vformat(TTR("Autosaved edits newer than the saved files were found:\n\n%s\n\nRestore them? The files they replace are copied into res://data/.autosave first."), String("\n").join(names)));
+	autosave_dialog->popup_centered();
+}
+
+void StudioEditorPlugin::_restore_autosave() {
+	const String error = StudioKimyaProject::restore_autosave(autosave_found);
+	for (int i = 0; i < autosave_found.size(); i++) {
+		const Dictionary entry = autosave_found[i];
+		const String source = entry["source"];
+		if (EditorFileSystem::get_singleton()) {
+			EditorFileSystem::get_singleton()->update_file(source);
+		}
+		if (String(entry.get("kind", String())) == "timeline") {
+			timeline_page->reload_from_disk();
+		} else {
+			nodes_page->reload_from_disk(source);
+		}
+	}
+	if (!error.is_empty()) {
+		EditorNode::get_singleton()->show_warning(error); // The snapshots stay for another try.
+		return;
+	}
+	StudioKimyaProject::clear_autosave();
+	autosave_held = false;
+	StudioUiFx::show_toast(main_vbox, TTR("Autosave restored."), StudioUiFx::TOAST_SUCCESS);
+}
+
+void StudioEditorPlugin::_autosave_action(const String &p_action) {
+	if (p_action == "discard") {
+		StudioKimyaProject::clear_autosave();
+		autosave_held = false;
+		autosave_dialog->hide();
+	}
+}
+
+void StudioEditorPlugin::_reset_kimya_layout() {
+	nodes_page->reset_layout();
+	timeline_page->reset_layout();
+}
+
+void StudioEditorPlugin::_files_dropped(const Vector<String> &p_files) {
+	const Point2 at = main_vbox->get_global_mouse_position();
+	if (timeline_page->drop_files(p_files, at) || nodes_page->drop_files(p_files, at)) {
+		return;
+	}
+	for (const Callable &handler : editor_drop_handlers) {
+		handler.call(p_files);
+	}
 }
 
 // Kimya: every split on a page keeps its dragged offset in the project's editor metadata ("kimya_layout"), keyed
@@ -1071,6 +1247,7 @@ void StudioEditorPlugin::_refresh_installment_view() {
 		kimya_preset_option->select(StudioKimyaProject::find_preset(output["preset"]));
 		kimya_width_spin->set_value_no_signal(output["width"]);
 		kimya_height_spin->set_value_no_signal(output["height"]);
+		kimya_fps_spin->set_value_no_signal(output["fps"]);
 		if (!error.is_empty()) {
 			installment_label->set_text(installment_label->get_text() + " | " + error);
 		}
@@ -1229,15 +1406,26 @@ void StudioEditorPlugin::_kimya_preset_selected(int p_index) {
 	Dictionary output = StudioKimyaProject::apply_preset(StudioKimyaProject::get_default_output(), StudioKimyaProject::get_preset_id(p_index));
 	output["width"] = int(kimya_width_spin->get_value());
 	output["height"] = int(kimya_height_spin->get_value());
-	const String error = StudioKimyaProject::write_output(output);
+	_write_kimya_output(output);
+}
+
+void StudioEditorPlugin::_kimya_size_changed(double p_value) {
+	String read_error;
+	Dictionary output = StudioKimyaProject::read_output(read_error);
+	output["width"] = int(kimya_width_spin->get_value());
+	output["height"] = int(kimya_height_spin->get_value());
+	output["fps"] = int(kimya_fps_spin->get_value());
+	_write_kimya_output(output);
+}
+
+void StudioEditorPlugin::_write_kimya_output(const Dictionary &p_output) {
+	const String error = StudioKimyaProject::write_output(p_output);
 	if (!error.is_empty()) {
 		EditorNode::get_singleton()->show_warning(error);
 	}
 	_refresh_installment_view();
-}
-
-void StudioEditorPlugin::_kimya_size_changed(double p_value) {
-	_kimya_preset_selected(kimya_preset_option->get_selected());
+	nodes_page->refresh_output();
+	timeline_page->refresh_output();
 }
 
 // Database > Prop Library > Open in Prop Maker.
@@ -1271,8 +1459,11 @@ void StudioEditorPlugin::make_visible(bool p_visible) {
 		distraction_free_before_studio = EditorNode::get_singleton()->is_distraction_free_mode_enabled();
 		// Deferred: EditorMainScreen::select() calls update_distraction_free_mode() after this.
 		callable_mp(this, &StudioEditorPlugin::_apply_studio_docks).call_deferred();
+		callable_mp(this, &StudioEditorPlugin::_hook_file_drop).call_deferred(); // Kimya
+		callable_mp(this, &StudioEditorPlugin::_check_autosave).call_deferred(); // Kimya
 	} else if (studio_active) {
 		studio_active = false;
+		_unhook_file_drop(); // Kimya
 		_apply_studio_chrome(); // Kimya: give Godot its bars back.
 		EditorNode::get_singleton()->set_distraction_free_mode(distraction_free_before_studio);
 	}
@@ -1284,8 +1475,13 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	EditorNode::get_singleton()->get_editor_main_screen()->get_control()->add_child(main_vbox);
 	main_vbox->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT);
 	main_vbox->hide();
+	StudioUI::set_studio_root(main_vbox); // Kimya
 	StudioUiFx::init(main_vbox); // Settings, and the synthesised UI sounds.
 	StudioKimyaVideo::register_settings(); // Kimya: the FFmpeg path.
+	if (EditorSettings::get_singleton()) { // Kimya
+		EDITOR_DEF(SETTING_AUTOSAVE, 60);
+		EditorSettings::get_singleton()->add_property_hint(PropertyInfo(Variant::INT, SETTING_AUTOSAVE, PROPERTY_HINT_RANGE, "0,3600,1,suffix:s"));
+	}
 
 	// Top navigation bar: sub-tabs on the left, "Godot UI" toggle on the right.
 	HBoxContainer *nav_bar = memnew(HBoxContainer);
@@ -1341,6 +1537,11 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	godot_ui_button->set_tooltip_text(TTRC("Show Godot's scene tabs, 2D / 3D / Script switcher, run buttons, bottom dock and side docks while in the Studio. Leaving the Studio always shows them."));
 	godot_ui_button->connect(SceneStringName(toggled), callable_mp(this, &StudioEditorPlugin::_godot_ui_toggled));
 	nav_bar->add_child(godot_ui_button);
+	Button *reset_layout = memnew(Button); // Kimya
+	reset_layout->set_text(TTRC("Reset Layout"));
+	reset_layout->set_tooltip_text(TTRC("Put the Nodes and Timeline panels back where they started."));
+	reset_layout->connect(SceneStringName(pressed), callable_mp(this, &StudioEditorPlugin::_reset_kimya_layout));
+	nav_bar->add_child(reset_layout);
 
 	// Kimya: the project bar: the project, its output preset and size, or an ID box and "Initialize Kimya
 	// Project" ("Make Kimya Project" on a game project).
@@ -1370,8 +1571,15 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	kimya_output_box = memnew(HBoxContainer);
 	installment_bar->add_child(kimya_output_box);
 	Label *output_label = memnew(Label);
-	output_label->set_text(TTRC("Output:"));
+	output_label->set_text(TTRC("Playback FPS:"));
 	kimya_output_box->add_child(output_label);
+	kimya_fps_spin = memnew(SpinBox);
+	kimya_fps_spin->set_min(1);
+	kimya_fps_spin->set_max(120);
+	kimya_fps_spin->set_step(1);
+	kimya_fps_spin->set_tooltip_text(TTRC("The frame rate of the viewer and timelines, 1 to 120. Saved to res://data/kimya_project.json at once."));
+	kimya_fps_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioEditorPlugin::_kimya_size_changed));
+	kimya_output_box->add_child(kimya_fps_spin);
 	kimya_preset_option = memnew(OptionButton);
 	for (int i = 0; i < StudioKimyaProject::get_preset_count(); i++) {
 		kimya_preset_option->add_item(StudioKimyaProject::get_preset_label(i));
@@ -1508,6 +1716,22 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	nodes_page->set_dirty_callback(refresh_titles); // Kimya
 	timeline_page->set_dirty_callback(refresh_titles); // Kimya
 	timeline_page->set_open_shot_callback(callable_mp(this, &StudioEditorPlugin::_open_shot_from_timeline)); // Kimya
+	timeline_page->set_shot_callbacks(callable_mp(nodes_page, &StudioKimyaNodesPage::create_shot), callable_mp(nodes_page, &StudioKimyaNodesPage::get_shot_duration), callable_mp(nodes_page, &StudioKimyaNodesPage::set_shot_duration)); // Kimya
+	// Kimya: autosave and the recovery question.
+	autosave_timer = memnew(Timer);
+	autosave_timer->set_wait_time(1.0);
+	autosave_timer->set_autostart(true);
+	autosave_timer->connect("timeout", callable_mp(this, &StudioEditorPlugin::_autosave_tick));
+	main_vbox->add_child(autosave_timer);
+	autosave_dialog = memnew(ConfirmationDialog);
+	autosave_dialog->set_title(TTR("Recover Autosave"));
+	autosave_dialog->set_ok_button_text(TTR("Restore Autosave"));
+	autosave_dialog->set_cancel_button_text(TTR("Ask Later"));
+	autosave_dialog->add_button(TTR("Discard"), true, "discard");
+	autosave_dialog->connect("confirmed", callable_mp(this, &StudioEditorPlugin::_restore_autosave));
+	autosave_dialog->connect("custom_action", callable_mp(this, &StudioEditorPlugin::_autosave_action));
+	main_vbox->add_child(autosave_dialog);
+	nodes_page->set_timeline_callbacks(callable_mp(timeline_page, &StudioKimyaTimelinePage::get_data), callable_mp(timeline_page, &StudioKimyaTimelinePage::add_video_audio)); // Kimya
 	deliver_page->set_unsaved_callback(callable_mp(this, &StudioEditorPlugin::_kimya_has_unsaved)); // Kimya
 	nodes_page->set_import_callback(callable_mp(this, &StudioEditorPlugin::_import_from_project)); // Kimya
 	play_page->set_dirty_callback(refresh_titles);

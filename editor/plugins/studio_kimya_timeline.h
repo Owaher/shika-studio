@@ -31,37 +31,87 @@
 #pragma once
 
 #include "core/string/ustring.h"
+#include "core/templates/hash_map.h"
 #include "core/variant/array.h"
 #include "core/variant/dictionary.h"
+#include "scene/main/node.h"
+#include "servers/audio/audio_stream.h"
 
-// The multi-shot timeline, res://data/kimya_timeline.json (see KIMYA_SPEC.md, "Timeline page"):
-// {schema_version, audio_path, audio_offset_sec, bpm, snap_to_beats, beat_markers: [seconds],
-//  clips: [{id, shot_path, in_sec, out_sec}]}. Clips play one after another in array order; in_sec and
-// out_sec are times inside the shot. The audio file starts at audio_offset_sec on the timeline.
+class AudioStreamPlayer;
+
+// The multi-track timeline, res://data/kimya_timeline.json (see KIMYA_SPEC.md, "Timeline, schema 2"):
+// {schema_version: 2, bpm, snap_to_beats, beat_markers: [seconds],
+//  tracks: [{id, type: "video" | "audio", name, mute, solo}],
+//  clips: [{id, track, kind: "shot" | "video" | "audio", path, start_sec, in_sec, out_sec, source_sec?}]}.
+// A clip shows in_sec..out_sec of its shot or file from start_sec; a track's clips never overlap. Video tracks are
+// listed top first: the first audible one with a clip at a time is the picture. A gap is black.
 // (Not to be confused with StudioKimyaTimeline, the Nodes page's keyframe strip.)
 namespace StudioKimyaSequence {
 inline constexpr const char *PATH = "res://data/kimya_timeline.json";
+inline constexpr const char *BACKUP_PATH = "res://data/kimya_timeline.v1.bak.json"; // The single-track file.
 static constexpr double MIN_CLIP = 0.05; // Seconds.
 
-Dictionary get_default();
-// Every key present and valid; unknown keys are kept, markers sorted, clip IDs unique.
+Dictionary get_default(); // One video track, one audio track, no clips.
+// Every key present and valid; unknown keys are kept, markers sorted, IDs unique, overlaps trimmed. A schema 1
+// file (clips in a row and one music file) is moved onto tracks.
 Dictionary normalize(const Dictionary &p_data);
 // The file, or the default when there is none. An unreadable file gives the default and sets r_error.
 Dictionary read(String &r_error);
-String write(const Dictionary &p_data); // An error message, or "".
+String write(const Dictionary &p_data); // An error message, or "". Backs a schema 1 file up first.
+
+// The imported resource, or for a file the editor hasn't imported, the file read directly.
+Ref<AudioStream> load_audio(const String &p_path);
+// Seconds of an audio or video file; 0 when it can't be told (a video needs FFmpeg).
+double media_length(const String &p_path);
+String kind_of_file(const String &p_path); // "audio", "video" or "".
 
 double clip_length(const Dictionary &p_clip);
-double clip_start(const Dictionary &p_data, int p_index); // Where the clip begins on the timeline.
-double total_length(const Dictionary &p_data); // Of the clips.
-// The clip showing at p_time and the time inside its shot; -1 when there are no clips. Past the end the
-// last clip holds its out point.
-int resolve(const Dictionary &p_data, double p_time, double &r_shot_time);
+double clip_end(const Dictionary &p_clip);
+double total_length(const Dictionary &p_data); // The last clip's end, on any track.
+double picture_length(const Dictionary &p_data); // The last video-track clip's end: what a render covers.
+int find_clip(const Dictionary &p_data, const String &p_id); // -1 when none.
+int find_track(const Dictionary &p_data, const String &p_id);
+String first_track(const Dictionary &p_data, const String &p_type);
+String track_type_for(const String &p_kind); // The track type a clip kind belongs on.
+// Not muted, and soloed if any track of its type is.
+bool is_audible(const Dictionary &p_data, const String &p_track_id);
+// The clip that is the picture at p_time and the time inside its shot or file; -1 in a gap. The very end holds
+// the last frame.
+int video_clip_at(const Dictionary &p_data, double p_time, double &r_source_time);
+bool is_free(const Dictionary &p_data, const String &p_track_id, double p_start, double p_end);
 String make_clip_id(const Dictionary &p_data); // clip_<n>, unused.
-// Splits the clip at p_time into two that play on one after the other (the shot file is untouched). Returns
-// the second clip's index, or -1 with r_error when p_time is outside the clips or within MIN_CLIP of a cut.
-int split_clip(Dictionary &r_data, double p_time, String &r_error);
+String add_track(Dictionary &r_data, const String &p_type); // Returns the new track's ID.
+// NLE overwrite: trims, splits or removes what the clip p_id covers on its own track.
+void overwrite(Dictionary &r_data, const String &p_id);
+// Splits clip p_index at p_time (the file is untouched). Returns the second clip's index, or -1 with r_error
+// when p_time isn't at least MIN_CLIP inside it.
+int split_clip(Dictionary &r_data, int p_index, double p_time, String &r_error);
+// The longest out point of the clips of this shot, or 0 when none uses it.
+double shot_out(const Dictionary &p_data, const String &p_shot_path);
 // The beat marker nearest p_time, when it is within p_range seconds; else p_time.
 double snap_to_marker(const Dictionary &p_data, double p_time, double p_range);
 // A beat every 60 / p_bpm seconds from p_first up to p_end.
 Array make_beat_grid(double p_bpm, double p_first, double p_end);
+String self_test(); // Migration, overwrite and solo checks; "" when all pass.
 } // namespace StudioKimyaSequence
+
+// Plays the audible audio clips of a timeline in step with a clock: the Timeline preview and the Nodes viewer.
+class StudioKimyaMixer : public Node {
+	GDCLASS(StudioKimyaMixer, Node);
+
+	struct Voice {
+		AudioStreamPlayer *player = nullptr;
+		double origin = 0.0; // Timeline time of the file's start.
+	};
+
+	HashMap<String, Ref<AudioStream>> streams;
+	HashMap<String, Voice> voices; // By clip ID.
+	double last_time = -1.0;
+
+public:
+	void sync(const Dictionary &p_data, double p_time); // Call every frame while playing.
+	// The timeline time the music is at, from the first playing voice.
+	bool heard_time(double &r_time) const;
+	void stop();
+	void forget(); // Stops and drops the loaded files, so changed ones are read again.
+};

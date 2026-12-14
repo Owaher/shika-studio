@@ -35,6 +35,7 @@
 #include "core/config/project_settings.h"
 #include "core/io/json.h"
 #include "core/math/math_funcs.h"
+#include "core/os/time.h"
 #include "core/templates/hash_map.h"
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_scene3d_builder.h"
@@ -52,9 +53,9 @@ struct KimyaPreset {
 
 // Built in, not user-editable. The first is the default.
 static const KimyaPreset PRESETS[] = {
-	{ "cutscene", "ogv", 12, TTRC("Cutscene (.ogv, 12 fps)") },
-	{ "mv_24", "mp4", 24, TTRC("Music video (.mp4, 24 fps)") },
-	{ "mv_30", "mp4", 30, TTRC("Music video (.mp4, 30 fps)") },
+	{ "cutscene", "ogv", 12, TTRC("Cutscene (.ogv)") },
+	{ "mv_24", "mp4", 24, TTRC("Music video 24 (.mp4)") },
+	{ "mv_30", "mp4", 30, TTRC("Music video 30 (.mp4)") },
 };
 
 static constexpr const char *KIMYA_FOLDERS[] = { "res://shots", "res://puppets", "res://renders", "res://data" };
@@ -139,8 +140,8 @@ static Dictionary _clean_output(const Variant &p_output) {
 		output["format"] = format;
 	}
 	int number = 0;
-	if (_whole_number(source.get("fps", Variant()), number) && number >= 1 && number <= 240) {
-		output["fps"] = number;
+	if (_whole_number(source.get("fps", Variant()), number) && number >= 1) {
+		output["fps"] = MIN(number, 120);
 	}
 	for (const char *key : { "width", "height" }) {
 		if (_whole_number(source.get(key, Variant()), number) && StudioKimyaProject::is_valid_size(number)) {
@@ -520,4 +521,165 @@ int StudioKimyaProject::import_items(const String &p_dir, const Array &p_items, 
 		r_report.push_back(vformat(TTR("%d uid:// reference(s) were left as they are: they point into the other project. Re-pick those files here."), copier.unresolved_uids));
 	}
 	return imported;
+}
+
+String StudioKimyaProject::import_media(const String &p_file, String &r_error) {
+	r_error = String();
+	const String source = p_file.replace_char('\\', '/');
+	const String local = ProjectSettings::get_singleton()->localize_path(source);
+	if (local.begins_with("res://") && FileAccess::exists(local)) {
+		return local;
+	}
+	if (!FileAccess::exists(source)) {
+		r_error = vformat(TTR("%s isn't a file."), source);
+		return String();
+	}
+	const String folder = String(IMPORTED_DIR).path_join("media");
+	DirAccess::make_dir_recursive_absolute(folder);
+	const String name = source.get_file();
+	String target = folder.path_join(name);
+	for (int n = 2; FileAccess::exists(target); n++) {
+		if (FileAccess::get_md5(target) == FileAccess::get_md5(source)) {
+			return target;
+		}
+		target = folder.path_join(name.get_basename() + "_" + itos(n) + "." + name.get_extension());
+	}
+	if (DirAccess::copy_absolute(source, ProjectSettings::get_singleton()->globalize_path(target)) != OK) {
+		r_error = vformat(TTR("Couldn't copy %s into the project."), name);
+		return String();
+	}
+	return target;
+}
+
+static constexpr const char *MANIFEST_NAME = "manifest.json";
+
+// Written beside and renamed over, so a crash in the middle leaves the previous file.
+static Error _write_whole(const String &p_path, const String &p_text) {
+	const String part = p_path + ".tmp";
+	{
+		const Ref<FileAccess> file = FileAccess::open(part, FileAccess::WRITE);
+		if (file.is_null() || !file->store_string(p_text)) {
+			return ERR_FILE_CANT_WRITE;
+		}
+	}
+	return DirAccess::rename_absolute(part, p_path);
+}
+
+// The manifest's entries, with only the paths this code could have written.
+static Array _manifest_entries() {
+	const String path = String(StudioKimyaProject::AUTOSAVE_DIR).path_join(MANIFEST_NAME);
+	Array entries;
+	if (!FileAccess::exists(path)) {
+		return entries;
+	}
+	const Variant manifest = JSON::parse_string(FileAccess::get_file_as_string(path));
+	if (manifest.get_type() != Variant::DICTIONARY) {
+		return entries;
+	}
+	const Variant list = Dictionary(manifest).get("entries", Variant());
+	if (list.get_type() != Variant::ARRAY) {
+		return entries;
+	}
+	const Array all = list;
+	for (int i = 0; i < all.size(); i++) {
+		if (all[i].get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		const Dictionary entry = all[i];
+		const String source = entry.get("source", String());
+		const String snapshot = entry.get("snapshot", String());
+		if (source.begins_with("res://") && !source.contains("..") && snapshot.get_base_dir() == StudioKimyaProject::AUTOSAVE_DIR) {
+			entries.push_back(entry);
+		}
+	}
+	return entries;
+}
+
+String StudioKimyaProject::write_autosave(const Array &p_entries) {
+	if (p_entries.is_empty()) {
+		clear_autosave();
+		return String();
+	}
+	if (DirAccess::make_dir_recursive_absolute(AUTOSAVE_DIR) != OK) {
+		return vformat(TTR("Couldn't create %s."), AUTOSAVE_DIR);
+	}
+	const int64_t now = int64_t(Time::get_singleton()->get_unix_time_from_system());
+	Array listed;
+	Vector<String> kept;
+	for (int i = 0; i < p_entries.size(); i++) {
+		const Dictionary entry = p_entries[i];
+		const String source = entry["source"];
+		const String snapshot = String(AUTOSAVE_DIR).path_join(source.trim_prefix("res://").replace("/", "__"));
+		if (_write_whole(snapshot, JSON::stringify(entry["data"], "\t", false) + "\n") != OK) {
+			return vformat(TTR("Couldn't write %s."), snapshot);
+		}
+		Dictionary item;
+		item["kind"] = entry["kind"];
+		item["source"] = source;
+		item["snapshot"] = snapshot;
+		item["saved_at_unix"] = now;
+		item["source_modified_unix"] = FileAccess::exists(source) ? int64_t(FileAccess::get_modified_time(source)) : int64_t(0);
+		listed.push_back(item);
+		kept.push_back(snapshot);
+	}
+	const Array old = _manifest_entries();
+	Dictionary manifest;
+	manifest["schema_version"] = 1;
+	manifest["saved_at_unix"] = now;
+	manifest["entries"] = listed;
+	const String path = String(AUTOSAVE_DIR).path_join(MANIFEST_NAME);
+	if (_write_whole(path, JSON::stringify(manifest, "\t", false) + "\n") != OK) {
+		return vformat(TTR("Couldn't write %s."), path);
+	}
+	for (int i = 0; i < old.size(); i++) {
+		const String snapshot = Dictionary(old[i])["snapshot"];
+		if (!kept.has(snapshot)) {
+			DirAccess::remove_absolute(snapshot);
+		}
+	}
+	return String();
+}
+
+Array StudioKimyaProject::read_autosave() {
+	const Array entries = _manifest_entries();
+	Array newer;
+	for (int i = 0; i < entries.size(); i++) {
+		const Dictionary entry = entries[i];
+		const String source = entry["source"];
+		if (!FileAccess::exists(entry["snapshot"])) {
+			continue;
+		}
+		if (!FileAccess::exists(source) || int64_t(entry.get("saved_at_unix", 0)) > int64_t(FileAccess::get_modified_time(source))) {
+			newer.push_back(entry);
+		}
+	}
+	return newer;
+}
+
+String StudioKimyaProject::restore_autosave(const Array &p_entries) {
+	for (int i = 0; i < p_entries.size(); i++) {
+		const Dictionary entry = p_entries[i];
+		const String source = entry["source"];
+		const String snapshot = entry["snapshot"];
+		if (FileAccess::exists(source) && DirAccess::copy_absolute(source, snapshot + ".before_restore") != OK) {
+			return vformat(TTR("Couldn't keep a copy of %s, so it wasn't replaced."), source);
+		}
+		DirAccess::make_dir_recursive_absolute(source.get_base_dir());
+		if (DirAccess::copy_absolute(snapshot, source) != OK) {
+			return vformat(TTR("Couldn't restore %s. The snapshot is %s."), source, snapshot);
+		}
+	}
+	return String();
+}
+
+void StudioKimyaProject::clear_autosave() {
+	const String manifest = String(AUTOSAVE_DIR).path_join(MANIFEST_NAME);
+	if (!FileAccess::exists(manifest)) {
+		return;
+	}
+	const Array entries = _manifest_entries();
+	for (int i = 0; i < entries.size(); i++) {
+		DirAccess::remove_absolute(Dictionary(entries[i])["snapshot"]);
+	}
+	DirAccess::remove_absolute(manifest);
 }

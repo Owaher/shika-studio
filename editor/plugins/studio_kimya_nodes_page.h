@@ -48,6 +48,8 @@ class OptionButton;
 class PopupMenu;
 class ProgressBar;
 class SpinBox;
+class StudioKimyaDock;
+class StudioKimyaMixer;
 class StudioKimyaVideoTrimDialog;
 class StudioPropViewport;
 
@@ -140,6 +142,7 @@ class StudioKimyaCurveView : public Control {
 	Callable handle_callback; // (index, component, out, dt, dv, break)
 
 	void _update_range();
+	bool _is_text() const; // Animation keys: names on one line instead of curves.
 	Vector2 _point(double p_time, double p_value) const;
 	double _key_component(int p_key, int p_component) const;
 	int _component_count() const;
@@ -216,7 +219,6 @@ class StudioKimyaNodesPage : public VBoxContainer, public StudioGizmo3D::Host {
 	GraphEdit *graph = nullptr;
 	PopupMenu *graph_menu = nullptr;
 	PopupMenu *graph_add_menu = nullptr;
-	VBoxContainer *graph_panel = nullptr;
 	ItemList *outliner = nullptr;
 	MeshInstance3D *overlay_lines = nullptr; // Camera frustums and motion paths.
 	VBoxContainer *inspector = nullptr;
@@ -325,6 +327,7 @@ class StudioKimyaNodesPage : public VBoxContainer, public StudioGizmo3D::Host {
 	void _field_color(const Color &p_value, const String &p_scope, const String &p_key);
 	void _field_text(const String &p_value, const String &p_scope, const String &p_key);
 	void _field_choice(int p_index, Object *p_option, const String &p_scope, const String &p_key);
+	void _animation_restart_toggled(bool p_pressed); // The animation key at the current time.
 	void _write_value(const String &p_scope, const String &p_key, const Variant &p_value);
 	void _key_toggled(bool p_pressed, const String &p_param);
 	void _refresh_key_buttons();
@@ -352,10 +355,39 @@ class StudioKimyaNodesPage : public VBoxContainer, public StudioGizmo3D::Host {
 	ProgressBar *video_progress = nullptr; // In the inspector; null unless a VideoPlane is shown.
 	Label *video_status = nullptr;
 	void _build_video_inspector(const Dictionary &p_node);
+	void _add_video_audio_pressed();
+	// Kimya Phase 8C.
+	void _match_video_resolution();
+	void _frame_camera_on_video();
+	void _viewport_context_menu(const Vector2 &p_position);
+	StudioKimyaDock *dock = nullptr; // The rearrangeable panels.
+	void _layout_changed();
+	// Tool palettes in the viewer's margins, left and right of the output frame.
+	Control *hud_left = nullptr;
+	Control *hud_right = nullptr;
+	Button *hud_modes[4] = {};
+	Button *hud_camera = nullptr;
+	Button *hud_auto_key = nullptr;
+	void _build_hud();
+	void _layout_hud();
+	void _sync_hud();
+	void _hud_camera_pressed();
+	void _hud_auto_key_pressed();
+	void _hud_key(const String &p_param); // "" keys position, rotation and scale.
+	void _hud_step_key(int p_direction);
 	void _unshaded_toggled(bool p_pressed);
 	void _open_video_trim();
 	void _video_edited(const String &p_param, const Variant &p_value);
 	void _update_video_progress();
+
+	// Kimya Phase 8B: the timeline's audio under the viewer, and new shots made from the Timeline page.
+	Callable timeline_data_callback; // () -> the timeline.
+	Callable video_audio_callback; // (video path, shot path, start_time_sec, in_offset_sec)
+	String opened_clip; // The timeline clip this shot was opened from.
+	StudioKimyaMixer *mixer = nullptr;
+	void _play_audio();
+	int _free_shot_number(const String &p_prefix) const;
+	String _shot_prefix() const;
 
 	// Curves.
 	void _curves_toggled(bool p_pressed);
@@ -396,7 +428,18 @@ public:
 	void set_dirty_callback(const Callable &p_callback) { dirty_callback = p_callback; }
 	bool has_unsaved_changes() const { return dirty; }
 	bool save_if_dirty(String &r_summary);
-	void open_shot(const String &p_path); // From the Timeline page.
+	void open_shot(const String &p_path, const String &p_clip_id); // From the Timeline page.
+	void set_timeline_callbacks(const Callable &p_data, const Callable &p_video_audio);
+	String create_shot(); // Writes a new default shot and returns its path, "" when it can't.
+	double get_shot_duration(const String &p_path); // 0 when the shot can't be read.
+	void set_shot_duration(const String &p_path, double p_seconds);
+	void refresh_output(); // The project bar's Playback FPS or size changed.
+	// The open shot when it has unsaved edits, for the autosave.
+	bool get_autosave(String &r_path, Dictionary &r_data) const;
+	void reload_from_disk(const String &p_path); // An autosave was restored over p_path.
+	void reset_layout();
+	// Files dropped from the OS. False when the position isn't on this page.
+	bool drop_files(const PackedStringArray &p_files, const Point2 &p_global);
 	void set_import_callback(const Callable &p_callback) { import_callback = p_callback; } // Import from Project.
 
 	StudioKimyaNodesPage();

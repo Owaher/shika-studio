@@ -44,9 +44,11 @@
 #include "editor/plugins/studio_balloons.h"
 #include "editor/plugins/studio_database_page.h"
 #include "editor/plugins/studio_dialogue_boxes.h"
+#include "editor/plugins/studio_kimya_dock.h"
 #include "editor/plugins/studio_kimya_project.h"
 #include "editor/plugins/studio_kimya_puppet.h"
 #include "editor/plugins/studio_kimya_text.h"
+#include "editor/plugins/studio_kimya_timeline.h"
 #include "editor/plugins/studio_kimya_video.h"
 #include "editor/plugins/studio_lighting_presets.h"
 #include "editor/plugins/studio_prop_builder.h"
@@ -169,6 +171,10 @@ double StudioKimyaCurveView::_key_component(int p_key, int p_component) const {
 	return p_component < c.size() ? c[p_component] : 0.0;
 }
 
+bool StudioKimyaCurveView::_is_text() const {
+	return !keys.is_empty() && Dictionary(keys[0]).get("v", Variant()).get_type() == Variant::STRING;
+}
+
 void StudioKimyaCurveView::_update_range() {
 	value_min = 1e30;
 	value_max = -1e30;
@@ -287,6 +293,21 @@ void StudioKimyaCurveView::_notification(int p_what) {
 			}
 		}
 	}
+	if (_is_text()) {
+		const Ref<Font> font = get_theme_font(SNAME("font"), SNAME("Label"));
+		const int font_size = get_theme_font_size(SNAME("font_size"), SNAME("Label"));
+		const real_t y = size.y * 0.5;
+		for (int k = 0; k < keys.size(); k++) {
+			const Dictionary key = keys[k];
+			const real_t left = _point(double(key.get("t", 0.0)), 0).x;
+			const real_t right = k + 1 < keys.size() ? _point(double(Dictionary(keys[k + 1]).get("t", 0.0)), 0).x : size.x;
+			draw_line(Vector2(left, y), Vector2(right, y), Color(0.55, 0.9, 0.55, 0.55), 2.0 * EDSCALE);
+			const real_t r = (k == selected ? 7 : 5.5) * EDSCALE;
+			const Vector<Vector2> diamond = { Vector2(left, y - r), Vector2(left + r, y), Vector2(left, y + r), Vector2(left - r, y) };
+			draw_colored_polygon(diamond, k == selected ? Color(1, 1, 1) : Color(0.55, 0.9, 0.55));
+			draw_string(font, Vector2(left + 4 * EDSCALE, y - 10 * EDSCALE), String(key.get("v", String())), HORIZONTAL_ALIGNMENT_LEFT, MAX(right - left - 6 * EDSCALE, real_t(1)), font_size, Color(1, 1, 1, 0.85));
+		}
+	}
 	const real_t x = _point(time, 0).x;
 	draw_line(Vector2(x, 0), Vector2(x, size.y), Color(1.0, 0.35, 0.35), 1.5 * EDSCALE);
 	if (keys.is_empty()) {
@@ -340,6 +361,15 @@ void StudioKimyaCurveView::gui_input(const Ref<InputEvent> &p_event) {
 					best = d;
 					hit = k;
 					hit_component = c;
+				}
+			}
+		}
+		if (_is_text()) {
+			for (int k = 0; k < keys.size(); k++) {
+				const real_t d = Vector2(_point(double(Dictionary(keys[k]).get("t", 0.0)), 0).x, get_size().y * 0.5).distance_to(position);
+				if (d < best) {
+					best = d;
+					hit = k;
 				}
 			}
 		}
@@ -579,6 +609,11 @@ void StudioKimyaTimeline::_notification(int p_what) {
 		for (const double t : _key_times(selected_id)) {
 			const bool current = selected_key_time >= 0 && Math::abs(t - selected_key_time) < StudioKimyaGraph::KEY_TIME_EPSILON;
 			_draw_diamond(this, Vector2(_time_to_x(t), key_y), (current ? 7 : 5.5) * EDSCALE, current ? Color(1, 1, 1) : Color(1.0, 0.8, 0.35));
+			const int animation = StudioKimyaGraph::find_key(selected, StudioKimyaGraph::ANIMATION_PARAM, t);
+			if (animation >= 0) {
+				const Array animation_keys = Dictionary(selected["keyframes"])[StudioKimyaGraph::ANIMATION_PARAM];
+				draw_string(font, Vector2(_time_to_x(t) + 8 * EDSCALE, key_y + font_size * 0.4), String(Dictionary(animation_keys[animation]).get("v", String())), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color(0.55, 0.9, 0.55));
+			}
 		}
 	}
 
@@ -739,7 +774,13 @@ String StudioKimyaTimeline::get_tooltip(const Point2 &p_pos) const {
 	}
 	PackedStringArray times;
 	for (const double t : _key_times(id)) {
-		times.push_back(vformat("%s s (f%d)", String::num(t, 2), int(Math::round(t * fps))));
+		String entry = vformat("%s s (f%d)", String::num(t, 2), int(Math::round(t * fps)));
+		const int animation = StudioKimyaGraph::find_key(node, StudioKimyaGraph::ANIMATION_PARAM, t);
+		if (animation >= 0) {
+			const Array animation_keys = Dictionary(node["keyframes"])[StudioKimyaGraph::ANIMATION_PARAM];
+			entry += " " + String(Dictionary(animation_keys[animation]).get("v", String()));
+		}
+		times.push_back(entry);
 	}
 	return String(node.get("name", id)) + "\n" + (times.is_empty() ? TTR("No keys.") : TTR("Keys: ") + String(", ").join(times)) + "\n" + TTR("Drag a diamond on the selected node's row to retime it; right-click or Delete removes it.");
 }
@@ -834,28 +875,6 @@ static bool _ray_box(const Vector3 &p_origin, const Vector3 &p_direction, const 
 }
 
 // A framed, titled box for the side column.
-static VBoxContainer *_framed_panel(Control *p_parent, const String &p_title) {
-	PanelContainer *panel = memnew(PanelContainer);
-	Ref<StyleBoxFlat> style;
-	style.instantiate();
-	style->set_bg_color(Color(0, 0, 0, 0.18));
-	style->set_border_width_all(MAX(1, int(EDSCALE)));
-	style->set_border_color(Color(1, 1, 1, 0.16));
-	style->set_content_margin_all(6 * EDSCALE);
-	panel->add_theme_style_override("panel", style);
-	panel->set_v_size_flags(Control::SIZE_EXPAND_FILL);
-	panel->set_clip_contents(true);
-	p_parent->add_child(panel);
-	VBoxContainer *box = memnew(VBoxContainer);
-	panel->add_child(box);
-	Label *header = memnew(Label);
-	header->set_text(p_title);
-	header->add_theme_color_override(SceneStringName(font_color), Color(0.75, 0.85, 1.0));
-	box->add_child(header);
-	box->add_child(memnew(HSeparator));
-	return box;
-}
-
 // ---------------------------------------------------------------------------------------------
 // Shots.
 
@@ -864,8 +883,9 @@ void StudioKimyaNodesPage::_refresh_project() {
 	const Dictionary output = StudioKimyaProject::read_output(error);
 	fps = MAX(1.0, double(output.get("fps", 12)));
 	frame_aspect = MAX(double(output.get("width", 1920)), 1.0) / MAX(double(output.get("height", 1080)), 1.0);
-	_apply_time();
 	time = Math::floor(time * fps + 1e-6) / fps;
+	overlays_dirty = true;
+	_apply_time();
 	_update_time_ui();
 }
 
@@ -921,6 +941,8 @@ void StudioKimyaNodesPage::_load_shot(const String &p_path) {
 	playing = false;
 	time = 0.0;
 	play_clock = 0.0;
+	opened_clip = String();
+	mixer->stop();
 	duration_spin->set_value_no_signal(shot["duration"]);
 	_reset_history();
 	_graph_changed();
@@ -938,11 +960,8 @@ void StudioKimyaNodesPage::_new_shot() {
 		EditorNode::get_singleton()->show_warning(vformat(TTR("%s has unsaved edits. Save All (Ctrl+S) first, then make a new shot."), shot_path));
 		return;
 	}
-	const String prefix = (installment_id.is_empty() ? String("shot") : installment_id + "_shot") + "_";
-	int n = 1;
-	while (FileAccess::exists(StudioKimyaGraph::path_for_id(prefix + itos(n).pad_zeros(2)))) {
-		n++;
-	}
+	const String prefix = _shot_prefix();
+	const int n = _free_shot_number(prefix);
 	const String id = prefix + itos(n).pad_zeros(2);
 	shot = StudioKimyaGraph::default_shot(id, vformat("Shot %s", itos(n).pad_zeros(2)));
 	shot_path = StudioKimyaGraph::path_for_id(id);
@@ -953,6 +972,8 @@ void StudioKimyaNodesPage::_new_shot() {
 	time = 0.0;
 	play_clock = 0.0;
 	playing = false;
+	opened_clip = String();
+	mixer->stop();
 	duration_spin->set_value_no_signal(shot["duration"]);
 	_set_dirty();
 	_reset_history(); // A new shot starts with nothing to undo.
@@ -1079,6 +1100,7 @@ enum {
 	GRAPH_MENU_PASTE,
 	GRAPH_MENU_DISCONNECT,
 	GRAPH_MENU_DELETE,
+	GRAPH_MENU_FRAME_VIDEO,
 };
 
 void StudioKimyaNodesPage::_show_graph_menu(const Vector2 &p_screen_position) {
@@ -1088,6 +1110,7 @@ void StudioKimyaNodesPage::_show_graph_menu(const Vector2 &p_screen_position) {
 		graph_menu->set_item_disabled(graph_menu->get_item_index(id), none);
 	}
 	graph_menu->set_item_disabled(graph_menu->get_item_index(GRAPH_MENU_PASTE), clipboard_nodes.is_empty() || shot.is_empty());
+	graph_menu->set_item_disabled(graph_menu->get_item_index(GRAPH_MENU_FRAME_VIDEO), String(_node(selected_id).get("type", String())) != "video_plane");
 	graph_menu->set_position(p_screen_position);
 	graph_menu->reset_size();
 	graph_menu->popup();
@@ -1097,6 +1120,9 @@ void StudioKimyaNodesPage::_graph_menu_pressed(int p_id) {
 	switch (p_id) {
 		case GRAPH_MENU_DUPLICATE: {
 			_duplicate_selection();
+		} break;
+		case GRAPH_MENU_FRAME_VIDEO: {
+			_frame_camera_on_video();
 		} break;
 		case GRAPH_MENU_CUT: {
 			_cut_selection();
@@ -1403,6 +1429,17 @@ void StudioKimyaNodesPage::input(const Ref<InputEvent> &p_event) {
 	const Key code = key->get_keycode();
 	const bool command = key->is_command_or_control_pressed();
 	const bool shift = key->is_shift_pressed();
+	if (code == Key::SPACE && !command && !shift && !key->is_alt_pressed() && !key->is_meta_pressed()) {
+		if (!StudioUI::space_plays(this)) {
+			return;
+		}
+		accept_event();
+		get_viewport()->set_input_as_handled(); // So a focused button isn't clicked too.
+		if (!key->is_echo() && !viewport->is_flying()) {
+			_play_pressed();
+		}
+		return;
+	}
 	if (code == Key::TAB && !command && !shift && !key->is_alt_pressed() && !key->is_meta_pressed()) {
 		if (!key->is_echo()) {
 			camera_view_button->set_pressed(!camera_view_button->is_pressed());
@@ -1540,10 +1577,133 @@ void StudioKimyaNodesPage::_graph_toggle_pressed() {
 
 // Hiding the graph gives its height back to the viewport; an open curve editor stays.
 void StudioKimyaNodesPage::_update_graph_panel() {
-	graph->set_visible(graph_visible);
+	dock->set_panel_hidden("graph", !graph_visible);
 	graph_button->set_text(graph_visible ? TTR("Hide Graph") : TTR("Show Graph"));
-	graph_panel->set_v_size_flags(graph_visible ? SIZE_EXPAND_FILL : SIZE_FILL);
-	graph_panel->set_visible(graph_visible || curve_drawer->is_visible());
+}
+
+void StudioKimyaNodesPage::_layout_changed() {
+	graph_visible = !dock->is_panel_hidden("graph");
+	graph_button->set_text(graph_visible ? TTR("Hide Graph") : TTR("Show Graph"));
+	curves_button->set_pressed_no_signal(!dock->is_panel_hidden("curves"));
+	overlays_dirty = true;
+	_refresh_curves(); // A tab that just came forward.
+}
+
+void StudioKimyaNodesPage::reset_layout() {
+	dock->reset();
+}
+
+// ---------------------------------------------------------------------------------------------
+// The margin HUD.
+
+static Button *_hud_button(Control *p_box, const String &p_text, const String &p_tooltip, const Callable &p_callback) {
+	Button *button = memnew(Button);
+	button->set_text(p_text);
+	button->set_tooltip_text(p_tooltip);
+	button->set_focus_mode(Control::FOCUS_NONE);
+	button->connect(SceneStringName(pressed), p_callback);
+	p_box->add_child(button);
+	return button;
+}
+
+void StudioKimyaNodesPage::_build_hud() {
+	VBoxContainer *left = memnew(VBoxContainer);
+	VBoxContainer *right = memnew(VBoxContainer);
+	hud_left = left;
+	hud_right = right;
+	for (Control *box : { hud_left, hud_right }) {
+		box->hide();
+		viewport->add_child(box);
+	}
+	const char *names[] = { TTRC("Sel"), TTRC("Move"), TTRC("Rot"), TTRC("Scale") };
+	const char *tips[] = { TTRC("Select (V / Esc)"), TTRC("Move (M)"), TTRC("Rotate (R)"), TTRC("Scale (E)") };
+	for (int i = 0; i < 4; i++) {
+		hud_modes[i] = _hud_button(left, TTRGET(names[i]), TTRGET(tips[i]), callable_mp(this, &StudioKimyaNodesPage::_mode_pressed).bind(i));
+		hud_modes[i]->set_toggle_mode(true);
+	}
+	_hud_button(left, TTR("Frame"), TTR("Frame the selection (F)."), callable_mp(this, &StudioKimyaNodesPage::_frame_selected));
+	hud_camera = _hud_button(left, TTR("Cam"), TTR("Camera View / Free Roam (Tab)."), callable_mp(this, &StudioKimyaNodesPage::_hud_camera_pressed));
+	hud_camera->set_toggle_mode(true);
+	_hud_button(right, TTR("K Pos"), TTR("Key the selection's position here."), callable_mp(this, &StudioKimyaNodesPage::_hud_key).bind(String("position")));
+	_hud_button(right, TTR("K Rot"), TTR("Key the selection's rotation here."), callable_mp(this, &StudioKimyaNodesPage::_hud_key).bind(String("rotation_deg")));
+	_hud_button(right, TTR("K Scl"), TTR("Key the selection's scale here."), callable_mp(this, &StudioKimyaNodesPage::_hud_key).bind(String("scale")));
+	_hud_button(right, TTR("K All"), TTR("Key position, rotation and scale here."), callable_mp(this, &StudioKimyaNodesPage::_hud_key).bind(String()));
+	_hud_button(right, TTR("< Key"), TTR("The selection's previous keyframe."), callable_mp(this, &StudioKimyaNodesPage::_hud_step_key).bind(-1));
+	_hud_button(right, TTR("Key >"), TTR("The selection's next keyframe."), callable_mp(this, &StudioKimyaNodesPage::_hud_step_key).bind(1));
+	hud_auto_key = _hud_button(right, TTR("Auto"), TTR("Auto Key."), callable_mp(this, &StudioKimyaNodesPage::_hud_auto_key_pressed));
+	hud_auto_key->set_toggle_mode(true);
+}
+
+// Each palette shows only when its margin is wide and tall enough, so it never covers the frame.
+void StudioKimyaNodesPage::_layout_hud() {
+	if (!hud_left) {
+		return;
+	}
+	const Size2 size = viewport->get_size();
+	const Rect2 frame = StudioKimyaFrameGuide::fit(size, frame_aspect);
+	const real_t margin = frame.position.x;
+	for (Control *box : { hud_left, hud_right }) {
+		const Size2 wanted = box->get_combined_minimum_size();
+		const bool fits = margin >= wanted.x + 4 * EDSCALE && size.y >= wanted.y + 4 * EDSCALE;
+		box->set_visible(fits);
+		if (fits) {
+			const real_t x = box == hud_left ? (margin - wanted.x) * 0.5 : size.x - margin + (margin - wanted.x) * 0.5;
+			box->set_position(Point2(x, (size.y - wanted.y) * 0.5).floor());
+			box->set_size(wanted);
+		}
+	}
+}
+
+void StudioKimyaNodesPage::_sync_hud() {
+	for (int i = 0; i < 4; i++) {
+		hud_modes[i]->set_pressed_no_signal(mode_buttons[i]->is_pressed());
+	}
+	hud_camera->set_pressed_no_signal(camera_view_button->is_pressed());
+	hud_auto_key->set_pressed_no_signal(auto_key_button->is_pressed());
+}
+
+void StudioKimyaNodesPage::_hud_camera_pressed() {
+	camera_view_button->set_pressed(!camera_view_button->is_pressed());
+}
+
+void StudioKimyaNodesPage::_hud_auto_key_pressed() {
+	auto_key_button->set_pressed(!auto_key_button->is_pressed());
+}
+
+void StudioKimyaNodesPage::_hud_key(const String &p_param) {
+	const Dictionary node = _node(selected_id);
+	const Dictionary params = node.is_empty() ? Dictionary() : Dictionary(node.get("params", Dictionary()));
+	int keyed = 0;
+	for (const char *name : { "position", "rotation_deg", "scale" }) {
+		if ((p_param.is_empty() || p_param == name) && params.has(name)) {
+			_key_toggled(true, name);
+			keyed++;
+		}
+	}
+	status_label->set_text(keyed > 0 ? vformat(TTR("Keyed at %s s."), String::num(time, 3)) : String(TTR("Select a node that has that value to key.")));
+}
+
+void StudioKimyaNodesPage::_hud_step_key(int p_direction) {
+	const Dictionary keyframes = _node(selected_id).get("keyframes", Dictionary());
+	const Array names = keyframes.keys();
+	double best = 0.0;
+	bool found = false;
+	for (int n = 0; n < names.size(); n++) {
+		const Array keys = keyframes[names[n]];
+		for (int k = 0; k < keys.size(); k++) {
+			const double at = Dictionary(keys[k]).get("t", 0.0);
+			// Half a frame apart at least: the playhead only stops on whole frames.
+			if ((at - time) * p_direction > 0.5 / fps && (!found || (at - best) * p_direction < 0.0)) {
+				best = at;
+				found = true;
+			}
+		}
+	}
+	if (found) {
+		_seek(best);
+	} else {
+		status_label->set_text(TTR("No keyframe that way on the selected node."));
+	}
 }
 
 void StudioKimyaNodesPage::_refresh_timeline() {
@@ -1814,6 +1974,7 @@ void StudioKimyaNodesPage::_apply_time() {
 	const Rect2 frame = StudioKimyaFrameGuide::fit(view_size, frame_aspect);
 	scene_view->set_meta("kimya_frame", frame);
 	frame_guide->set_frame(frame_aspect, camera_view_button->is_pressed());
+	_layout_hud();
 	if (live.root) {
 		StudioKimyaGraph::apply(shot, live, time, fps);
 	}
@@ -1983,6 +2144,7 @@ void StudioKimyaNodesPage::_seek(double p_time) {
 	const double duration = shot.is_empty() ? 0.0 : double(shot["duration"]);
 	time = CLAMP(Math::floor(p_time * fps + 1e-6) / fps, 0.0, duration);
 	play_clock = time;
+	mixer->stop(); // Playback starts it again at the new place.
 	_apply_time();
 	_update_time_ui();
 	_refresh_key_buttons();
@@ -2000,6 +2162,7 @@ void StudioKimyaNodesPage::_play_pressed() {
 	play_clock = time;
 	play_button->set_text(playing ? TTR("Pause") : TTR("Play"));
 	if (!playing) {
+		mixer->stop();
 		_queue_inspector();
 		_refresh_curves();
 	}
@@ -2083,7 +2246,18 @@ void StudioKimyaNodesPage::_rebuild_inspector() {
 		if (key == "moves" || key == "cues") {
 			continue;
 		}
-		_add_field(inspector, "param", key, _base_value(node, key), node, params, StudioKimyaGraph::is_animatable_param(key, params[key]));
+		const bool animation = type == "character" && key == StudioKimyaGraph::ANIMATION_PARAM;
+		_add_field(inspector, "param", key, _base_value(node, key), node, params, animation || StudioKimyaGraph::is_animatable_param(key, params[key]));
+		const int animation_key = animation ? StudioKimyaGraph::find_key(node, key, time) : -1;
+		if (animation_key >= 0) {
+			const Array animation_keys = Dictionary(node["keyframes"])[key];
+			CheckBox *restart = memnew(CheckBox);
+			restart->set_text(TTR("Restart frames at this key"));
+			restart->set_tooltip_text(TTR("On: the animation starts from its first frame here. Off: the frames run on from the last restart."));
+			restart->set_pressed_no_signal(Dictionary(animation_keys[animation_key]).get("restart_frame", true));
+			restart->connect(SceneStringName(toggled), callable_mp(this, &StudioKimyaNodesPage::_animation_restart_toggled));
+			inspector->add_child(restart);
+		}
 	}
 
 	if (type == "puppet") {
@@ -2287,6 +2461,10 @@ PackedStringArray StudioKimyaNodesPage::_choices_for(const String &p_key, const 
 }
 
 Variant StudioKimyaNodesPage::_base_value(const Dictionary &p_node, const String &p_param) const {
+	if (p_param == StudioKimyaGraph::ANIMATION_PARAM && String(p_node.get("type", String())) == "character") {
+		double elapsed = 0.0;
+		return StudioKimyaGraph::animation_at(p_node, time, fps, elapsed);
+	}
 	const Dictionary keyframes = p_node.get("keyframes", Dictionary());
 	const Variant keys = keyframes.get(p_param, Variant());
 	if (keys.get_type() == Variant::ARRAY && !Array(keys).is_empty()) {
@@ -2324,7 +2502,10 @@ void StudioKimyaNodesPage::_add_field(Control *p_parent, const String &p_scope, 
 	}
 	row->add_child(label);
 
-	const PackedStringArray choices = _choices_for(p_key, p_node, p_owner);
+	PackedStringArray choices = _choices_for(p_key, p_node, p_owner);
+	if (p_key == StudioKimyaGraph::ANIMATION_PARAM && !choices.is_empty() && !choices.has(String(p_value))) {
+		choices.push_back(String(p_value)); // A keyed name the character no longer lists.
+	}
 	Vector<double> comps;
 	if (!choices.is_empty()) {
 		OptionButton *option = memnew(OptionButton);
@@ -2470,12 +2651,15 @@ void StudioKimyaNodesPage::_write_value(const String &p_scope, const String &p_k
 	} else if (p_scope == "param") {
 		Dictionary params = node["params"];
 		const bool animatable = StudioKimyaGraph::is_animatable_param(p_key, params.get(p_key, p_value));
-		if (animatable && (auto_key_button->is_pressed() || StudioKimyaGraph::has_keys(node, p_key))) {
+		const bool animation = type == "character" && p_key == StudioKimyaGraph::ANIMATION_PARAM;
+		const bool keyed = (animatable || animation) && (auto_key_button->is_pressed() || StudioKimyaGraph::has_keys(node, p_key));
+		if (keyed) {
 			StudioKimyaGraph::set_key(node, p_key, time, p_value);
 		} else {
 			params[p_key] = p_value;
 		}
-		rebuild = !animatable;
+		rebuild = !animatable && !(animation && keyed);
+		refresh_inspector = animation; // The restart box and the keyed colour.
 		if (type == "light" && p_key == "preset") {
 			// Applying a lighting preset copies its sun here (as Side Scroll does); its environment stays linked.
 			const Dictionary preset = StudioLightingPresets::find(p_value);
@@ -2523,6 +2707,19 @@ void StudioKimyaNodesPage::_write_value(const String &p_scope, const String &p_k
 	if (refresh_inspector) {
 		_queue_inspector();
 	}
+}
+
+void StudioKimyaNodesPage::_animation_restart_toggled(bool p_pressed) {
+	const Dictionary node = _node(selected_id);
+	const int index = node.is_empty() ? -1 : StudioKimyaGraph::find_key(node, StudioKimyaGraph::ANIMATION_PARAM, time);
+	if (index < 0) {
+		return;
+	}
+	const Array keys = Dictionary(node["keyframes"])[StudioKimyaGraph::ANIMATION_PARAM];
+	Dictionary key = keys[index]; // Shared with the shot.
+	key["restart_frame"] = p_pressed;
+	_set_dirty();
+	_apply_time();
 }
 
 void StudioKimyaNodesPage::_key_toggled(bool p_pressed, const String &p_param) {
@@ -2703,8 +2900,7 @@ void StudioKimyaNodesPage::_clear_cues() {
 }
 
 void StudioKimyaNodesPage::_curves_toggled(bool p_pressed) {
-	curve_drawer->set_visible(p_pressed);
-	_update_graph_panel();
+	dock->set_panel_hidden("curves", !p_pressed);
 	_refresh_curves();
 }
 
@@ -2738,6 +2934,9 @@ void StudioKimyaNodesPage::_refresh_curves() {
 		if (StudioKimyaGraph::is_animatable_param(keys[i], params[keys[i]])) {
 			animatable.push_back(keys[i]);
 		}
+	}
+	if (String(node["type"]) == "character") {
+		animatable.push_back(StudioKimyaGraph::ANIMATION_PARAM); // Last, so it isn't the default without keys.
 	}
 	if (!animatable.has(curve_param)) {
 		curve_param = animatable.is_empty() ? String() : animatable[0];
@@ -2776,7 +2975,7 @@ void StudioKimyaNodesPage::_refresh_curves() {
 	curve_view->set_curve(curve, duration, time, selected_key, curve_component);
 	const bool has_key = selected_key >= 0;
 	key_time_spin->set_editable(has_key);
-	key_interp_option->set_disabled(!has_key);
+	key_interp_option->set_disabled(!has_key || curve_param == StudioKimyaGraph::ANIMATION_PARAM);
 	delete_key_button->set_disabled(!has_key);
 	align_button->set_disabled(!has_key || !bool(Dictionary(curve[selected_key]).get("broken", false)));
 	if (has_key) {
@@ -2830,7 +3029,9 @@ void StudioKimyaNodesPage::_curve_key_moved(int p_index, double p_time, int p_co
 		key["t"] = snapped;
 	}
 	const Variant value = key["v"];
-	if (value.get_type() == Variant::ARRAY) {
+	if (value.get_type() == Variant::STRING) {
+		// An animation key only moves in time.
+	} else if (value.get_type() == Variant::ARRAY) {
 		Array array = Array(value).duplicate();
 		if (p_component >= 0 && p_component < array.size()) {
 			array[p_component] = p_value;
@@ -2892,6 +3093,17 @@ void StudioKimyaNodesPage::_build_video_inspector(const Dictionary &p_node) {
 	choose->connect(SceneStringName(pressed), callable_mp(this, &StudioKimyaNodesPage::_choose_video_pressed));
 	inspector->add_child(choose);
 	field("video_path");
+	Button *audio = memnew(Button);
+	audio->set_text(TTR("Add Audio to Timeline"));
+	audio->set_tooltip_text(TTR("Takes the video's audio out with FFmpeg and puts it on an audio track, in step with this shot's clip."));
+	audio->connect(SceneStringName(pressed), callable_mp(this, &StudioKimyaNodesPage::_add_video_audio_pressed));
+	inspector->add_child(audio);
+
+	Button *match = memnew(Button);
+	match->set_text(TTR("Match Video Resolution"));
+	match->set_tooltip_text(TTR("Sizes the plane from the video's pixels (1000 px = 1 m) and makes its scale even, so nothing is stretched."));
+	match->connect(SceneStringName(pressed), callable_mp(this, &StudioKimyaNodesPage::_match_video_resolution));
+	inspector->add_child(match);
 
 	Button *trim = memnew(Button);
 	trim->set_text(TTR("Trim and Configure Video..."));
@@ -2966,7 +3178,11 @@ void StudioKimyaNodesPage::_open_video_trim() {
 }
 
 void StudioKimyaNodesPage::_video_edited(const String &p_param, const Variant &p_value) {
-	_write_value("param", p_param, p_value);
+	if (p_param == "match_resolution") {
+		_match_video_resolution();
+	} else {
+		_write_value("param", p_param, p_value);
+	}
 	_queue_inspector(); // Its summary.
 }
 
@@ -2991,8 +3207,9 @@ void StudioKimyaNodesPage::_video_chosen(const String &p_path) {
 	_queue_inspector();
 }
 
-void StudioKimyaNodesPage::open_shot(const String &p_path) {
+void StudioKimyaNodesPage::open_shot(const String &p_path, const String &p_clip_id) {
 	if (p_path == shot_path) {
+		opened_clip = p_clip_id;
 		return;
 	}
 	if (dirty) {
@@ -3000,6 +3217,288 @@ void StudioKimyaNodesPage::open_shot(const String &p_path) {
 		return;
 	}
 	_load_shot(p_path);
+	opened_clip = p_clip_id;
+}
+
+void StudioKimyaNodesPage::set_timeline_callbacks(const Callable &p_data, const Callable &p_video_audio) {
+	timeline_data_callback = p_data;
+	video_audio_callback = p_video_audio;
+}
+
+// The timeline's audio that overlaps this shot's clip, at the playhead: the clip it was opened from, else the
+// first clip that uses this shot.
+void StudioKimyaNodesPage::_play_audio() {
+	if (!timeline_data_callback.is_valid()) {
+		return;
+	}
+	const Dictionary timeline = timeline_data_callback.call();
+	const Array clips = timeline.get("clips", Array());
+	Dictionary used;
+	for (int i = 0; i < clips.size(); i++) {
+		const Dictionary clip = clips[i];
+		if (String(clip.get("kind", String())) != "shot" || String(clip.get("path", String())) != shot_path) {
+			continue;
+		}
+		if (String(clip.get("id", String())) == opened_clip) {
+			used = clip;
+			break;
+		}
+		if (used.is_empty() || double(clip.get("start_sec", 0.0)) < double(used.get("start_sec", 0.0))) {
+			used = clip;
+		}
+	}
+	if (used.is_empty() || play_clock < double(used.get("in_sec", 0.0)) || play_clock >= double(used.get("out_sec", 0.0))) {
+		mixer->stop();
+		return;
+	}
+	const double offset = double(used.get("start_sec", 0.0)) - double(used.get("in_sec", 0.0));
+	double heard = 0.0;
+	if (mixer->heard_time(heard)) {
+		const double drift = heard - offset - play_clock;
+		if (Math::abs(drift) > 0.08 && Math::abs(drift) < 0.5) {
+			play_clock += drift; // The audio is what you sync to.
+		}
+	}
+	mixer->sync(timeline, offset + play_clock);
+}
+
+void StudioKimyaNodesPage::_add_video_audio_pressed() {
+	const Dictionary node = _node(selected_id);
+	if (node.is_empty() || !video_audio_callback.is_valid()) {
+		return;
+	}
+	const String video = Dictionary(node["params"]).get("video_path", String());
+	if (video.is_empty()) {
+		status_label->set_text(TTR("Choose a video first."));
+		return;
+	}
+	video_audio_callback.call(video, shot_path, double(_base_value(node, "start_time_sec")), double(_base_value(node, "in_offset_sec")));
+	status_label->set_text(TTR("Added the video's audio to the timeline. Save All (Ctrl+S) keeps it."));
+}
+
+String StudioKimyaNodesPage::_shot_prefix() const {
+	return (installment_id.is_empty() ? String("shot") : installment_id + "_shot") + "_";
+}
+
+// The open shot may not be saved yet, so its number counts as used too.
+int StudioKimyaNodesPage::_free_shot_number(const String &p_prefix) const {
+	int n = 1;
+	while (true) {
+		const String path = StudioKimyaGraph::path_for_id(p_prefix + itos(n).pad_zeros(2));
+		if (!FileAccess::exists(path) && path != shot_path) {
+			return n;
+		}
+		n++;
+	}
+}
+
+String StudioKimyaNodesPage::create_shot() {
+	const String prefix = _shot_prefix();
+	const int n = _free_shot_number(prefix);
+	const String id = prefix + itos(n).pad_zeros(2);
+	const String path = StudioKimyaGraph::path_for_id(id);
+	const String error = StudioKimyaGraph::write_shot(path, StudioKimyaGraph::default_shot(id, vformat("Shot %s", itos(n).pad_zeros(2))));
+	if (!error.is_empty()) {
+		EditorNode::get_singleton()->show_warning(error);
+		return String();
+	}
+	if (EditorFileSystem::get_singleton()) {
+		EditorFileSystem::get_singleton()->update_file(path);
+	}
+	_refresh_shot_list();
+	return path;
+}
+
+double StudioKimyaNodesPage::get_shot_duration(const String &p_path) {
+	if (p_path == shot_path && !shot.is_empty()) {
+		return shot["duration"];
+	}
+	String error;
+	const Dictionary other = StudioKimyaGraph::read_shot(p_path, error);
+	return other.is_empty() ? 0.0 : double(other.get("duration", 5.0));
+}
+
+// Resizing a shot's clip on the Timeline changes the shot. A shot with no other unsaved edits is saved at once.
+void StudioKimyaNodesPage::set_shot_duration(const String &p_path, double p_seconds) {
+	if (p_path == shot_path && !shot.is_empty()) {
+		const bool was_dirty = dirty;
+		shot["duration"] = p_seconds;
+		duration_spin->set_value_no_signal(p_seconds);
+		_set_dirty();
+		_seek(MIN(time, p_seconds));
+		if (!was_dirty) {
+			String summary;
+			_save_shot(summary);
+		}
+		return;
+	}
+	String error;
+	Dictionary other = StudioKimyaGraph::read_shot(p_path, error);
+	if (other.is_empty()) {
+		return;
+	}
+	other["duration"] = p_seconds;
+	error = StudioKimyaGraph::write_shot(p_path, other);
+	if (!error.is_empty()) {
+		EditorNode::get_singleton()->show_warning(error);
+	} else if (EditorFileSystem::get_singleton()) {
+		EditorFileSystem::get_singleton()->update_file(p_path);
+	}
+}
+
+static StudioKimyaVideoPlane *_video_plane_of(const Node3D *p_holder) {
+	return p_holder ? Object::cast_to<StudioKimyaVideoPlane>(p_holder->get_node_or_null(NodePath("Video"))) : nullptr;
+}
+
+void StudioKimyaNodesPage::_match_video_resolution() {
+	const Dictionary node = _node(selected_id);
+	const StudioKimyaVideoPlane *plane = _video_plane_of(_selected_holder());
+	const Size2i pixels = plane ? plane->get_pixel_size() : Size2i();
+	if (node.is_empty() || pixels.x <= 0 || pixels.y <= 0) {
+		status_label->set_text(TTR("The video's size isn't known: choose a video and let it convert first."));
+		return;
+	}
+	// The plane takes the video's shape already; only an uneven scale can stretch it.
+	const Variant scale_value = _base_value(node, "scale");
+	if (scale_value.get_type() == Variant::ARRAY) {
+		const Array scale = scale_value;
+		if (scale.size() >= 3 && !(Math::is_equal_approx(double(scale[0]), double(scale[1])) && Math::is_equal_approx(double(scale[0]), double(scale[2])))) {
+			_write_value("param", "scale", _vec_array(Vector3(scale[0], scale[0], scale[0])));
+		}
+	}
+	_write_value("param", "width_m", pixels.x / 1000.0);
+	_queue_inspector();
+	status_label->set_text(vformat(TTR("Matched %d x %d px."), pixels.x, pixels.y));
+}
+
+// Puts the shot's camera square in front of the video, as close as it needs to be for the video to fill the frame
+// (a video of another shape than the output is cropped, never stretched).
+void StudioKimyaNodesPage::_frame_camera_on_video() {
+	const Dictionary node = _node(selected_id);
+	const StudioKimyaVideoPlane *plane = _video_plane_of(_selected_holder());
+	if (node.is_empty() || !plane || !plane->is_inside_tree() || plane->get_mesh().is_null()) {
+		status_label->set_text(TTR("Select a VideoPlane that shows in the viewer (wired up to Render)."));
+		return;
+	}
+	const String camera_id = _view_camera_id();
+	Transform3D camera_pose;
+	real_t fov = 40.0;
+	if (camera_id.is_empty() || !_camera_pose(camera_id, camera_pose, fov)) {
+		status_label->set_text(TTR("Add a Camera node first."));
+		return;
+	}
+	const Transform3D surface = plane->get_global_transform();
+	const Vector3 size = plane->get_mesh()->get_aabb().size;
+	const double width = size.x * surface.basis.get_column(0).length();
+	const double height = size.y * surface.basis.get_column(1).length();
+	const Vector3 front = surface.basis.get_column(2).normalized();
+	const Vector3 up = surface.basis.get_column(1).normalized();
+	if (width <= 0.0 || height <= 0.0 || front.is_zero_approx() || up.is_zero_approx()) {
+		status_label->set_text(TTR("The video plane has no size."));
+		return;
+	}
+	const double half = Math::tan(Math::deg_to_rad(double(fov)) * 0.5);
+	const double distance = MIN(height * 0.5 / half, width * 0.5 / (half * frame_aspect));
+	const Transform3D wanted(Basis(up.cross(front), up, front).orthonormalized(), surface.origin + front * distance);
+	Transform3D parent;
+	if (live.nodes.has(camera_id) && !live.nodes[camera_id].is_empty()) {
+		const Node3D *above = live.nodes[camera_id][0]->get_parent_node_3d();
+		if (above && above->is_inside_tree()) {
+			parent = above->get_global_transform();
+		}
+	}
+	const Transform3D local = parent.affine_inverse() * wanted;
+	const Vector3 euler = local.basis.orthonormalized().get_euler();
+
+	const String video_id = selected_id;
+	selected_id = camera_id; // _write_value() edits the selected node, with the usual key rules.
+	_write_value("param", "position", _vec_array(local.origin));
+	_write_value("param", "rotation_deg", _vec_array(Vector3(Math::rad_to_deg(euler.x), Math::rad_to_deg(euler.y), Math::rad_to_deg(euler.z))));
+	selected_id = video_id;
+	_refresh_key_buttons();
+	_refresh_curves();
+	_queue_inspector();
+	overlays_dirty = true;
+	const Array moves = Dictionary(_node(camera_id).get("params", Dictionary())).get("moves", Array());
+	status_label->set_text(moves.is_empty() ? String(TTR("Framed the video with the camera.")) : String(TTR("Framed the video, but the camera has camera moves, which may override it.")));
+}
+
+void StudioKimyaNodesPage::_viewport_context_menu(const Vector2 &p_position) {
+	if (String(_node(selected_id).get("type", String())) != "video_plane") {
+		return;
+	}
+	add_position = (graph->get_scroll_offset() + graph->get_size() * 0.5) / graph->get_zoom() / EDSCALE;
+	_show_graph_menu(viewport->get_screen_position() + p_position);
+}
+
+bool StudioKimyaNodesPage::get_autosave(String &r_path, Dictionary &r_data) const {
+	if (!dirty || shot.is_empty()) {
+		return false;
+	}
+	r_path = shot_path;
+	r_data = shot;
+	return true;
+}
+
+void StudioKimyaNodesPage::reload_from_disk(const String &p_path) {
+	if (p_path == shot_path) {
+		dirty = false;
+		_load_shot(p_path);
+	} else {
+		_refresh_shot_list();
+	}
+}
+
+void StudioKimyaNodesPage::refresh_output() {
+	if (is_visible_in_tree()) {
+		_refresh_project();
+	}
+}
+
+bool StudioKimyaNodesPage::drop_files(const PackedStringArray &p_files, const Point2 &p_global) {
+	if (!is_visible_in_tree() || !get_global_rect().has_point(p_global)) {
+		return false;
+	}
+	if (shot.is_empty()) {
+		status_label->set_text(TTR("Make or open a shot first (+ New Shot), then drop files on it."));
+		return true;
+	}
+	const bool on_graph = graph->is_visible_in_tree() && graph->get_global_rect().has_point(p_global);
+	Vector2 place = on_graph ? (p_global - graph->get_global_position() + graph->get_scroll_offset()) / graph->get_zoom() / EDSCALE : (graph->get_scroll_offset() + graph->get_size() * 0.5) / graph->get_zoom() / EDSCALE;
+	const PackedStringArray types = StudioKimyaGraph::get_node_types();
+	PackedStringArray skipped;
+	for (const String &file : p_files) {
+		const String extension = file.get_extension().to_lower();
+		const bool is_video = StudioKimyaSequence::kind_of_file(file) == "video";
+		const bool is_asset = extension == "glb" || extension == "png" || extension == "jpg" || extension == "jpeg" || extension == "webp";
+		if (!is_video && !is_asset) {
+			skipped.push_back(file.get_file());
+			continue;
+		}
+		String error;
+		const String path = StudioKimyaProject::import_media(file, error);
+		if (path.is_empty()) {
+			status_label->set_text(error);
+			continue;
+		}
+		add_position = place;
+		_add_node(types.find(is_video ? "video_plane" : "asset"));
+		const Dictionary node = _node(selected_id);
+		if (node.is_empty()) {
+			continue;
+		}
+		Dictionary params = node["params"];
+		params[is_video ? "video_path" : "source"] = path;
+		place += Vector2(40, 40);
+	}
+	if (EditorFileSystem::get_singleton()) {
+		EditorFileSystem::get_singleton()->scan_changes();
+	}
+	_graph_changed();
+	if (!skipped.is_empty()) {
+		status_label->set_text(vformat(TTR("Nodes takes videos, images and .glb models. Skipped: %s"), String(", ").join(skipped)));
+	}
+	return true;
 }
 
 void StudioKimyaNodesPage::_key_time_changed(double p_value) {
@@ -3304,7 +3803,12 @@ void StudioKimyaNodesPage::_frame_graph() {
 }
 
 void StudioKimyaNodesPage::_notification(int p_what) {
-	if (p_what == NOTIFICATION_VISIBILITY_CHANGED && is_visible_in_tree()) {
+	if (p_what == NOTIFICATION_VISIBILITY_CHANGED && !is_visible_in_tree()) {
+		if (mixer) {
+			mixer->stop();
+		}
+	} else if (p_what == NOTIFICATION_VISIBILITY_CHANGED) {
+		mixer->forget(); // The audio files may have changed.
 		_refresh_project();
 		_refresh_shot_list();
 	} else if (p_what == NOTIFICATION_PROCESS && is_visible_in_tree()) {
@@ -3314,6 +3818,7 @@ void StudioKimyaNodesPage::_notification(int p_what) {
 			if (play_clock >= duration) {
 				play_clock = Math::fmod(play_clock, duration); // Loops.
 			}
+			_play_audio();
 			// The shown time is always a whole frame; each frame is evaluated on its own.
 			const double frame_time = Math::floor(play_clock * fps + 1e-6) / fps;
 			if (!Math::is_equal_approx(frame_time, time)) {
@@ -3338,6 +3843,7 @@ void StudioKimyaNodesPage::_notification(int p_what) {
 		if (overlays_dirty) {
 			_update_overlays();
 		}
+		_sync_hud();
 		gizmo.update(); // Keeps the handles a constant size on screen as the camera moves.
 	}
 }
@@ -3401,6 +3907,8 @@ StudioKimyaNodesPage::StudioKimyaNodesPage() {
 	graph_menu->add_separator();
 	graph_menu->add_item(TTR("Disconnect Wires"), GRAPH_MENU_DISCONNECT);
 	graph_menu->add_item(TTR("Delete (Del / Backspace)"), GRAPH_MENU_DELETE);
+	graph_menu->add_separator();
+	graph_menu->add_item(TTR("Frame Camera in Front of Video"), GRAPH_MENU_FRAME_VIDEO);
 	graph_menu->connect("id_pressed", callable_mp(this, &StudioKimyaNodesPage::_graph_menu_pressed));
 	add_child(graph_menu);
 	rig_editor = memnew(StudioKimyaRigEditor);
@@ -3451,7 +3959,11 @@ StudioKimyaNodesPage::StudioKimyaNodesPage() {
 	status_label->add_theme_color_override(SceneStringName(font_color), Color(1.0, 0.8, 0.45));
 	add_child(status_label);
 
-	// Workspace: the viewport, side column and timeline on top (about 65%), the node graph across the bottom.
+	// Workspace: the viewport, side column and timeline on top (about 65%), the curves and node graph across the
+	// bottom. The five panels sit in the dock's slots and can be moved between them.
+	dock = memnew(StudioKimyaDock);
+	dock->setup("nodes", callable_mp(this, &StudioKimyaNodesPage::_layout_changed));
+	add_child(dock);
 	VSplitContainer *main_split = memnew(VSplitContainer);
 	main_split->set_v_size_flags(SIZE_EXPAND_FILL);
 	add_child(main_split);
@@ -3466,10 +3978,8 @@ StudioKimyaNodesPage::StudioKimyaNodesPage() {
 	upper->add_child(columns);
 
 	// Left: the live viewer.
+	dock->add_slot("center", columns)->set_stretch_ratio(0.7);
 	VBoxContainer *viewer_column = memnew(VBoxContainer);
-	viewer_column->set_h_size_flags(SIZE_EXPAND_FILL);
-	viewer_column->set_stretch_ratio(0.7);
-	columns->add_child(viewer_column);
 	HFlowContainer *viewer_bar = memnew(HFlowContainer);
 	viewer_column->add_child(viewer_bar);
 	camera_view_button = memnew(Button);
@@ -3484,6 +3994,8 @@ StudioKimyaNodesPage::StudioKimyaNodesPage() {
 	viewer_hint->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_ELLIPSIS);
 	viewer_hint->add_theme_color_override(SceneStringName(font_color), Color(1, 1, 1, 0.45));
 	viewer_bar->add_child(viewer_hint);
+	mixer = memnew(StudioKimyaMixer);
+	add_child(mixer);
 	viewport = memnew(StudioPropViewport);
 	viewport->set_h_size_flags(SIZE_EXPAND_FILL);
 	viewport->set_v_size_flags(SIZE_EXPAND_FILL);
@@ -3492,6 +4004,7 @@ StudioKimyaNodesPage::StudioKimyaNodesPage() {
 	viewport->connect(SceneStringName(gui_input), callable_mp(this, &StudioKimyaNodesPage::_viewport_input));
 	viewer_column->add_child(viewport);
 	gizmo.setup(viewport, this);
+	viewport->set_context_menu_callback(callable_mp(this, &StudioKimyaNodesPage::_viewport_context_menu));
 	frame_guide = memnew(StudioKimyaFrameGuide);
 	frame_guide->set_mouse_filter(MOUSE_FILTER_IGNORE);
 	viewport->add_child(frame_guide);
@@ -3517,8 +4030,8 @@ StudioKimyaNodesPage::StudioKimyaNodesPage() {
 	side->set_stretch_ratio(0.3);
 	side->set_custom_minimum_size(Size2(140, 0) * EDSCALE);
 	columns->add_child(side);
-	VBoxContainer *outliner_box = _framed_panel(side, TTR("Stage Outliner"));
-	Object::cast_to<Control>(outliner_box->get_parent())->set_stretch_ratio(0.35);
+	dock->add_slot("side_top", side)->set_stretch_ratio(0.35);
+	dock->add_slot("side_bottom", side)->set_stretch_ratio(0.65);
 	outliner = memnew(ItemList);
 	outliner->set_v_size_flags(SIZE_EXPAND_FILL);
 	outliner->set_custom_minimum_size(Size2(0, 40) * EDSCALE);
@@ -3526,13 +4039,9 @@ StudioKimyaNodesPage::StudioKimyaNodesPage() {
 	outliner->set_tooltip_text(TTR("Stage Outliner: the shot's objects. Click to select, right-click for node actions."));
 	outliner->connect(SceneStringName(item_selected), callable_mp(this, &StudioKimyaNodesPage::_outliner_selected));
 	outliner->connect("item_clicked", callable_mp(this, &StudioKimyaNodesPage::_outliner_clicked));
-	outliner_box->add_child(outliner);
-	VBoxContainer *inspector_box = _framed_panel(side, TTR("Node Inspector"));
-	Object::cast_to<Control>(inspector_box->get_parent())->set_stretch_ratio(0.65);
 	ScrollContainer *inspector_scroll = memnew(ScrollContainer);
 	inspector_scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_AUTO);
 	inspector_scroll->set_v_size_flags(SIZE_EXPAND_FILL);
-	inspector_box->add_child(inspector_scroll);
 	inspector = memnew(VBoxContainer);
 	inspector->set_h_size_flags(SIZE_EXPAND_FILL);
 	inspector_scroll->add_child(inspector);
@@ -3575,15 +4084,16 @@ StudioKimyaNodesPage::StudioKimyaNodesPage() {
 	timeline->set_callbacks(callable_mp(this, &StudioKimyaNodesPage::_timeline_seek), callable_mp(this, &StudioKimyaNodesPage::_timeline_select_node), callable_mp(this, &StudioKimyaNodesPage::_timeline_select_key), callable_mp(this, &StudioKimyaNodesPage::_timeline_move_key), callable_mp(this, &StudioKimyaNodesPage::_timeline_delete_key));
 	upper->add_child(timeline);
 
-	// Bottom: the curve drawer (when open) over the full-width node graph.
-	graph_panel = memnew(VBoxContainer);
-	graph_panel->set_v_size_flags(SIZE_EXPAND_FILL);
-	graph_panel->set_stretch_ratio(0.35);
-	main_split->add_child(graph_panel);
+	// Bottom: the curves (when shown) over the full-width node graph.
+	VSplitContainer *lower = memnew(VSplitContainer);
+	lower->set_v_size_flags(SIZE_EXPAND_FILL);
+	lower->set_stretch_ratio(0.35);
+	main_split->add_child(lower);
+	dock->add_slot("lower_a", lower)->set_stretch_ratio(0.35);
+	dock->add_slot("lower_b", lower)->set_stretch_ratio(0.65);
 
 	curve_drawer = memnew(VBoxContainer);
 	curve_drawer->set_custom_minimum_size(Size2(0, 100) * EDSCALE);
-	curve_drawer->hide();
 	HFlowContainer *curve_bar = memnew(HFlowContainer);
 	curve_drawer->add_child(curve_bar);
 	curve_param_option = memnew(OptionButton);
@@ -3623,7 +4133,6 @@ StudioKimyaNodesPage::StudioKimyaNodesPage() {
 	curve_view = memnew(StudioKimyaCurveView);
 	curve_view->set_callbacks(callable_mp(this, &StudioKimyaNodesPage::_curve_key_selected), callable_mp(this, &StudioKimyaNodesPage::_curve_seek), callable_mp(this, &StudioKimyaNodesPage::_curve_key_moved), callable_mp(this, &StudioKimyaNodesPage::_curve_handle_moved));
 	curve_drawer->add_child(curve_view);
-	graph_panel->add_child(curve_drawer);
 
 	graph = memnew(GraphEdit);
 	graph->set_v_size_flags(SIZE_EXPAND_FILL);
@@ -3635,7 +4144,19 @@ StudioKimyaNodesPage::StudioKimyaNodesPage() {
 	graph->connect("node_deselected", callable_mp(this, &StudioKimyaNodesPage::_node_deselected));
 	graph->connect("delete_nodes_request", callable_mp(this, &StudioKimyaNodesPage::_delete_nodes_request), CONNECT_DEFERRED);
 	graph->connect("popup_request", callable_mp(this, &StudioKimyaNodesPage::_graph_popup_request));
-	graph_panel->add_child(graph);
+
+	dock->add_group(side); // Inner groups first.
+	dock->add_group(columns);
+	dock->add_group(lower);
+	dock->add_panel("viewport", TTR("Viewer"), viewer_column, "center");
+	dock->add_panel("outliner", TTR("Stage Outliner"), outliner, "side_top");
+	dock->add_panel("inspector", TTR("Node Inspector"), inspector_scroll, "side_bottom");
+	dock->add_panel("curves", TTR("Curves"), curve_drawer, "lower_a", true);
+	dock->add_panel("graph", TTR("Node Graph"), graph, "lower_b");
+	dock->load();
+	graph_visible = !dock->is_panel_hidden("graph");
+	curves_button->set_pressed_no_signal(!dock->is_panel_hidden("curves"));
+	_build_hud();
 
 	_update_graph_panel();
 	_update_time_ui();

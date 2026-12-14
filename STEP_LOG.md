@@ -1337,3 +1337,29 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - **Import from Project:** scanning and copying in `studio_kimya_project.{h,cpp}`, the checklist in new `studio_kimya_import_dialog.{h,cpp}`; buttons in the Studio bar and on the Nodes toolbar. Sets, Characters and Assets have no button of their own (the bar's shows on every tab).
 - **Timeline:** undo / redo snapshots and Split at Playhead (`StudioKimyaSequence::split_clip`).
 - **To check after building:** render a short timeline to each format and play it (audio offset positive and negative); Cancel in both stages; minimised editor; import a set with props and a character from a Shika project and open it in Sets; undo after a trim drag, a split and a BPM change.
+
+## Kimya Phase 8A (2026-12-14, written, not compiled)
+
+- **Space:** one guard, `StudioUI::space_plays`, for Nodes (new) and Timeline; consumed so focused buttons aren't clicked. `studio_editor_plugin.{h,cpp}`.
+- **Animation keyframes:** string keys in shot files (`studio_kimya_graph.{h,cpp}`, three new self-test checks); inspector diamond, Auto Key, restart toggle, timeline names and curve drawer (`studio_kimya_nodes_page.{h,cpp}`). Deliver and the Timeline preview follow through `StudioKimyaGraph::apply`.
+- **Deliver:** FPS 1 to 120, CRF / Theora quality, target bitrate, audio bitrate, YUV420p, render time and size estimates. `studio_kimya_deliver_page.{h,cpp}`.
+- **Unverified engine call:** `Window::get_exclusive_child()` (written from memory; the engine headers weren't read).
+- **To check after building:** Space on both pages, while typing in a field, with a button focused, while flying and with a dialog open; a character going idle, walk, attack with restart on and off, on 1s and 2s; save and reopen that shot; renders at 12 and 1 fps and at 120; `.mp4` with a target bitrate and with YUV420p off; `.ogv` with 320k audio.
+- **Next:** Batch 8B (multi-track Timeline, audio in Nodes, drag-and-drop), after 8A compiles.
+
+## Kimya Phase 8B (2026-12-14, written, not compiled)
+
+- **Playback FPS:** the project bar's box (1 to 120), pushed live to Nodes and Timeline.
+- **Timeline:** schema 2 with video and audio tracks, mute / solo, overwrite editing, context menu (`studio_kimya_timeline.{h,cpp}`, `studio_kimya_timeline_page.{h,cpp}`); `StudioKimyaMixer` plays the audio there and in Nodes. Debug builds run a timeline self-test when the editor starts.
+- **Shots:** made from the Timeline; trimming a clip changes the shot's duration.
+- **Drops and audio:** OS file drop on Timeline and Nodes (the editor's own handler is held while Studio is shown), image Asset nodes, audio extraction.
+- **Deliver:** black gaps, video clips, mixed audio.
+- **To check after building:** open an old timeline (backup written, clips in order); move, trim and overwrite on two video tracks; mute and solo; trim a shot clip and undo; drop an .mp4, a .wav, a .png and a .glb; drop a file on another tab (still imports); extract audio; render a timeline with a gap, a video clip and two audio tracks.
+
+## Kimya Phase 8C (2026-12-15, written, not compiled)
+
+- **Panels:** new `studio_kimya_dock.{h,cpp}`; Nodes (five panels, curves now its own) and Timeline (three) use it. Borders, blue focus border, drag to swap or stack, `res://data/kimya_layout.json`, Reset Layout.
+- **HUD:** quick tool and keyframe buttons in the Nodes viewer's side margins.
+- **Autosave:** `res://data/.autosave/` with a manifest, recovery prompt, cleared by Save All (`studio_kimya_project.{h,cpp}`, `studio_editor_plugin.{h,cpp}`).
+- **VideoPlane:** Match Video Resolution and Frame Camera in Front of Video.
+- **To check after building:** drag each panel to swap and to stack, restart the editor, Reset Layout; drag while a panel is hidden; narrow and widen the viewer for the HUD; edit without saving, wait a minute, kill the editor, reopen and try Restore and Discard; frame a video plane under a Transform node and check position and aim.

@@ -92,6 +92,9 @@ int poll();
 bool is_converting(const String &p_source);
 // 0..1 of p_source's running conversion; -1 while FFmpeg hasn't said how long the video is.
 float get_progress(const String &p_source);
+// The audio of a video as res://assets/audio/<name>_<hash>.wav, made with FFmpeg (waits for it; an existing file
+// is reused). "" with r_error when there is none.
+String extract_audio(const String &p_source, String &r_error);
 } // namespace StudioKimyaVideo
 
 // One frame of an .ogv at a time: the plane and the trim dialog's preview seek the same way.
@@ -106,6 +109,7 @@ public:
 	double get_length() const; // Seconds; 0 when unknown.
 	void show_time(double p_video_time);
 	Ref<Texture2D> get_texture() const;
+	Size2i get_size() const; // The video's pixels; (0, 0) when unknown.
 };
 
 // A quad that shows one frame of a video, chosen by time: nothing plays on its own.
@@ -121,6 +125,7 @@ public:
 	// p_billboard: "disabled", "enabled" or "fixed_y". Returns false when p_path can't be opened.
 	bool open(const String &p_path, bool p_shaded, bool p_chroma_key, const String &p_billboard);
 	double get_length() const; // Seconds; 0 when unknown.
+	Size2i get_pixel_size() const { return video.get_size(); }
 	// Puts the frame at p_video_time (seconds) on the quad.
 	void show_time(double p_video_time);
 	void set_look(double p_width_m, double p_opacity, const Color &p_key_color, double p_key_threshold);
@@ -181,6 +186,7 @@ class StudioKimyaVideoTrimDialog : public AcceptDialog {
 	double _length() const;
 	double _span() const;
 	void _set_value(const String &p_param, const Variant &p_value);
+	void _match_resolution_pressed();
 	void _open_video();
 	void _refresh();
 	void _play_pressed();

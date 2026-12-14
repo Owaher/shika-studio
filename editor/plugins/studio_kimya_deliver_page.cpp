@@ -47,14 +47,19 @@
 #include "scene/3d/node_3d.h"
 #include "scene/3d/world_environment.h"
 #include "scene/gui/button.h"
+#include "scene/gui/check_box.h"
+#include "scene/gui/color_rect.h"
 #include "scene/gui/dialogs.h"
 #include "scene/gui/label.h"
 #include "scene/gui/option_button.h"
 #include "scene/gui/progress_bar.h"
 #include "scene/gui/scroll_container.h"
 #include "scene/gui/separator.h"
+#include "scene/gui/spin_box.h"
 #include "scene/gui/split_container.h"
+#include "scene/gui/texture_rect.h"
 #include "scene/gui/tree.h"
+#include "scene/main/canvas_layer.h"
 #include "scene/main/viewport.h"
 #include "scene/resources/environment.h"
 
@@ -95,6 +100,22 @@ static void _remove_folder(const String &p_dir) {
 	DirAccess::remove_absolute(p_dir);
 }
 
+// The timeline's audio clips that are heard in the first p_length seconds, cut to it.
+static Array _audible_audio(const Dictionary &p_sequence, double p_length) {
+	const Array clips = p_sequence.get("clips", Array());
+	Array heard;
+	for (int i = 0; i < clips.size(); i++) {
+		Dictionary clip = Dictionary(clips[i]).duplicate();
+		const double start = clip.get("start_sec", 0.0);
+		if (String(clip.get("kind", String())) != "audio" || start >= p_length - 0.001 || !StudioKimyaSequence::is_audible(p_sequence, clip.get("track", String())) || !FileAccess::exists(clip.get("path", String()))) {
+			continue;
+		}
+		clip["length"] = MIN(StudioKimyaSequence::clip_length(clip), p_length - start);
+		heard.push_back(clip);
+	}
+	return heard;
+}
+
 static String _globalize(const String &p_path) {
 	return ProjectSettings::get_singleton()->globalize_path(p_path);
 }
@@ -112,6 +133,24 @@ static void _write_history(const Dictionary &p_history) {
 	if (file.is_valid()) {
 		file->store_string(JSON::stringify(p_history, "\t", false) + "\n");
 	}
+}
+
+// The expected file size. With a target bitrate it follows from the bitrate; otherwise it is a guess from typical
+// bits per pixel, which the Deliver page corrects with what past renders really took.
+static double _guess_bytes(const String &p_format, int p_quality_value, int p_video_kbps, int p_audio_kbps, bool p_yuv420, const Size2i &p_size, double p_fps, double p_duration) {
+	const double pixels = double(p_size.x) * p_size.y;
+	const double frames = MAX(1.0, Math::round(p_duration * p_fps));
+	if (p_format == "png") {
+		return frames * pixels * 1.2;
+	}
+	double video_bits = 0.0; // Per second.
+	if (p_video_kbps > 0) {
+		video_bits = p_video_kbps * 1000.0;
+	} else {
+		const double bits_per_pixel = p_format == "ogv" ? 0.04 + 0.0024 * p_quality_value * p_quality_value : 0.09 * Math::pow(2.0, (20.0 - p_quality_value) / 6.0) * (p_yuv420 ? 1.0 : 1.5);
+		video_bits = bits_per_pixel * pixels * p_fps;
+	}
+	return (video_bits + p_audio_kbps * 1000.0) * (frames / p_fps) / 8.0;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -135,37 +174,116 @@ void StudioKimyaDeliverPage::_refresh() {
 	if (state == STATE_IDLE) {
 		// The project's format and frame rate are the starting point each time the tab opens.
 		const String project_format = output.get("format", "ogv");
-		format_option->select(project_format == "mp4" ? 1 : 0);
-		_refresh_fps();
-		const int project_fps = int(output.get("fps", 12));
-		for (int i = 0; i < fps_option->get_item_count(); i++) {
-			if (fps_option->get_item_id(i) == project_fps) {
-				fps_option->select(i);
-			}
+		const int format_index = project_format == "mp4" ? 1 : 0;
+		fps_spin->set_value_no_signal(int(output.get("fps", 12)));
+		if (format_option->get_selected() != format_index) {
+			format_option->select(format_index);
+			_apply_quality_preset(); // Only then: a typed quality value stays.
 		}
 	}
 	const bool unsaved = unsaved_callback.is_valid() && bool(unsaved_callback.call());
 	note_label->set_text(unsaved ? TTR("The Nodes or Timeline tab has unsaved edits. Deliver renders the saved files: Save All (Ctrl+S) first.") : String());
 	note_label->set_visible(unsaved);
 	_refresh_history();
+	_read_sources();
 	_update_controls();
 }
 
-void StudioKimyaDeliverPage::_refresh_fps() {
-	const int format_index = format_option->get_selected();
-	const int previous = fps_option->get_selected() >= 0 ? fps_option->get_selected_id() : 12;
-	static const int ogv_rates[] = { 12, 24, 30 };
-	static const int mp4_rates[] = { 24, 30, 60 };
-	static const int png_rates[] = { 12, 24, 30, 60 };
-	const int *rates = format_index == 0 ? ogv_rates : (format_index == 1 ? mp4_rates : png_rates);
-	const int count = format_index == 2 ? 4 : 3;
-	fps_option->clear();
-	for (int i = 0; i < count; i++) {
-		fps_option->add_item(vformat(TTR("%d fps"), rates[i]), rates[i]);
-		if (rates[i] == previous) {
-			fps_option->select(i);
+void StudioKimyaDeliverPage::_read_sources() {
+	String error;
+	const Dictionary saved = StudioKimyaSequence::read(error);
+	timeline_duration = StudioKimyaSequence::picture_length(saved);
+	timeline_has_audio = !_audible_audio(saved, timeline_duration).is_empty();
+	shot_durations.clear();
+	for (int i = 0; i < shot_option->get_item_count(); i++) {
+		const String path = shot_option->get_item_metadata(i);
+		const Dictionary shot = StudioKimyaGraph::read_shot(path, error);
+		if (!shot.is_empty()) {
+			shot_durations[path] = double(shot.get("duration", 5.0));
 		}
 	}
+}
+
+// The High / Medium / Draft preset fills the quality box: CRF for MP4, Theora's 0 to 10 for OGV.
+void StudioKimyaDeliverPage::_apply_quality_preset() {
+	const bool ogv = format_option->get_selected() == 0;
+	static const int theora[] = { 9, 7, 5 };
+	static const int crf[] = { 16, 20, 26 };
+	const int preset = CLAMP(quality_option->get_selected(), 0, 2);
+	quality_value_label->set_text(ogv ? TTR("Theora Quality") : TTR("CRF"));
+	quality_spin->set_tooltip_text(ogv ? TTR("0 to 10: higher is better and larger.") : TTR("0 to 51: lower is better and larger. 16 to 23 is usual."));
+	quality_spin->set_max(ogv ? 10 : 51);
+	quality_spin->set_value_no_signal(ogv ? theora[preset] : crf[preset]);
+}
+
+void StudioKimyaDeliverPage::_quality_selected(int p_index) {
+	_apply_quality_preset();
+	_update_estimates();
+}
+
+void StudioKimyaDeliverPage::_number_changed(double p_value) {
+	_update_controls();
+}
+
+void StudioKimyaDeliverPage::_option_changed(int p_index) {
+	_update_controls();
+}
+
+void StudioKimyaDeliverPage::_update_estimates() {
+	String error;
+	const Dictionary output = StudioKimyaProject::read_output(error);
+	const Size2i size(int(output.get("width", 1920)), int(output.get("height", 1080)));
+	size_label->set_text(vformat(TTR("%d x %d (the Output size in the project bar)"), size.x, size.y));
+
+	const bool whole = source_option->get_selected() == 0;
+	double length = whole ? timeline_duration : 0.0;
+	if (!whole && shot_option->get_selected() >= 0) {
+		const String path = shot_option->get_item_metadata(shot_option->get_selected());
+		if (shot_durations.has(path)) {
+			length = shot_durations[path];
+		}
+	}
+	if (length <= 0.0) {
+		estimate_time_label->set_text(TTR("Nothing to estimate yet."));
+		estimate_size_label->set_text(String());
+		return;
+	}
+	const String kind = format_option->get_selected() == 0 ? "ogv" : (format_option->get_selected() == 1 ? "mp4" : "png");
+	const double fps = fps_spin->get_value();
+	const double frames = MAX(1.0, Math::round(length * fps));
+	const double megapixels = double(size.x) * size.y / 1e6;
+	const int kbps = kind == "png" ? 0 : int(bitrate_spin->get_value());
+	const int sound = kind != "png" && whole && timeline_has_audio ? audio_option->get_selected_id() : 0;
+
+	// Past renders of this format: seconds per frame and megapixel, and real size over guessed size.
+	const Dictionary records = _read_history();
+	const Array names = records.keys();
+	double seconds_total = 0.0;
+	double size_ratio_total = 0.0;
+	int timed = 0;
+	int sized = 0;
+	for (int i = names.size() - 1; i >= 0 && (timed < 5 || sized < 5); i--) {
+		const Dictionary record = records[names[i]];
+		if (String(record.get("format", String())) != kind) {
+			continue;
+		}
+		const double units = double(record.get("frames", 0)) * double(record.get("megapixels", 0.0));
+		if (timed < 5 && units > 0.0 && double(record.get("render_sec", 0.0)) > 0.0) {
+			seconds_total += double(record["render_sec"]) / units;
+			timed++;
+		}
+		if (sized < 5 && double(record.get("estimate_bytes", 0.0)) > 0.0 && double(record.get("bytes", 0.0)) > 0.0) {
+			size_ratio_total += double(record["bytes"]) / double(record["estimate_bytes"]);
+			sized++;
+		}
+	}
+	const double per_unit = timed > 0 ? seconds_total / timed : 0.05;
+	double bytes = _guess_bytes(kind, int(quality_spin->get_value()), kbps, sound, yuv_check->is_pressed(), size, fps, length);
+	if (kbps == 0 && sized > 0) {
+		bytes *= size_ratio_total / sized;
+	}
+	estimate_time_label->set_text(vformat(timed > 0 ? TTR("About %s for %d frames (from past renders)") : TTR("About %s for %d frames (rough until you've rendered once)"), _clock(per_unit * frames * megapixels), int(frames)));
+	estimate_size_label->set_text(vformat(TTR("About %s"), _size_text(uint64_t(bytes))));
 }
 
 void StudioKimyaDeliverPage::_update_controls() {
@@ -173,11 +291,17 @@ void StudioKimyaDeliverPage::_update_controls() {
 	source_option->set_disabled(!idle);
 	shot_option->set_disabled(!idle || source_option->get_selected() == 0);
 	format_option->set_disabled(!idle);
-	fps_option->set_disabled(!idle);
-	quality_option->set_disabled(!idle || format_option->get_selected() == 2);
+	const bool png = format_option->get_selected() == 2;
+	fps_spin->set_editable(idle);
+	quality_option->set_disabled(!idle || png);
+	quality_spin->set_editable(idle && !png && bitrate_spin->get_value() <= 0);
+	bitrate_spin->set_editable(idle && !png);
+	audio_option->set_disabled(!idle || png);
+	yuv_check->set_disabled(!idle || format_option->get_selected() != 1);
 	render_button->set_disabled(!idle);
 	cancel_button->set_disabled(idle);
 	delete_button->set_disabled(!idle || !history->get_selected());
+	_update_estimates();
 }
 
 void StudioKimyaDeliverPage::_source_selected(int p_index) {
@@ -185,7 +309,7 @@ void StudioKimyaDeliverPage::_source_selected(int p_index) {
 }
 
 void StudioKimyaDeliverPage::_format_selected(int p_index) {
-	_refresh_fps();
+	_apply_quality_preset();
 	_update_controls();
 }
 
@@ -202,7 +326,12 @@ void StudioKimyaDeliverPage::_render_pressed() {
 	from_timeline = source_option->get_selected() == 0;
 	format = format_option->get_selected() == 0 ? "ogv" : (format_option->get_selected() == 1 ? "mp4" : "png");
 	quality = quality_option->get_selected();
-	render_fps = MAX(1, fps_option->get_selected_id());
+	render_fps = CLAMP(Math::round(fps_spin->get_value()), 1.0, 120.0);
+	quality_value = int(quality_spin->get_value());
+	video_kbps = int(bitrate_spin->get_value());
+	audio_kbps = audio_option->get_selected_id();
+	yuv420 = yuv_check->is_pressed();
+	render_size = size;
 	shots.clear();
 
 	PackedStringArray used;
@@ -213,17 +342,31 @@ void StudioKimyaDeliverPage::_render_pressed() {
 			return;
 		}
 		const Array clips = sequence.get("clips", Array());
-		if (clips.is_empty()) {
-			status_label->set_text(TTR("The timeline has no clips. Add shots on the Timeline tab and save."));
+		duration = StudioKimyaSequence::picture_length(sequence);
+		if (duration <= 0.0) {
+			status_label->set_text(TTR("The timeline has no shot or video clips. Add some on the Timeline tab and save."));
 			return;
 		}
+		video_files.clear();
 		for (int i = 0; i < clips.size(); i++) {
-			const String path = Dictionary(clips[i]).get("shot_path", String());
-			if (!used.has(path)) {
+			const Dictionary clip = clips[i];
+			const String kind = clip.get("kind", String());
+			const String path = clip.get("path", String());
+			if (kind == "audio" || !StudioKimyaSequence::is_audible(sequence, clip.get("track", String()))) {
+				continue;
+			}
+			if (kind == "video") {
+				String problem;
+				const String ogv = StudioKimyaVideo::resolve(path, problem);
+				if (ogv.is_empty()) {
+					status_label->set_text(problem);
+					return;
+				}
+				video_files[path] = ogv;
+			} else if (!used.has(path)) {
 				used.push_back(path);
 			}
 		}
-		duration = StudioKimyaSequence::total_length(sequence);
 	} else {
 		if (shot_option->get_selected() < 0) {
 			status_label->set_text(TTR("No shots yet. Make one on the Nodes tab and save it."));
@@ -242,9 +385,9 @@ void StudioKimyaDeliverPage::_render_pressed() {
 		const Array nodes = shot.get("nodes", Array());
 		for (int i = 0; i < nodes.size(); i++) {
 			const Dictionary node = nodes[i];
-			const String video = Dictionary(node.get("params", Dictionary())).get("video_path", String());
-			if (String(node.get("type", String())) == "video_plane" && StudioKimyaVideo::is_converting(video)) {
-				status_label->set_text(vformat(TTR("%s is still converting. Render when it's done."), video.get_file()));
+			const String plane_video = Dictionary(node.get("params", Dictionary())).get("video_path", String());
+			if (String(node.get("type", String())) == "video_plane" && StudioKimyaVideo::is_converting(plane_video)) {
+				status_label->set_text(vformat(TTR("%s is still converting. Render when it's done."), plane_video.get_file()));
 				return;
 			}
 		}
@@ -254,6 +397,8 @@ void StudioKimyaDeliverPage::_render_pressed() {
 		duration = double(shots[single_shot].get("duration", 5.0));
 	}
 	frame_count = MAX(1, int(Math::round(duration * render_fps)));
+	const bool sound = format != "png" && from_timeline && !_audible_audio(sequence, duration).is_empty();
+	estimate_bytes = format != "png" && video_kbps > 0 ? 0.0 : _guess_bytes(format, quality_value, 0, sound ? audio_kbps : 0, yuv420, render_size, render_fps, duration);
 
 	DirAccess::make_dir_recursive_absolute(RENDERS_DIR);
 	_remove_folder(TEMP_DIR); // What an interrupted render left.
@@ -308,14 +453,41 @@ void StudioKimyaDeliverPage::_clear_live() {
 	}
 	live_path = String();
 	live_shot = Dictionary();
+	video.close();
+	video_path = String();
 }
 
 bool StudioKimyaDeliverPage::_show_frame(double p_time, String &r_problem) {
 	String path = single_shot;
 	double shot_time = p_time;
+	String kind = "shot";
 	if (from_timeline) {
-		const int index = StudioKimyaSequence::resolve(sequence, p_time, shot_time);
-		path = index >= 0 ? String(Dictionary(Array(sequence["clips"])[index]).get("shot_path", String())) : String();
+		const int index = StudioKimyaSequence::video_clip_at(sequence, p_time, shot_time);
+		const Dictionary clip = index >= 0 ? Dictionary(Array(sequence["clips"])[index]) : Dictionary();
+		kind = clip.get("kind", String());
+		path = clip.get("path", String());
+	}
+	render_backdrop->set_visible(kind != "shot");
+	render_video->set_visible(kind == "video");
+	if (kind != "shot") {
+		if (!live_path.is_empty()) {
+			_clear_live();
+		}
+		if (kind == "video") {
+			const String ogv = video_files.has(path) ? video_files[path] : String();
+			if (ogv != video_path) {
+				video.close();
+				video_path = ogv;
+				video.open(ogv);
+			}
+			if (!video.is_open()) {
+				r_problem = vformat(TTR("%s can't be played."), path);
+				return false;
+			}
+			video.show_time(shot_time);
+			render_video->set_texture(video.get_texture());
+		}
+		return true;
 	}
 	if (path != live_path) {
 		_set_live(path);
@@ -391,58 +563,76 @@ void StudioKimyaDeliverPage::_start_encode() {
 	add("1");
 	add("-i");
 	add(_globalize(String(TEMP_DIR).path_join("f%08d.png")));
-	const String audio = from_timeline ? String(sequence.get("audio_path", String())) : String();
-	const bool has_audio = !audio.is_empty() && FileAccess::exists(audio);
+	const Array heard = from_timeline ? _audible_audio(sequence, frame_count / render_fps) : Array();
+	const bool has_audio = !heard.is_empty();
 	if (has_audio) {
-		const double offset = sequence.get("audio_offset_sec", 0.0);
-		if (offset < 0.0) {
-			add("-ss"); // The music starts before the timeline does.
-			add(String::num(-offset, 3));
+		// Each clip is its own input, delayed to its start; they are then mixed and padded to the video's length.
+		String graph;
+		String mix;
+		for (int i = 0; i < heard.size(); i++) {
+			const Dictionary clip = heard[i];
+			add("-ss");
+			add(String::num(clip.get("in_sec", 0.0), 3));
+			add("-t");
+			add(String::num(clip["length"], 3));
+			add("-i");
+			add(_globalize(clip.get("path", String())));
+			const int delay = int(Math::round(double(clip.get("start_sec", 0.0)) * 1000.0));
+			graph += vformat("[%d:a:0]aresample=48000,aformat=channel_layouts=stereo,adelay=%d:all=1[a%d];", i + 1, delay, i);
+			mix += vformat("[a%d]", i);
 		}
-		add("-i");
-		add(_globalize(audio));
+		graph += mix + (heard.size() > 1 ? vformat("amix=inputs=%d:duration=longest:normalize=0,", heard.size()) : String()) + "apad[mix]";
+		add("-filter_complex");
+		add(graph);
 		add("-map");
 		add("0:v:0");
 		add("-map");
-		add("1:a:0");
-		add("-af");
-		// A later start is silence first; a short song is padded to the video's length.
-		add((offset > 0.0 ? vformat("adelay=%d:all=1,", int(Math::round(offset * 1000.0))) : String()) + "apad");
+		add("[mix]");
 	}
 	add("-t");
 	add(String::num(frame_count / render_fps, 3));
 	add("-r");
 	add(String::num(render_fps));
 	add("-pix_fmt");
-	add("yuv420p");
+	add(format == "mp4" && !yuv420 ? "yuv444p" : "yuv420p"); // OGV stays 4:2:0 for Godot's playback.
+	add("-c:v");
 	if (format == "ogv") {
-		static const char *video_q[] = { "9", "7", "5" };
-		static const char *audio_q[] = { "6", "5", "3" };
-		for (const char *arg : { "-c:v", "libtheora", "-q:v" }) {
-			add(arg);
-		}
-		add(video_q[quality]);
-		if (has_audio) {
-			add("-c:a");
-			add("libvorbis");
-			add("-q:a");
-			add(audio_q[quality]);
+		add("libtheora");
+		if (video_kbps > 0) {
+			add("-b:v");
+			add(itos(video_kbps) + "k");
+		} else {
+			add("-q:v");
+			add(itos(quality_value));
 		}
 	} else {
-		static const char *crf[] = { "16", "20", "26" };
 		static const char *speed[] = { "slow", "medium", "veryfast" };
-		add("-c:v");
 		add("libx264");
-		add("-crf");
-		add(crf[quality]);
-		add("-preset");
-		add(speed[quality]);
-		if (has_audio) {
-			add("-c:a");
-			add("aac");
-			add("-b:a");
-			add("192k");
+		if (video_kbps > 0) {
+			add("-b:v");
+			add(itos(video_kbps) + "k");
+			add("-maxrate");
+			add(itos(video_kbps) + "k");
+			add("-bufsize");
+			add(itos(video_kbps * 2) + "k");
+		} else {
+			add("-crf");
+			add(itos(quality_value));
 		}
+		add("-preset");
+		add(speed[CLAMP(quality, 0, 2)]);
+	}
+	if (has_audio) {
+		add("-c:a");
+		add(format == "ogv" ? "libvorbis" : "aac");
+		add("-b:a");
+		add(itos(audio_kbps) + "k");
+		add("-ar"); // 48 kHz stereo, so every bitrate is valid whatever the music file is.
+		add("48000");
+		add("-ac");
+		add("2");
+	}
+	if (format == "mp4") {
 		add("-movflags");
 		add("+faststart");
 	}
@@ -515,6 +705,20 @@ void StudioKimyaDeliverPage::_record(const String &p_file) {
 	record["duration_sec"] = frame_count / render_fps;
 	record["source"] = from_timeline ? String("timeline") : single_shot;
 	record["created"] = Time::get_singleton()->get_datetime_string_from_system(false, true);
+	// For the next estimates.
+	record["render_sec"] = double(OS::get_singleton()->get_ticks_msec() - started_msec) / 1000.0;
+	record["megapixels"] = double(render_size.x) * render_size.y / 1e6;
+	record["estimate_bytes"] = estimate_bytes;
+	const String path = String(RENDERS_DIR).path_join(p_file);
+	uint64_t bytes = 0;
+	if (format == "png") {
+		for (const String &file : DirAccess::get_files_at(path)) {
+			bytes += _file_size(path.path_join(file));
+		}
+	} else {
+		bytes = _file_size(path);
+	}
+	record["bytes"] = bytes;
 	history_data[p_file] = record;
 	_write_history(history_data);
 }
@@ -618,6 +822,13 @@ void StudioKimyaDeliverPage::_notification(int p_what) {
 			_render_step();
 		} else if (state == STATE_ENCODE) {
 			_encode_step();
+		} else if (is_visible_in_tree()) {
+			// The project bar can change the Output size while this tab is open.
+			estimate_poll += get_process_delta_time();
+			if (estimate_poll >= 0.5) {
+				estimate_poll = 0.0;
+				_update_estimates();
+			}
 		}
 	}
 }
@@ -666,6 +877,7 @@ StudioKimyaDeliverPage::StudioKimyaDeliverPage() {
 	_field(settings, TTR("Source"), source_option);
 	shot_option = memnew(OptionButton);
 	_field(settings, TTR("Shot"), shot_option);
+	shot_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioKimyaDeliverPage::_option_changed));
 
 	settings->add_child(memnew(HSeparator));
 	_heading(settings, TTR("Format and Encoding"));
@@ -675,15 +887,48 @@ StudioKimyaDeliverPage::StudioKimyaDeliverPage() {
 	format_option->add_item(TTR("PNG Frame Sequence"));
 	format_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioKimyaDeliverPage::_format_selected));
 	_field(settings, TTR("Format"), format_option);
-	fps_option = memnew(OptionButton);
-	_field(settings, TTR("Frame Rate"), fps_option);
+	fps_spin = memnew(SpinBox);
+	fps_spin->set_min(1);
+	fps_spin->set_max(120);
+	fps_spin->set_step(1);
+	fps_spin->set_suffix("fps");
+	fps_spin->set_value_no_signal(12);
+	fps_spin->set_tooltip_text(TTR("Any rate from 1 to 120. Animate on Ns counts frames at this rate."));
+	_field(settings, TTR("Frame Rate"), fps_spin);
 	quality_option = memnew(OptionButton);
 	quality_option->add_item(TTR("High"));
 	quality_option->add_item(TTR("Medium"));
 	quality_option->add_item(TTR("Draft"));
 	_field(settings, TTR("Quality"), quality_option);
+	quality_spin = memnew(SpinBox);
+	quality_spin->set_min(0);
+	quality_spin->set_step(1);
+	quality_value_label = _field(settings, TTR("CRF"), quality_spin);
+	bitrate_spin = memnew(SpinBox);
+	bitrate_spin->set_min(0);
+	bitrate_spin->set_max(200000);
+	bitrate_spin->set_step(100);
+	bitrate_spin->set_suffix("kbps");
+	bitrate_spin->set_tooltip_text(TTR("A target video bitrate instead of the quality value. 0 is off."));
+	_field(settings, TTR("Target Bitrate"), bitrate_spin);
+	audio_option = memnew(OptionButton);
+	for (const int rate : { 128, 192, 320 }) {
+		audio_option->add_item(vformat("%dk", rate), rate);
+	}
+	audio_option->select(1);
+	_field(settings, TTR("Audio Bitrate"), audio_option);
+	yuv_check = memnew(CheckBox);
+	yuv_check->set_text(TTR("YUV420p (plays everywhere)"));
+	yuv_check->set_pressed_no_signal(true);
+	yuv_check->set_tooltip_text(TTR("MP4 only. Off keeps full colour resolution (yuv444p), which many players and sites can't show."));
+	_field(settings, TTR("Compatibility"), yuv_check);
 	size_label = memnew(Label);
 	_field(settings, TTR("Size"), size_label);
+	estimate_time_label = memnew(Label);
+	estimate_time_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	_field(settings, TTR("Est. Render Time"), estimate_time_label);
+	estimate_size_label = memnew(Label);
+	_field(settings, TTR("Est. File Size"), estimate_size_label);
 
 	note_label = memnew(Label);
 	note_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
@@ -760,6 +1005,19 @@ StudioKimyaDeliverPage::StudioKimyaDeliverPage() {
 	add_child(render_view);
 	render_camera = memnew(Camera3D);
 	render_view->add_child(render_camera);
+	CanvasLayer *overlay = memnew(CanvasLayer);
+	render_view->add_child(overlay);
+	render_backdrop = memnew(ColorRect);
+	render_backdrop->set_color(Color(0, 0, 0));
+	render_backdrop->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT);
+	render_backdrop->hide();
+	overlay->add_child(render_backdrop);
+	render_video = memnew(TextureRect);
+	render_video->set_expand_mode(TextureRect::EXPAND_IGNORE_SIZE);
+	render_video->set_stretch_mode(TextureRect::STRETCH_KEEP_ASPECT_CENTERED);
+	render_video->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT);
+	render_video->hide();
+	overlay->add_child(render_video);
 	default_environment.instantiate();
 	default_environment->set_background(Environment::BG_COLOR);
 	default_environment->set_bg_color(Color(0.18, 0.2, 0.24));
@@ -774,7 +1032,14 @@ StudioKimyaDeliverPage::StudioKimyaDeliverPage() {
 	render_sun->set_shadow(true);
 	render_view->add_child(render_sun);
 
-	_refresh_fps();
+	// Connected once every control the estimates read exists.
+	quality_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioKimyaDeliverPage::_quality_selected));
+	audio_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioKimyaDeliverPage::_option_changed));
+	fps_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioKimyaDeliverPage::_number_changed));
+	quality_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioKimyaDeliverPage::_number_changed));
+	bitrate_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioKimyaDeliverPage::_number_changed));
+	yuv_check->connect(SceneStringName(pressed), callable_mp(this, &StudioKimyaDeliverPage::_update_estimates));
+	_apply_quality_preset();
 	_update_controls();
 	set_process(true);
 }

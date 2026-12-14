@@ -233,6 +233,8 @@ Node type `video_plane` (0 inputs, one output): a video on a quad, wired into Me
 
 ## Timeline page (Phase 5)
 
+Schema 1 and the single clip row described here were replaced in Phase 8B (see "Phase 8B, multi-track Timeline").
+
 ### `res://data/kimya_timeline.json`
 
 ```json
@@ -291,7 +293,7 @@ Node type `video_plane` (0 inputs, one output): a video on a quad, wired into Me
 ### Deliver page
 
 - **Source:** Full Timeline Sequence (every clip in order, with the Timeline's music) or Single Shot (silent). Deliver renders the saved files and says so when Nodes or Timeline has unsaved edits.
-- **Format:** Shika Studio Cutscene (`.ogv`, Theora + Vorbis, 12 / 24 / 30 fps), Music Video Master (`.mp4`, H.264 + AAC, 24 / 30 / 60 fps), PNG Frame Sequence (12 / 24 / 30 / 60). Quality High / Medium / Draft: Theora q 9 / 7 / 5, Vorbis q 6 / 5 / 3; x264 CRF 16 / 20 / 26 with presets slow / medium / veryfast, AAC 192k. The size is the project bar's Output; the format and frame rate start at the project's each time the tab opens.
+- **Format:** Shika Studio Cutscene (`.ogv`, Theora + Vorbis), Music Video Master (`.mp4`, H.264 + AAC), PNG Frame Sequence. The size is the project bar's Output; the format and frame rate start at the project's each time the tab opens. Encoding settings: see "Phase 8A, Deliver controls".
 - **Rendering:** a hidden SubViewport (its own 3D world) at the output size. One frame per editor frame: apply the shot at `frame / fps`, draw once, read the image on the next frame, save `res://renders/.tmp_frames/f%08d.png` (the folder has `.gdignore`). The view is the render camera holder's pose and FOV, as in the Timeline preview. With no Light node a default sun lights the shot; with no environment a default grey one is used, which may differ slightly from the viewer's. A shot without a Render node or a wired camera stops the render. A video still converting refuses to start.
 - **Encoding:** FFmpeg through `StudioKimyaFFmpeg` (the shared non-blocking pipe helper in `studio_kimya_video.{h,cpp}`), with progress from `-progress`. The music is delayed (`adelay`) by a positive `audio_offset_sec` or trimmed (`-ss`) by a negative one, padded, and cut to the video's length. It writes `<name>.part.<ext>` and renames it when done; the frames are then deleted. PNG output moves the frames to `res://renders/<name>_frames/`.
 - Names are `timeline_<date>_<time>` or `<shot>_<date>_<time>`. Progress shows the frame, elapsed and remaining time; **Cancel** stops either stage and deletes the temporary files. A render keeps going with the tab hidden; the editor window must not be minimised.
@@ -309,6 +311,124 @@ Node type `video_plane` (0 inputs, one output): a video on a quad, wired into Me
 
 - Every edit (clips added, deleted, moved, trimmed, split, markers, audio file, offset, BPM, snap) is an undo step; a whole drag is one. Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z; 100 steps. The history survives a reload that changes nothing (Save All, then back to the tab).
 - **Split at Playhead** (S or Ctrl+B): the clip under the playhead becomes two (the second gets a new ID, same shot), refused within `MIN_CLIP` of a cut. The shot file is untouched.
+
+## Phase 8A
+
+### Spacebar
+
+- **Space** plays / pauses on Nodes and Timeline (`StudioUI::space_plays`, `studio_editor_plugin.{h,cpp}`). It does nothing while a text or numeric field (`LineEdit`, `TextEdit`, `SpinBox`, `CodeEdit`) has the keyboard, while a dialog is open over the editor, or while another editor dock has the focus. While the right button flies the Nodes camera it is swallowed without playing. The key is consumed, so a focused button isn't clicked too.
+
+### Animation keyframes
+
+A Character node's `animation` can change over a shot. `params.animation` stays as the animation before the first key, so older shots are unchanged.
+
+```json
+"keyframes": { "animation": [
+	{ "t": 2.0, "v": "walk", "interp": "stepped", "restart_frame": true },
+	{ "t": 4.5, "v": "attack", "interp": "stepped", "restart_frame": true }
+] }
+```
+
+- It is the only keyed value that is a string. `interp` is always `stepped`. `restart_frame` (default true) starts the frames over at that key; off, they run on from the last key that restarted them (or the shot's start).
+- `StudioKimyaGraph::animation_at()` is the one place that reads it: the last key at or before the node's quantized time (Animate on Ns), and the seconds since the restart, which drive `StudioScene3D::character_frame`. A held `frame` (0+) uses the keyed animation's cells.
+- Inspector: the diamond beside **Animation**; choosing an animation keys it when Auto Key is on or keys exist. At a key, **Restart frames at this key**.
+- The keys show on the Nodes timeline (with their names) and in the curve drawer as **Animation**, where they move in time and can be deleted.
+
+### Deliver controls
+
+- **Frame Rate:** any whole number from 1 to 120, for all three formats. Animate on Ns counts frames at the render's rate, not the project's.
+- **Quality:** High / Medium / Draft fill **CRF** (16 / 20 / 26) for `.mp4` or **Theora Quality** (9 / 7 / 5) for `.ogv`, which can then be changed. The preset also picks the x264 speed (slow / medium / veryfast).
+- **Target Bitrate** (kbps, 0 = off) replaces the quality value (`-b:v`; `.mp4` also `-maxrate` / `-bufsize`).
+- **Audio Bitrate:** 128k / 192k (default) / 320k for both formats, resampled to 48 kHz stereo.
+- **YUV420p** (`.mp4` only, on by default); off writes `yuv444p`. `.ogv` is always 4:2:0.
+- **Estimates:** render time and file size update when the source, shot, format, frame rate, quality or Output size change. They are guesses (rough defaults), corrected by up to five past renders of the same format through `res://renders/kimya_renders.json`, which now also stores `render_sec`, `megapixels`, `bytes` and `estimate_bytes`. With a target bitrate the size follows from the bitrate.
+
+## Phase 8B
+
+### Playback FPS
+The project bar's "Output:" label is now **Playback FPS:**, with a 1 to 120 box before the preset menu. It and the size save to `res://data/kimya_project.json` at once, keeping the preset and format; choosing a preset sets its own fps. Nodes and Timeline update immediately. Keyframes are in seconds, so fps changes smoothness and frame numbers, not speed.
+
+### Multi-track Timeline
+`res://data/kimya_timeline.json`, schema 2:
+
+```json
+{
+	"schema_version": 2,
+	"bpm": 120.0,
+	"snap_to_beats": true,
+	"beat_markers": [0.0, 0.5],
+	"tracks": [ { "id": "v1", "type": "video", "name": "V1", "mute": false, "solo": false },
+		{ "id": "a1", "type": "audio", "name": "Music", "mute": false, "solo": false } ],
+	"clips": [ { "id": "clip_1", "track": "v1", "kind": "shot", "path": "res://shots/kv_shot_01.json", "start_sec": 0.0, "in_sec": 0.0, "out_sec": 5.0 } ]
+}
+```
+
+- `kind` is `shot`, `video` (video tracks) or `audio` (audio tracks); `source_sec` is a media file's length. Clips on a track never overlap; gaps are allowed and are black.
+- A schema 1 file is read onto V1 (in order) and a "Music" track; the first save keeps the old file as `res://data/kimya_timeline.v1.bak.json`.
+- Video tracks are listed top first: the first audible one with a clip is the picture. Mute wins over Solo; Solo silences or hides the other tracks of the same type.
+- Track headers: name (double-click renames), **M**, **S**. **+ Video Track** (added on top), **+ Audio Track**. Only an empty track can be deleted, and one of each type stays. The wheel over the headers scrolls the tracks.
+- Drag a clip along its track or to another of the same type; drag either edge to trim. Edges snap to clips, the playhead, beats, else whole frames. A drop, trim, paste or add over a clip overwrites what it covers (trim or split).
+- Right-click: Add Shot, New Shot Clip, Add Audio, Split, Cut, Copy, Paste, Duplicate, Delete, Extract Audio (video clips), tracks. Keys: Space, M, Delete, S / Ctrl+B, Ctrl+C / X / V / D, undo and redo.
+
+### Shots from the Timeline
+- **+ New Shot Clip** writes `res://shots/<id>.json` (Camera, Sun, Merge, Render) and places it on the selected video track.
+- Trimming a shot clip sets the shot's duration to the longest out point of that shot's clips (saved at once unless the shot already has unsaved edits). Overwrite, split and delete leave it; keyframes are never removed. Undo restores it.
+- Double-clicking a shot clip opens it in Nodes. There, playback plays the audible audio tracks over that clip's window, in step with the playhead (the opened clip, else the shot's first).
+
+### Drag-and-drop and audio extraction
+- While Studio is shown, OS files dropped on the Timeline become clips at that track and time (video, audio); on Nodes they become a VideoPlane (video) or Asset (`.glb`, image) node. Files from outside are copied to `res://assets/imported/media/`. Drops elsewhere reach the editor's usual import.
+- An Asset node's `source` may now be a `.png`, `.jpg` or `.webp`: a Sprite3D 2 m tall.
+- **Extract Audio** (video clip) and **Add Audio to Timeline** (VideoPlane inspector) write `res://assets/audio/<name>_<hash>.wav` with FFmpeg (the editor waits) and put it on an audio track with room.
+
+### Deliver
+The full timeline renders up to the last video-track clip: gaps black, video clips from their converted `.ogv` (converted before the render can start). Audible audio clips are each delayed to their start and mixed (`amix`, not normalised). Single Shot stays silent.
+
+## Phase 8C
+
+### Panels and layout
+`studio_kimya_dock.{h,cpp}` (`StudioKimyaDock`). Nodes panels: `viewport`, `outliner`, `inspector`, `curves`, `graph` in slots `center`, `side_top`, `side_bottom`, `lower_a`, `lower_b`. Timeline panels: `preview`, `inspector`, `tracks` in slots `top_left`, `top_right`, `bottom`. The Nodes keyframe strip and the toolbars stay fixed; the track headers and lanes are bordered separately but move as one panel.
+
+- Every slot has a border; the one last clicked or focused has a 2 px blue one.
+- Drag a tab onto another panel's body to swap, or onto its header to stack. Empty slots collapse and show again while dragging.
+- **Curves** and **Hide Graph** hide or show those panels. **Reset Layout** (top bar) restores both pages' panels; divider positions stay in the editor's project metadata.
+
+`res://data/kimya_layout.json`, written on every change:
+
+```json
+{
+	"schema_version": 1,
+	"pages": {
+		"nodes": {
+			"slots": { "center": { "tabs": ["viewport"], "active": "viewport" }, "side_top": { "tabs": ["outliner"], "active": "outliner" } },
+			"hidden": ["curves"]
+		}
+	}
+}
+```
+
+Panels or slots the file leaves out go to their default places.
+
+### Viewer margin HUD (Nodes)
+In the margins beside the output frame: left Select, Move, Rotate, Scale, Frame, Camera View; right key position / rotation / scale / all, previous and next key, Auto Key. A side hides when its margin is narrower than its buttons. Subtitles and balloons stay inside the frame.
+
+### Autosave
+Editor Settings > Kimya > Autosave Interval (`kimya/autosave_interval_sec`, default 60, 0 off). Unsaved shot and timeline edits are copied into `res://data/.autosave/` (skipped while the left mouse button is down). Save All clears it.
+
+`res://data/.autosave/manifest.json`:
+
+```json
+{
+	"schema_version": 1,
+	"saved_at_unix": 1797300000,
+	"entries": [ { "kind": "shot", "source": "res://shots/kv_shot_01.json", "snapshot": "res://data/.autosave/shots__kv_shot_01.json", "saved_at_unix": 1797300000, "source_modified_unix": 1797299000 } ]
+}
+```
+
+The first time Studio is shown, snapshots newer than their source files bring up **Restore Autosave** / **Discard** / **Ask Later**; autosave waits for the answer. Restoring keeps each replaced file as `<snapshot>.before_restore`.
+
+### VideoPlane sizing and framing
+- **Match Video Resolution** (inspector, trim dialog): width = video pixels / 1000 (1920 px = 1.92 m) and an uneven scale is made even. The height always follows the video's shape.
+- **Frame Camera in Front of Video** (outliner, graph and viewer right-click on a selected VideoPlane): the shot's camera is put square to the plane, at the distance where the video fills the frame (another aspect is cropped). Position and rotation are written under the Auto Key rules; camera moves can override them.
 
 ## Branch rules
 

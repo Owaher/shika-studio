@@ -98,6 +98,35 @@ static String _read_pipe(const Ref<FileAccess> &p_pipe) {
 	return String::utf8((const char *)buffer.ptr(), read);
 }
 
+String StudioKimyaVideo::extract_audio(const String &p_source, String &r_error) {
+	r_error = String();
+	if (!FileAccess::exists(p_source)) {
+		r_error = vformat(TTR("%s doesn't exist."), p_source);
+		return String();
+	}
+	const String stamp = p_source + "|" + String::num_uint64(FileAccess::get_modified_time(p_source));
+	const String target = String("res://assets/audio").path_join(p_source.get_file().get_basename() + "_" + String::num_uint64(stamp.hash(), 16) + ".wav");
+	if (FileAccess::exists(target)) {
+		return target;
+	}
+	DirAccess::make_dir_recursive_absolute("res://assets/audio");
+	ProjectSettings *project = ProjectSettings::get_singleton();
+	List<String> args;
+	for (const String &arg : { String("-y"), String("-hide_banner"), String("-loglevel"), String("error"), String("-i"), project->globalize_path(p_source),
+				 String("-vn"), String("-c:a"), String("pcm_s16le"), project->globalize_path(target) }) {
+		args.push_back(arg);
+	}
+	String output;
+	int exit_code = -1;
+	const Error err = OS::get_singleton()->execute(StudioKimyaFFmpeg::get_executable(), args, &output, &exit_code, true);
+	if (err != OK || exit_code != 0 || !FileAccess::exists(target)) {
+		DirAccess::remove_absolute(target);
+		r_error = err != OK ? String(TTR("FFmpeg couldn't be started (on PATH, or Editor Settings > Kimya > FFmpeg Path).")) : vformat(TTR("No audio could be taken from %s. %s"), p_source.get_file(), output.strip_edges().right(200));
+		return String();
+	}
+	return target;
+}
+
 String StudioKimyaFFmpeg::get_executable() {
 	const String path = EditorSettings::get_singleton() ? String(EDITOR_GET(SETTING_FFMPEG)) : String();
 	return path.is_empty() ? String("ffmpeg") : path;
@@ -325,6 +354,11 @@ double StudioKimyaVideoDecoder::get_length() const {
 	return playback.is_valid() ? MAX(0.0, double(playback->get_length())) : 0.0;
 }
 
+Size2i StudioKimyaVideoDecoder::get_size() const {
+	const Ref<Texture2D> texture = get_texture();
+	return texture.is_valid() ? Size2i(texture->get_width(), texture->get_height()) : Size2i();
+}
+
 Ref<Texture2D> StudioKimyaVideoDecoder::get_texture() const {
 	return playback.is_valid() ? Ref<Texture2D>(playback->get_texture()) : Ref<Texture2D>();
 }
@@ -504,6 +538,20 @@ void StudioKimyaVideoTrimDialog::_open_video() {
 		status_label->set_text(problem);
 	}
 	status_label->set_visible(!status_label->get_text().is_empty());
+}
+
+// The node does the work ("match_resolution"); the width box follows it.
+void StudioKimyaVideoTrimDialog::_match_resolution_pressed() {
+	const Size2i pixels = video.get_size();
+	if (pixels.x <= 0) {
+		status_label->set_text(TTR("The video's size isn't known yet (still converting?)."));
+		return;
+	}
+	values["width_m"] = pixels.x / 1000.0;
+	width_spin->set_value_no_signal(pixels.x / 1000.0);
+	edit_callback.call("match_resolution", true);
+	status_label->set_text(vformat(TTR("%d x %d px: the plane is %s x %s m."), pixels.x, pixels.y, String::num(pixels.x / 1000.0, 3), String::num(pixels.y / 1000.0, 3)));
+	_refresh();
 }
 
 void StudioKimyaVideoTrimDialog::_refresh() {
@@ -706,6 +754,11 @@ StudioKimyaVideoTrimDialog::StudioKimyaVideoTrimDialog() {
 		billboard_option->set_item_metadata(i, modes[i]);
 	}
 	_row(framing, TTR("Billboard"), billboard_option);
+	Button *match = memnew(Button);
+	match->set_text(TTR("Match Video Resolution"));
+	match->set_tooltip_text(TTR("Sizes the plane from the video's pixels (1000 px = 1 m) and makes its scale even, so nothing is stretched."));
+	match->connect(SceneStringName(pressed), callable_mp(this, &StudioKimyaVideoTrimDialog::_match_resolution_pressed));
+	framing->add_child(match);
 
 	VBoxContainer *appearance = _section(box, TTR("Appearance"));
 	opacity_spin = _spin(0, 1, 0.01);

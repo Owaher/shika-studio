@@ -35,6 +35,7 @@
 
 class Button;
 class ConfirmationDialog;
+class Timer;
 class Control;
 class HSplitContainer;
 class Label;
@@ -73,6 +74,10 @@ PanelContainer *frame(Control *p_content);
 HSplitContainer *make_columns();
 // Red text for a Delete button (including a ConfirmationDialog's OK button that deletes).
 void style_delete_button(Button *p_button);
+// Kimya: the Studio's root control, and whether Space may play / pause p_page: the page is shown, no text or number
+// field has the keyboard, no dialog is open over the editor, and the focus isn't in another editor dock.
+void set_studio_root(const Control *p_root);
+bool space_plays(const Control *p_page);
 } // namespace StudioUI
 
 // The installment folders "Initialize Installment" creates (shown in Database > Raw Assets).
@@ -187,6 +192,7 @@ class StudioEditorPlugin : public EditorPlugin {
 	Button *initialize_button = nullptr;
 	HBoxContainer *kimya_output_box = nullptr;
 	OptionButton *kimya_preset_option = nullptr;
+	SpinBox *kimya_fps_spin = nullptr; // Playback FPS.
 	SpinBox *kimya_width_spin = nullptr;
 	SpinBox *kimya_height_spin = nullptr;
 
@@ -239,7 +245,26 @@ class StudioEditorPlugin : public EditorPlugin {
 	void _sfx_toggled(bool p_pressed);
 	void _apply_studio_docks();
 	void _apply_studio_chrome(); // Kimya
-	void _open_shot_from_timeline(const String &p_path); // Kimya
+	void _open_shot_from_timeline(const String &p_path, const String &p_clip_id); // Kimya
+	// Kimya: while Studio is shown, files dropped from the OS go to the Timeline or Nodes page under the mouse;
+	// anywhere else they reach the editor's own handler, which is held here meanwhile.
+	Vector<Callable> editor_drop_handlers;
+	void _hook_file_drop();
+	void _unhook_file_drop();
+	void _files_dropped(const Vector<String> &p_files);
+	// Kimya: autosave. It waits until the recovery question (asked the first time Studio is shown) is answered.
+	Timer *autosave_timer = nullptr;
+	ConfirmationDialog *autosave_dialog = nullptr;
+	Array autosave_found;
+	bool autosave_held = true;
+	bool autosave_checked = false;
+	bool autosave_warned = false;
+	double autosave_elapsed = 0.0;
+	void _autosave_tick();
+	void _check_autosave();
+	void _restore_autosave();
+	void _autosave_action(const String &p_action);
+	void _reset_kimya_layout(); // Nodes and Timeline panels back to their places.
 	void _import_from_project(); // Kimya
 	void _project_imported(); // Kimya
 	bool _kimya_has_unsaved() const; // Kimya: the Nodes or Timeline tab, for Deliver.
@@ -250,7 +275,8 @@ class StudioEditorPlugin : public EditorPlugin {
 	void _installment_id_submitted(const String &p_text);
 	void _initialize_kimya_project(); // Kimya
 	void _kimya_preset_selected(int p_index); // Kimya
-	void _kimya_size_changed(double p_value); // Kimya
+	void _kimya_size_changed(double p_value); // Kimya: the size or the Playback FPS.
+	void _write_kimya_output(const Dictionary &p_output); // Kimya: saves it and updates Nodes and Timeline.
 	void _open_dialogue(const String &p_key);
 	void _edit_event_from_trigger(const String &p_event_id, const String &p_legacy_dialogue);
 

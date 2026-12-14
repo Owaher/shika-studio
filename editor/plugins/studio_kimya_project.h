@@ -77,4 +77,18 @@ Array scan_project(const String &p_dir, String &r_error);
 // res://assets/imported/<project>/<its path> and the text rewritten. IDs already here are skipped unless
 // p_replace. One line per item (and per problem) goes into r_report. Returns how many were imported.
 int import_items(const String &p_dir, const Array &p_items, bool p_replace, PackedStringArray &r_report);
+// A file dropped from the OS, as a res:// path: files already in the project are used in place, others are copied
+// to res://assets/imported/media (an identical copy is reused). "" with r_error when it can't be copied.
+String import_media(const String &p_file, String &r_error);
+
+// Autosave (see KIMYA_SPEC.md, "Autosave"): copies of unsaved files with a manifest.json, in a folder the editor
+// doesn't scan.
+inline constexpr const char *AUTOSAVE_DIR = "res://data/.autosave";
+// Replaces the snapshots with p_entries [{kind: "shot" | "timeline", source, data}]; an empty list clears them.
+String write_autosave(const Array &p_entries);
+// The manifest's entries whose snapshot is newer than the file it copies.
+Array read_autosave();
+// Copies each entry's snapshot over its source, keeping what was there as <snapshot>.before_restore.
+String restore_autosave(const Array &p_entries);
+void clear_autosave(); // Removes the snapshots and the manifest; the .before_restore copies stay.
 } // namespace StudioKimyaProject

@@ -100,6 +100,13 @@ void set_key(Dictionary &r_node, const String &p_param, double p_time, const Var
 bool remove_key(Dictionary &r_node, const String &p_param, double p_time);
 void sort_keys(Array &r_keys);
 
+// A Character node's "animation" is the one keyed parameter that holds a string: its keys are always "stepped" and
+// may hold restart_frame (default true: the frames start over at that key).
+inline constexpr const char *ANIMATION_PARAM = "animation";
+// The animation at p_time: the last key at or before it, else params.animation. r_elapsed gets the seconds since
+// the last key that restarted the frames (since the shot's start when none did).
+String animation_at(const Dictionary &p_node, double p_time, double p_fps, double &r_elapsed);
+
 // Evaluation.
 // Animate on Ns: floor(t * fps / N) * N / fps when N > 1, else t.
 double quantize_time(double p_time, double p_fps, int p_animate_on_n);
