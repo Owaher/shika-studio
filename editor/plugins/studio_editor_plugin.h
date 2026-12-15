@@ -312,6 +312,10 @@ class StudioEditorPlugin : public EditorPlugin {
 	void _write_kimya_output(const Dictionary &p_output); // Kimya: saves it and updates Nodes and Timeline.
 	void _open_dialogue(const String &p_key);
 	void _edit_event_from_trigger(const String &p_event_id, const String &p_legacy_dialogue);
+	void _distraction_free_mode_changed(bool p_enabled);
+
+protected:
+	void _notification(int p_what);
 
 public:
 	virtual String get_plugin_name() const override { return TTRC("Studio"); }
