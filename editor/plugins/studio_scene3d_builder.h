@@ -33,6 +33,13 @@ bool is_3d(const Dictionary &p_scene);
 bool is_box_kind(const String &p_kind);
 // Phase 2: a prop_3d with no prop_id that keeps its own parts in "prop" ({pivot_preset, has_collision, parts}).
 bool has_inline_prop(const Dictionary &p_object);
+// Sprite Media (Add Media > Sprite Media): a "sprite_2d" with "media_type": "sprite". Its sheet is cut into
+// "media_hframes" x "media_vframes" cells, "media_frames" picks the cells to play ("0-3, 6"; empty: all of
+// them), "media_fps" and "media_loop" run them. Other sprites are static images.
+bool is_sprite_media(const Dictionary &p_object);
+void apply_sprite_media_defaults(Dictionary &r_object);
+// The cells "media_frames" names, each clamped to the sheet; every cell when it is empty or names none.
+Vector<int> sprite_media_cells(const Dictionary &p_object);
 // The facing a character sheet draws for an object's "facing": the RPG sheet has all four (default down),
 // a side scroll sheet only left (mirrored) and right.
 String sheet_facing(const Dictionary &p_object, bool p_rpg);

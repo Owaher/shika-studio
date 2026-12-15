@@ -1032,6 +1032,10 @@ void StudioEditorPlugin::_pin_bars_toggled(bool p_pressed) {
 }
 
 void StudioEditorPlugin::_reset_layout_pressed() {
+	reset_layout_dialog->popup_centered(Size2(420, 0) * EDSCALE); // Nothing changes until it is confirmed.
+}
+
+void StudioEditorPlugin::_reset_layout_confirmed() {
 	StudioDockCanvas::reset_visible_layouts();
 }
 
@@ -1362,6 +1366,12 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	reset_layout_button->set_tooltip_text(TTRC("Put this tab's sub-windows back to their default positions and sizes."));
 	reset_layout_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEditorPlugin::_reset_layout_pressed));
 	nav_bar->add_child(reset_layout_button);
+	reset_layout_dialog = memnew(ConfirmationDialog);
+	reset_layout_dialog->set_title(TTRC("Reset Layout"));
+	reset_layout_dialog->set_text(TTRC("Reset this tab's sub-windows to their default positions and sizes?\nYour custom dock arrangement will be lost."));
+	reset_layout_dialog->set_ok_button_text(TTRC("Reset Layout"));
+	reset_layout_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioEditorPlugin::_reset_layout_confirmed));
+	main_vbox->add_child(reset_layout_dialog);
 
 	// "Godot Advanced": one popup for Godot's own menus, workspaces, bottom docks and settings.
 	advanced_button = memnew(Button);

@@ -479,7 +479,12 @@ void StudioPropLibrary::_populate_blueprint(const Dictionary &p_prop) {
 	updating_blueprint = true;
 	model_path_label->set_text(String(p_prop.get("model_path", "")));
 	model_name_edit->set_text(String(p_prop.get("name", "")));
-	model_tags_edit->set_text(String(", ").join(PackedStringArray(Array(p_prop.get("tags", Array())))));
+	const Array tag_array = p_prop.get("tags", Array());
+	PackedStringArray tag_list;
+	for (int i = 0; i < tag_array.size(); i++) {
+		tag_list.push_back(String(tag_array[i]));
+	}
+	model_tags_edit->set_text(String(", ").join(tag_list));
 	const Array scale = p_prop.get("base_scale", Array());
 	for (int axis = 0; axis < 3; axis++) {
 		scale_spin[axis]->set_value_no_signal(axis < scale.size() ? double(scale[axis]) : 1.0);
@@ -582,7 +587,12 @@ void StudioPropLibrary::_name_tags_committed() {
 	}
 	Dictionary prop = StudioPropBuilder::read_prop(entry->path);
 	const String name = model_name_edit->get_text().strip_edges();
-	const String stored_tags = String(", ").join(PackedStringArray(Array(prop.get("tags", Array()))));
+	const Array stored_array = prop.get("tags", Array());
+	PackedStringArray stored_list;
+	for (int i = 0; i < stored_array.size(); i++) {
+		stored_list.push_back(String(stored_array[i]));
+	}
+	const String stored_tags = String(", ").join(stored_list);
 	if ((name.is_empty() || name == String(prop.get("name", ""))) && model_tags_edit->get_text().strip_edges() == stored_tags) {
 		return; // Focus left the field without a change.
 	}

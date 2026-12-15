@@ -1309,3 +1309,12 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - Problem Checker: warnings for a missing model (placed props and blueprints).
 - Smoke test: `_check_glb_prop()`. STUDIO_SPEC.md: "3D model props".
 - Next: user compiles (scons), imports a .glb and a .gltf, edits the blueprint, places the prop (palette drag, gizmos, Snap to Floor, Transform Prop), walks into it in Play, and runs `smoke_cli.gd` on a scratch copy of the RM project.
+
+## 3D viewport shortcuts, Add Media / Sprite Media, Shift-scaling (C++ not compiled yet)
+- `StudioScene3DEditor`: `E` Move (`M` kept), `R` Rotate, `T` Scale, `G` Focus Selected, `F` 3D Viewport Fullscreen (maximizes the viewport dock window, hides all outlines, restores the user's state on exit), backtick toggles Outlines (selection box plus every `studio_helper` line mesh from the builder). Toolbar labels and tooltips updated; the hierarchy menu says Focus (G).
+- Reset Layout asks first (`ConfirmationDialog` in `StudioEditorPlugin`).
+- `StudioGizmo3D`: holding Shift while dragging a Scale handle scales X, Y and Z together (`_drag(..., p_uniform)`).
+- Add Sprite (2D Cutout) is now **Add Media** (Static Image, Sprite Media). Sprite Media: `sprite_2d` + `media_type` / `media_hframes` / `media_vframes` / `media_frames` / `media_fps` / `media_loop`; new `StudioSpriteMedia` and `runtime/core/sprite_media.gd`; inspector rows appear only for Sprite Media.
+- **Pixel Size (m)** removed from the inspector and from new objects (0.01 m per pixel baseline; legacy `pixel_size` is still read).
+- Smoke test: `_check_sprite_media()`. STUDIO_SPEC.md updated. The prop-viewport (Assets / Prop Library) `F` frame key is unchanged.
+- Next: user compiles (scons), then tries the shortcuts (including text fields and right-click flight with E), fullscreen and the Outlines key, Reset Layout's dialog, a Sprite Media sheet in the viewport, Event Previewer and Play tab, Shift-scaling on a sprite and a prop, and runs `smoke_cli.gd` on a scratch copy of the RM project.
