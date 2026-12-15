@@ -40,9 +40,11 @@
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
 #include "editor/plugins/studio_dialogue_boxes.h"
+#include "editor/plugins/studio_rm_glossy_screen.h" // rm-studio only.
 #include "editor/plugins/studio_ui_fx.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/plugins/studio_folder_tree.h"
+#include "editor/plugins/studio_dock_window.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/audio/audio_stream_player.h"
 #include "scene/gui/button.h"
@@ -1333,6 +1335,7 @@ void StudioDialogueEditor::_apply_box(const String &p_id, int p_line_number) {
 	}
 	const String id = p_id.is_empty() ? String(StudioDialogueBoxes::DEFAULT_ID) : p_id.to_upper();
 	dialogue_box_panel->add_theme_style_override(SceneStringName(panel), StudioDialogueBoxes::style_for(id, box_default_style, EDSCALE));
+	StudioRmGlossyScreen::apply(dialogue_box_panel, id, EDSCALE); // rm-studio only: the RM glossy screen (RM_SCREEN and glossy boxes).
 	if (p_line_number <= 0) {
 		return;
 	}
@@ -1990,14 +1993,16 @@ void StudioDialogueEditor::open_or_prepare(const String &p_key) {
 }
 
 StudioDialogueEditor::StudioDialogueEditor() {
-	// Three framed columns with draggable splits, so the side columns can be narrowed for the script.
-	HSplitContainer *columns = StudioUI::make_columns();
-	add_child(columns);
+	// Three FL Studio-style sub-windows (studio_dock_window.h): the Dialogues Browser, the Dialogue Tree /
+	// Editor and the Line & Choice Inspector.
+	dock_canvas = memnew(StudioDockCanvas);
+	dock_canvas->set_page_id("dialogue");
+	add_child(dock_canvas);
 
 	// Left column: dialogue browser and the Quick Access outline.
 	VBoxContainer *left = memnew(VBoxContainer);
 	left->set_custom_minimum_size(Size2(180, 0) * EDSCALE);
-	columns->add_child(StudioUI::frame(left));
+	dock_canvas->add_window("browser", TTR("Dialogues Browser"), StudioUI::frame(left), Rect2(0, 0, 0.2, 1), Size2(180, 140));
 
 	Label *list_heading = memnew(Label);
 	list_heading->set_text(TTRC("Dialogues"));
@@ -2055,7 +2060,7 @@ StudioDialogueEditor::StudioDialogueEditor() {
 	VBoxContainer *center = memnew(VBoxContainer);
 	center->set_h_size_flags(SIZE_EXPAND_FILL);
 	center->set_stretch_ratio(2);
-	columns->add_child(StudioUI::frame(center));
+	dock_canvas->add_window("editor", TTR("Dialogue Tree / Editor"), StudioUI::frame(center), Rect2(0.2, 0, 0.45, 1), Size2(320, 220));
 	editor_column = center;
 
 	GridContainer *info = memnew(GridContainer);
@@ -2119,7 +2124,7 @@ StudioDialogueEditor::StudioDialogueEditor() {
 	// Right column: live MZ-style dialogue box.
 	VBoxContainer *right = memnew(VBoxContainer);
 	right->set_h_size_flags(SIZE_EXPAND_FILL);
-	columns->add_child(StudioUI::frame(right));
+	dock_canvas->add_window("inspector", TTR("Line & Choice Inspector"), StudioUI::frame(right), Rect2(0.65, 0, 0.35, 1), Size2(240, 200));
 
 	Label *preview_heading = memnew(Label);
 	preview_heading->set_text(TTRC("Preview"));

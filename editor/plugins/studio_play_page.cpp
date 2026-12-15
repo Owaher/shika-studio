@@ -47,6 +47,7 @@
 #include "editor/plugins/studio_cutscenes_page.h"
 #include "editor/plugins/studio_database_page.h"
 #include "editor/plugins/studio_dialogue_boxes.h"
+#include "editor/plugins/studio_rm_glossy_screen.h" // rm-studio only.
 #include "editor/plugins/studio_ui_fx.h"
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioDoors.
@@ -54,6 +55,8 @@
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc: presets for ambience walkers and prop NPCs.
 #include "editor/plugins/studio_prop_pages.h"
 #include "editor/plugins/studio_prop_viewport.h"
+#include "editor/plugins/studio_rm_events.h" // rm-studio only.
+#include "editor/plugins/studio_rm_gizmos.h" // rm-studio only: inline rm_cmd on triggers.
 #include "editor/plugins/studio_screen_layer.h"
 #include "editor/plugins/studio_canvas_fx.h"
 #include "scene/3d/camera_3d.h"
@@ -269,7 +272,7 @@ static String _event_cmd(const Array &p_commands, int p_index) {
 }
 
 static bool _is_event_block_head(const String &p_cmd) {
-	return p_cmd == "if" || p_cmd == "choice" || p_cmd == "random_branch";
+	return StudioRmEvents::is_if_head(p_cmd) || p_cmd == "choice" || p_cmd == "random_branch"; // rm-studio only: is_if_head() adds rm_if_condition.
 }
 
 // The "end" closing the block that starts at p_head, or the list's end if it's missing.
@@ -1044,6 +1047,7 @@ void StudioPlayPage::_update(double p_delta) {
 	} else if (mode == MODE_MAP) {
 		_move_map_player(input, p_delta);
 	} else if (mode == MODE_SCENE_3D) {
+		_update_moving_solids_3d(); // Dynamic and pushable props move between frames.
 		if (click_walk_index >= 0) {
 			_update_click_walk_3d(p_delta);
 		} else {
@@ -1493,12 +1497,21 @@ void StudioPlayPage::_fire_trigger(const Dictionary &p_trigger, bool p_force) {
 	}
 	const String event_id = _get_string(p_trigger, "event_id");
 	const String dialogue_id = _get_string(p_trigger, "dialogue_id");
-	if (event_id.is_empty() && dialogue_id.is_empty()) {
+	const Dictionary rm_cmd = StudioRmGizmos::inline_command(p_trigger); // rm-studio only.
+	if (event_id.is_empty() && dialogue_id.is_empty() && rm_cmd.is_empty()) {
 		_log(vformat(TTR("Trigger %s has no event."), _get_string(p_trigger, "id")), LOG_ERROR);
 		return;
 	}
 	if (once) {
 		fired_triggers.insert(key);
+	}
+	if (!rm_cmd.is_empty()) {
+		// rm-studio only: the game runs the inline command (before the event); Play has no /root/RMSurvival.
+		const String cmd = rm_cmd.get("cmd", "");
+		_log(vformat(TTR("Trigger %s: Reality's Mirage %s%s: runs in the game only; skipped."), _get_string(p_trigger, "id"), cmd, StudioRmEvents::describe(rm_cmd)), LOG_INFO);
+		if (event_id.is_empty() && dialogue_id.is_empty()) {
+			return;
+		}
 	}
 	if (!event_id.is_empty()) {
 		_log(vformat(TTR("Trigger %s: %s"), _get_string(p_trigger, "id"), event_id), LOG_WORLD);
@@ -2365,6 +2378,7 @@ bool StudioPlayPage::_check_free_walk_exits() {
 void StudioPlayPage::_apply_box(const String &p_id, int p_line_number) {
 	const String id = p_id.is_empty() ? String(StudioDialogueBoxes::DEFAULT_ID) : p_id.to_upper();
 	dialogue_panel->add_theme_style_override(SceneStringName(panel), StudioDialogueBoxes::style_for(id, box_default_style, EDSCALE));
+	StudioRmGlossyScreen::apply(dialogue_panel, id, EDSCALE); // rm-studio only: the RM glossy screen (RM_SCREEN and glossy boxes).
 	if (p_line_number > 0 && !StudioDialogueBoxes::is_known(id)) {
 		_log(vformat(TTR("%s line %d: no dialogue box \"%s\"; the default box is used."), run_dialogue_id, p_line_number, id), LOG_ERROR);
 	}
@@ -3076,6 +3090,13 @@ void StudioPlayPage::_exec_command(const Dictionary &p_command, int p_index) {
 			const int else_row = _event_find_branch(commands, p_index, "else", -1);
 			event_stack.write[top].pc = else_row >= 0 ? else_row + 1 : _event_block_end(commands, p_index) + 1;
 		}
+	} else if (StudioRmEvents::is_rm_command(cmd)) {
+		// rm-studio only: Play has no /root/RMSurvival. rm_if_condition takes its Else branch (or skips the block).
+		if (cmd == "rm_if_condition") {
+			const int else_row = _event_find_branch(commands, p_index, "else", -1);
+			event_stack.write[top].pc = else_row >= 0 ? else_row + 1 : _event_block_end(commands, p_index) + 1;
+		}
+		_log(vformat(TTR("Reality's Mirage %s%s: runs in the game only; %s."), cmd, StudioRmEvents::describe(p_command), cmd == "rm_if_condition" ? TTR("taking Else") : TTR("skipped")), LOG_INFO);
 	} else if (cmd == "else" || cmd == "when") {
 		// Reached by finishing the branch above it: skip the rest of the block.
 		const int head = _event_find_head(commands, p_index);
@@ -4505,6 +4526,7 @@ void StudioPlayPage::_clear_world_3d() {
 	player_sprite_3d = nullptr;
 	spawn_node_3d = nullptr;
 	walk_solids_3d.clear();
+	moving_props_3d = false;
 	player_falling_3d = false;
 	npcs_3d.clear();
 	walkers_3d.clear(); // Their sprites went with the world.
@@ -4540,7 +4562,9 @@ bool StudioPlayPage::_enter_area_3d(const String &p_kind, const String &p_id, co
 	object_start_3d.clear();
 	object_character_3d.clear();
 
-	world_3d_root = StudioScene3D::build(area, StudioScene3D::BuildOptions());
+	StudioScene3D::BuildOptions build_options;
+	build_options.physics = StudioPropBuilder::PHYSICS_ACTIVE; // Dynamic and pushable props simulate.
+	world_3d_root = StudioScene3D::build(area, build_options);
 	world_3d->set_prop(world_3d_root);
 	world_3d->set_environment_override(StudioScene3D::make_environment(area));
 	world_3d->set_default_sun_enabled(_get_array(area, "lights").is_empty());
@@ -4599,9 +4623,12 @@ bool StudioPlayPage::_enter_area_3d(const String &p_kind, const String &p_id, co
 			npcs_3d.push_back(npc);
 			object_character_3d[npc.object_id] = npc.handle;
 		} else if (kind == "prop_3d" || kind == "tile_3d") {
-			StudioScene3D::append_walk_solids(object, walk_solids_3d); // Nothing when has_collision is off.
+			StudioScene3D::append_walk_solids(object, walk_solids_3d); // Nothing when has_collision is off, or when it moves.
 		}
 	}
+	walk_static_count_3d = walk_solids_3d.size();
+	moving_props_3d = StudioScene3D::has_moving_props(area);
+	_update_moving_solids_3d();
 	if (!has_spawn) {
 		const Dictionary start = _get_dict(area, "start");
 		spawn = Vector3(_get_float(start, "x", 0), 0, _get_float(start, "z", 0));
@@ -4861,6 +4888,9 @@ bool StudioPlayPage::_try_step_3d(const Vector3 &p_step) {
 				player_position_3d = to;
 				return true;
 			}
+			if (moving_props_3d && to != from && !player_passable) {
+				StudioScene3D::push_moving_props(world_3d_root, from, to); // Walking into a pushable prop nudges it.
+			}
 			return false;
 		};
 		if (!try_move(from + part) && !try_move(from + Vector3(part.x, 0, 0)) && !try_move(from + Vector3(0, 0, part.z))) {
@@ -4992,7 +5022,7 @@ void StudioPlayPage::_check_zones_3d() {
 		zones_inside.insert(key);
 		if (type == "area") {
 			_log(vformat(TTR("Entered area %s"), _get_string(trigger, "name")), LOG_WORLD);
-			if (!_get_string(trigger, "event_id").is_empty()) {
+			if (!_get_string(trigger, "event_id").is_empty() || !StudioRmGizmos::inline_command(trigger).is_empty()) { // rm-studio only: or rm_cmd.
 				_fire_trigger(trigger, true); // Every entry.
 			}
 		} else if (_get_string(trigger, "activation") == "action" || _get_string(trigger, "activation") == "autorun") {
@@ -5635,9 +5665,15 @@ void StudioPlayPage::_update_lights_3d(double p_delta) {
 
 void StudioPlayPage::_place_prop_3d(const Dictionary &p_object) {
 	Node3D *node = StudioScene3D::editable_object_node(world_3d_root, p_object); // Out of its tile batch, if in one.
-	if (node) {
-		node->set_transform(StudioScene3D::object_transform(p_object));
+	StudioScene3D::place_object_node(node, p_object);
+}
+
+void StudioPlayPage::_update_moving_solids_3d() {
+	if (!moving_props_3d || !world_3d_root) {
+		return;
 	}
+	walk_solids_3d.resize(walk_static_count_3d);
+	StudioScene3D::append_moving_walk_solids(world_3d_root, walk_solids_3d);
 }
 
 void StudioPlayPage::_refresh_walk_solids_3d() {
@@ -5648,6 +5684,8 @@ void StudioPlayPage::_refresh_walk_solids_3d() {
 			StudioScene3D::append_walk_solids(objects[i], walk_solids_3d);
 		}
 	}
+	walk_static_count_3d = walk_solids_3d.size();
+	_update_moving_solids_3d();
 	_refresh_god_rays_3d(); // Rays are shortened against the solids.
 }
 

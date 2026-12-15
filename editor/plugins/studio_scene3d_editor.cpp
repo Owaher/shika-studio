@@ -22,11 +22,13 @@
 #include "editor/plugins/studio_lighting_presets.h"
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_prop_viewport.h"
+#include "editor/plugins/studio_rm_systems.h" // rm-studio only: is_available().
 #include "editor/plugins/studio_scene3d_builder.h"
 #include "editor/plugins/studio_snap_choice.h"
 #include "editor/settings/editor_settings.h"
 #include "editor/plugins/studio_tiles_3d.h"
 #include "editor/plugins/studio_ui_fx.h"
+#include "editor/plugins/studio_dock_window.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
@@ -177,6 +179,13 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 3, "condition_switch", TTRC("Only When Switch"), 9, 0, 0, 0, "switch", MASK_CONDITION },
 	{ 3, "condition_state", TTRC("Switch Is"), 5, 0, 0, 0, "on:On,off:Off", MASK_CONDITION },
 	{ 3, "opacity", TTRC("Opacity"), 1, 0, 1, 0.05, "", CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TILE) | CLS_BIT(CLS_CROWD) },
+	// Physics overrides (see STUDIO_SPEC.md, "Physics props"): unset keys show and use the prop's values.
+	{ 3, "physics_mode", TTRC("Physics"), 5, 0, 0, 0, ":Use Prop,static:Static,dynamic:Dynamic,pushable:Pushable", CLS_BIT(CLS_PROP) },
+	{ 3, "mass", TTRC("Mass (kg)"), 1, 0.01, 10000, 0.01, "", CLS_BIT(CLS_PROP) },
+	{ 3, "friction", TTRC("Friction"), 1, 0, 1, 0.01, "", CLS_BIT(CLS_PROP) },
+	{ 3, "bounce", TTRC("Bounce"), 1, 0, 1, 0.01, "", CLS_BIT(CLS_PROP) },
+	{ 3, "gravity_scale", TTRC("Gravity Scale"), 1, -10, 10, 0.05, "", CLS_BIT(CLS_PROP) },
+	{ 3, "push_impulse", TTRC("Push Impulse"), 1, 0, 100, 0.1, "", CLS_BIT(CLS_PROP) },
 	{ 3, "position", TTRC("Position"), 6, -1000, 1000, 0.01, "", MASK_TRANSFORM },
 	{ 3, "rotation_deg", TTRC("Rotation"), 6, -360, 360, 0.1, "", MASK_TRANSFORM },
 	{ 3, "scale", TTRC("Scale"), 6, 0.01, 100, 0.01, "", CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TILE) },
@@ -448,6 +457,7 @@ void StudioScene3DEditor::_apply_pending_reveal() {
 void StudioScene3DEditor::set_area_folder(const String &p_folder, const String &p_kind) {
 	area_folder = p_folder;
 	area_kind = p_kind;
+	dock_canvas->set_page_id(p_kind == "map" ? "maps" : "side_scroll");
 	const bool is_map = area_kind == "map";
 	list_heading->set_text(is_map ? TTR("Maps") : TTR("Scenes"));
 	new_area_button->set_tooltip_text(is_map ? TTR("Make a new 3D map (free movement, a high camera, a 1 m grid).") : TTR("Make a new 3D scene."));
@@ -539,6 +549,7 @@ void StudioScene3DEditor::_close_scene() {
 	inspector->set_visible(false);
 	weather_fx.detach();
 	viewport->set_prop(nullptr);
+	rm_gizmos.clear(); // rm-studio only.
 	_rebuild_tree();
 	_set_dirty(false);
 }
@@ -811,6 +822,7 @@ void StudioScene3DEditor::_update_selection_box() {
 	}
 	selection_box->set_transform(Transform3D());
 	selection_box->set_mesh(outline);
+	rm_gizmos.update(scene_open ? scene : Dictionary()); // rm-studio only: after every rebuild, drag and selection.
 	gizmo.update();
 }
 
@@ -1306,7 +1318,7 @@ void StudioScene3DEditor::gizmo_drag_begin() {
 // ---------------------------------------------------------------------------------------------
 // Tools.
 
-void StudioScene3DEditor::_add_object(const String &p_kind, const String &p_prop_id, const String &p_name) {
+void StudioScene3DEditor::_add_object(const String &p_kind, const String &p_prop_id, const String &p_name, const Dictionary &p_extra) {
 	if (!scene_open) {
 		return;
 	}
@@ -1329,6 +1341,10 @@ void StudioScene3DEditor::_add_object(const String &p_kind, const String &p_prop
 	}
 	if (!p_name.is_empty()) {
 		object["name"] = p_name;
+	}
+	const Array extra_keys = p_extra.keys();
+	for (int i = 0; i < extra_keys.size(); i++) {
+		object[extra_keys[i]] = p_extra[extra_keys[i]].duplicate(true);
 	}
 	set_vec3(object, "position", p_kind == "crowd_zone_3d" ? at + Vector3(0, 1, 0) : at); // A zone stands on the ground.
 	objects.push_back(object);
@@ -1631,6 +1647,65 @@ void StudioScene3DEditor::_lock_tiles_toggled(bool p_pressed) {
 	}
 	_update_lock_tiles_button();
 	_set_status(p_pressed ? TTR("Lock Tiles on: viewport clicks pass through tiles (the hierarchy still selects them).") : TTR("Lock Tiles off: tiles can be clicked and moved in the viewport."));
+}
+
+// rm-studio only: RM Overlays, "+ Add RM Trigger" and the inline rm_cmd section (studio_rm_gizmos.h).
+void StudioScene3DEditor::_rm_overlays_toggled(bool p_pressed) {
+	if (EditorSettings::get_singleton()) {
+		EditorSettings::get_singleton()->set_project_metadata("studio_scene3d", "rm_overlays", p_pressed);
+	}
+	rm_gizmos.set_enabled(p_pressed);
+	rm_gizmos.update(scene_open ? scene : Dictionary());
+}
+
+void StudioScene3DEditor::_rm_add_about_to_popup() {
+	_take_placement(); // Like "+ Add": a stale right-click point doesn't apply.
+	PopupMenu *popup = rm_add_button->get_popup();
+	popup->clear();
+	for (int i = 0; i < StudioRmGizmos::PRESET_MAX; i++) {
+		popup->add_item(StudioRmGizmos::preset_label(i), i);
+		popup->set_item_disabled(popup->get_item_count() - 1, !scene_open || !StudioRmGizmos::preset_available(i));
+	}
+}
+
+void StudioScene3DEditor::_rm_add_pressed(int p_preset) {
+	const Dictionary keys = StudioRmGizmos::preset(p_preset);
+	if (keys.is_empty()) {
+		_set_status(TTR("The RM data has nothing to pre-fill this trigger with yet (Database > RM Systems)."));
+		return;
+	}
+	_add_object("trigger_3d", String(), String(keys.get("name", "")), keys);
+	_set_status(vformat(TTR("Added %s: its RM command is edited in the inspector, no event file needed."), String(keys.get("name", ""))));
+}
+
+void StudioScene3DEditor::_rm_command_changed(const Dictionary &p_command, bool p_clear_event_id) {
+	if (!scene_open || sel_type != SEL_OBJECT || _is_locked(sel_type, sel_index)) {
+		return;
+	}
+	const Array objects = _array("objects");
+	if (sel_index < 0 || sel_index >= objects.size()) {
+		return;
+	}
+	Dictionary object = objects[sel_index];
+	_push_undo();
+	if (p_command.is_empty()) {
+		object.erase("rm_cmd");
+	} else {
+		object["rm_cmd"] = p_command;
+	}
+	if (p_clear_event_id) {
+		object["event_id"] = "";
+	}
+	_after_edit(false);
+}
+
+void StudioScene3DEditor::_update_rm_panel() {
+	const Dictionary item = _selected();
+	const bool show = scene_open && rm_add_button && rm_add_button->is_visible() && selection.size() == 1 && sel_type == SEL_OBJECT && String(item.get("kind", "")) == "trigger_3d";
+	rm_trigger_panel->set_visible(show);
+	if (show) {
+		rm_trigger_panel->set_trigger(item, _is_locked(sel_type, sel_index));
+	}
 }
 
 void StudioScene3DEditor::_update_lock_tiles_button() {
@@ -2530,7 +2605,10 @@ void StudioScene3DEditor::_fill_fields() {
 			continue;
 		}
 		const Dictionary info = _target_dict(Target(spec.target));
-		const Variant value = info.get(spec.key, Variant());
+		Variant value = info.get(spec.key, Variant());
+		if (value.get_type() == Variant::NIL && is_item && cls == CLS_PROP && spec.type == F_NUMBER && StudioPropBuilder::get_physics_keys().has(spec.key)) {
+			value = StudioPropBuilder::resolve_physics(object_prop(info))[spec.key]; // Not overridden: the prop's value.
+		}
 		switch (spec.type) {
 			case F_TEXT:
 			case F_PATH:
@@ -2576,6 +2654,7 @@ void StudioScene3DEditor::_fill_fields() {
 	}
 	_update_prop_tools();
 	tile_tools->set_visible(scene_open && cls == CLS_TILE);
+	_update_rm_panel(); // rm-studio only.
 	apply_tile_button->set_disabled(_is_locked(sel_type, sel_index));
 	// A locked item's fields are read-only.
 	const bool locked = _is_locked(sel_type, sel_index);
@@ -2635,6 +2714,11 @@ void StudioScene3DEditor::_write_field(int p_index, const Variant &p_value, int 
 		info.erase("condition_state");
 	} else if (String(spec.key).begins_with("atmo_") && double(p_value) <= 0) {
 		info.erase(spec.key);
+	} else if (String(spec.key) == "physics_mode" && String(p_value).is_empty()) {
+		// Use Prop: every physics override goes, so the placed prop follows its prop file again.
+		for (const String &physics_key : StudioPropBuilder::get_physics_keys()) {
+			info.erase(physics_key);
+		}
 	} else if (spec.type == F_VEC3) {
 		Vector3 v = get_vec3(info, spec.key, String(spec.key) == "scale" ? Vector3(1, 1, 1) : Vector3());
 		v[p_axis] = p_value;
@@ -2672,6 +2756,7 @@ void StudioScene3DEditor::_write_field(int p_index, const Variant &p_value, int 
 			_rebuild_tree();
 		}
 		_fill_fields();
+		rm_gizmos.update(scene); // rm-studio only: event_id and id decide the RM overlays.
 	} else {
 		_after_edit(spec.target == T_ITEM && (key == "name" || key == "id"));
 	}
@@ -3006,21 +3091,15 @@ static Button *_tool_button(const char *p_label, const char *p_tooltip) {
 StudioScene3DEditor::StudioScene3DEditor() {
 	field_widgets.resize(FIELD_COUNT);
 
-	HSplitContainer *columns = StudioUI::make_columns();
-	columns->set_v_size_flags(SIZE_EXPAND_FILL);
+	// FL Studio-style sub-windows (studio_dock_window.h): the Area Browser, Scene Hierarchy, 3D Viewport,
+	// Selected Object Inspector, Scene Settings and Environment & Lighting float and snap to each other.
+	dock_canvas = memnew(StudioDockCanvas);
+	dock_canvas->set_page_id("side_scroll"); // set_area_folder() renames it to "maps" for the Maps tab.
+	add_child(dock_canvas);
 
-	// Left: the 3D scene browser on top, the scene hierarchy below.
-	VSplitContainer *left = memnew(VSplitContainer);
-	left->set_h_size_flags(SIZE_EXPAND_FILL);
-	left->set_stretch_ratio(0.22);
-	left->set_custom_minimum_size(Size2(150, 0) * EDSCALE);
-	columns->add_child(StudioUI::frame(left));
-
-	HSplitContainer *right_split = StudioUI::make_columns();
-	columns->add_child(right_split);
 	VBoxContainer *browser = memnew(VBoxContainer);
 	browser->set_custom_minimum_size(Size2(0, 150) * EDSCALE);
-	left->add_child(browser);
+	dock_canvas->add_window("area_browser", TTR("Area Browser"), StudioUI::frame(browser), Rect2(0, 0, 0.2, 0.4), Size2(170, 150));
 	list_heading = memnew(Label);
 	list_heading->set_text(TTRC("3D Scenes"));
 	browser->add_child(list_heading);
@@ -3061,7 +3140,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 
 	VBoxContainer *hierarchy = memnew(VBoxContainer);
 	hierarchy->set_v_size_flags(SIZE_EXPAND_FILL);
-	left->add_child(hierarchy);
+	dock_canvas->add_window("hierarchy", TTR("Scene Hierarchy"), StudioUI::frame(hierarchy), Rect2(0, 0.4, 0.2, 0.6), Size2(170, 120));
 	Label *hierarchy_heading = memnew(Label);
 	hierarchy_heading->set_text(TTRC("Scene Hierarchy"));
 	hierarchy->add_child(hierarchy_heading);
@@ -3082,7 +3161,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	VBoxContainer *center = memnew(VBoxContainer);
 	center->set_h_size_flags(SIZE_EXPAND_FILL);
 	center->set_stretch_ratio(1.0);
-	right_split->add_child(StudioUI::frame(center));
+	dock_canvas->add_window("viewport", TTR("3D Viewport"), StudioUI::frame(center), Rect2(0.2, 0, 0.5, 1), Size2(300, 260));
 	HFlowContainer *toolbar = memnew(HFlowContainer);
 	center->add_child(toolbar);
 
@@ -3109,6 +3188,26 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	add_menu_button->get_popup()->connect("id_pressed", callable_mp(this, &StudioScene3DEditor::_menu_id_pressed));
 	add_menu_button->get_popup()->connect("about_to_popup", callable_mp(this, &StudioScene3DEditor::_take_placement)); // Clears a stale right-click point.
 	toolbar->add_child(add_menu_button);
+	// rm-studio only: "+ Add RM Trigger" presets and the RM Overlays toggle, shown when the project has RM data.
+	{
+		const bool rm_available = StudioRmSystems::is_available();
+		rm_add_button = memnew(MenuButton);
+		rm_add_button->set_text(String::utf8("+ Add RM Trigger ▾"));
+		rm_add_button->set_flat(false);
+		rm_add_button->set_tooltip_text(TTRC("Add a trigger that runs a Reality's Mirage command itself (no event file): a temperature zone, a safe spot, a campfire or rest, or a resource or landmark."));
+		rm_add_button->get_popup()->connect("about_to_popup", callable_mp(this, &StudioScene3DEditor::_rm_add_about_to_popup));
+		rm_add_button->get_popup()->connect("id_pressed", callable_mp(this, &StudioScene3DEditor::_rm_add_pressed));
+		rm_add_button->set_visible(rm_available);
+		toolbar->add_child(rm_add_button);
+		rm_overlays_button = _tool_button(TTRC("RM Overlays"), TTRC("Draw Sora's comfort ring, safe spots, the pushcart's ring and temperature zones in the viewport."));
+		rm_overlays_button->set_toggle_mode(true);
+		const bool overlays_on = EditorSettings::get_singleton() ? bool(EditorSettings::get_singleton()->get_project_metadata("studio_scene3d", "rm_overlays", rm_available)) : rm_available;
+		rm_overlays_button->set_pressed_no_signal(rm_available && overlays_on);
+		rm_overlays_button->connect(SceneStringName(toggled), callable_mp(this, &StudioScene3DEditor::_rm_overlays_toggled));
+		rm_overlays_button->set_visible(rm_available);
+		toolbar->add_child(rm_overlays_button);
+		rm_gizmos.set_enabled(rm_available && overlays_on);
+	}
 	toolbar->add_child(memnew(VSeparator));
 
 	Ref<ButtonGroup> gizmo_group;
@@ -3186,6 +3285,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	selection_box->set_material_override(_selection_material());
 	selection_box->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 	viewport->get_overlay_root()->add_child(selection_box);
+	rm_gizmos.attach(viewport->get_overlay_root()); // rm-studio only.
 	gizmo.setup(viewport, this);
 
 	status_label = memnew(Label);
@@ -3204,7 +3304,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	inspector_frame->set_h_size_flags(SIZE_EXPAND_FILL);
 	inspector_frame->set_stretch_ratio(0.32);
 	inspector_frame->set_custom_minimum_size(Size2(220, 0) * EDSCALE);
-	right_split->add_child(inspector_frame);
+	dock_canvas->add_window("inspector", TTR("Selected Object Inspector"), inspector_frame, Rect2(0.7, 0, 0.3, 0.4), Size2(220, 140));
 	VBoxContainer *inspector_box = memnew(VBoxContainer);
 	inspector_box->set_h_size_flags(SIZE_EXPAND_FILL);
 	scroll->add_child(inspector_box);
@@ -3240,6 +3340,12 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	tile_box->add_child(apply_tile_button);
 	tile_box->hide();
 
+	// rm-studio only: under a selected trigger_3d, its inline RM command.
+	rm_trigger_panel = memnew(StudioRmTriggerPanel);
+	rm_trigger_panel->set_change_callback(callable_mp(this, &StudioScene3DEditor::_rm_command_changed));
+	inspector_box->add_child(rm_trigger_panel);
+	rm_trigger_panel->hide();
+
 	palette_fold_button = memnew(Button);
 	palette_fold_button->set_toggle_mode(true);
 	palette_fold_button->set_flat(true);
@@ -3265,22 +3371,28 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	scene_fold_button->set_flat(true);
 	scene_fold_button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
 	scene_fold_button->connect(SceneStringName(toggled), callable_mp(this, &StudioScene3DEditor::_fold_toggled).bind(0));
-	inspector_box->add_child(scene_fold_button);
+	VBoxContainer *scene_box = memnew(VBoxContainer); // The window replaces the fold button.
+	scene_box->add_child(scene_fold_button);
+	scene_fold_button->set_visible(false);
 	scene_grid = memnew(GridContainer);
 	scene_grid->set_columns(2);
 	scene_frame = StudioUI::frame(scene_grid);
-	inspector_box->add_child(scene_frame);
+	scene_box->add_child(scene_frame);
+	dock_canvas->add_window("scene_settings", TTR("Scene Settings"), scene_box, Rect2(0.7, 0.4, 0.3, 0.25), Size2(220, 100));
 
 	environment_fold_button = memnew(Button);
 	environment_fold_button->set_toggle_mode(true);
 	environment_fold_button->set_flat(true);
 	environment_fold_button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
 	environment_fold_button->connect(SceneStringName(toggled), callable_mp(this, &StudioScene3DEditor::_fold_toggled).bind(1));
-	inspector_box->add_child(environment_fold_button);
+	VBoxContainer *environment_box = memnew(VBoxContainer);
+	environment_box->add_child(environment_fold_button);
+	environment_fold_button->set_visible(false);
 	environment_grid = memnew(GridContainer);
 	environment_grid->set_columns(2);
 	environment_frame = StudioUI::frame(environment_grid);
-	inspector_box->add_child(environment_frame);
+	environment_box->add_child(environment_frame);
+	dock_canvas->add_window("environment", TTR("Environment & Lighting"), environment_box, Rect2(0.7, 0.65, 0.3, 0.35), Size2(220, 100));
 
 	_build_preset_bar(); // First rows of Environment & Lighting.
 	for (int i = 0; i < FIELD_COUNT; i++) {
@@ -3298,11 +3410,9 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	scene_grid->add_child(floor_tile_button);
 	event_picker = memnew(StudioEventPicker);
 	add_child(event_picker);
-	_fold_toggled(false, 0); // Collapsed by default.
-	_fold_toggled(false, 1);
-	_fold_toggled(false, 2);
-
-	add_child(columns);
+	_fold_toggled(true, 0); // Scene Settings and Environment & Lighting have their own windows.
+	_fold_toggled(true, 1);
+	_fold_toggled(false, 2); // The Tileset Palette stays folded in the inspector.
 
 	rename_dialog = memnew(ConfirmationDialog);
 	rename_dialog->set_title(TTRC("Rename"));

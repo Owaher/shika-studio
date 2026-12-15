@@ -10,6 +10,7 @@
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_prop_viewport.h"
+#include "editor/plugins/studio_dock_window.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/3d/node_3d.h"
 #include "scene/gui/button.h"
@@ -287,13 +288,17 @@ void StudioPropLibrary::_notification(int p_what) {
 }
 
 StudioPropLibrary::StudioPropLibrary() {
-	HSplitContainer *columns = StudioUI::make_columns();
-	columns->set_h_size_flags(SIZE_EXPAND_FILL);
-	add_child(columns);
+	// Three FL Studio-style sub-windows (studio_dock_window.h): the Catalog List, the 360 degree Turntable
+	// Preview and the Prop Inspector.
+	dock_canvas = memnew(StudioDockCanvas);
+	dock_canvas->set_page_id("prop_library");
+	add_child(dock_canvas);
 
 	VBoxContainer *left = memnew(VBoxContainer);
-	left->set_custom_minimum_size(Size2(260, 0) * EDSCALE);
-	columns->add_child(StudioUI::frame(left));
+	left->set_custom_minimum_size(Size2(220, 0) * EDSCALE);
+	dock_canvas->add_window("catalog", TTR("Catalog List"), StudioUI::frame(left), Rect2(0, 0, 0.27, 1), Size2(200, 160));
+	VBoxContainer *inspector_box = memnew(VBoxContainer);
+	dock_canvas->add_window("inspector", TTR("Prop Inspector"), StudioUI::frame(inspector_box), Rect2(0.75, 0, 0.25, 1), Size2(200, 140));
 	Label *heading = memnew(Label);
 	heading->set_text(TTRC("Prop Library"));
 	left->add_child(heading);
@@ -315,9 +320,9 @@ StudioPropLibrary::StudioPropLibrary() {
 	open_button = memnew(Button);
 	open_button->set_text(TTRC("Open in Prop Maker"));
 	open_button->connect(SceneStringName(pressed), callable_mp(this, &StudioPropLibrary::_open_pressed));
-	left->add_child(open_button);
+	inspector_box->add_child(open_button);
 	HBoxContainer *file_row = memnew(HBoxContainer);
-	left->add_child(file_row);
+	inspector_box->add_child(file_row);
 	duplicate_button = memnew(Button);
 	duplicate_button->set_text(TTRC("Duplicate"));
 	duplicate_button->set_h_size_flags(SIZE_EXPAND_FILL);
@@ -332,7 +337,7 @@ StudioPropLibrary::StudioPropLibrary() {
 
 	VBoxContainer *right = memnew(VBoxContainer);
 	right->set_h_size_flags(SIZE_EXPAND_FILL);
-	columns->add_child(StudioUI::frame(right));
+	dock_canvas->add_window("turntable", TTR("360° Turntable Preview"), StudioUI::frame(right), Rect2(0.27, 0, 0.48, 1), Size2(240, 200));
 	HBoxContainer *toolbar = memnew(HBoxContainer);
 	right->add_child(toolbar);
 	Ref<ButtonGroup> light_group;
@@ -363,7 +368,8 @@ StudioPropLibrary::StudioPropLibrary() {
 	info_label = memnew(Label);
 	info_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	info_label->set_text(TTRC("Select a prop to preview it. Drag with the left mouse button to turn it, wheel to zoom, right-drag to pan, F to frame."));
-	right->add_child(info_label);
+	inspector_box->add_child(info_label);
+	inspector_box->move_child(info_label, 0);
 
 	delete_dialog = memnew(ConfirmationDialog);
 	delete_dialog->set_title(TTRC("Delete Prop"));

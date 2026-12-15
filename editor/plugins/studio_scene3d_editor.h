@@ -34,6 +34,7 @@
 #include "core/math/plane.h"
 #include "core/math/vector2i.h"
 #include "editor/plugins/studio_gizmo_3d.h"
+#include "editor/plugins/studio_rm_gizmos.h" // rm-studio only.
 #include "editor/plugins/studio_weather_3d.h"
 #include "scene/gui/box_container.h"
 
@@ -45,6 +46,7 @@ class EditorFileDialog;
 class GridContainer;
 class ItemList;
 class HBoxContainer;
+class StudioDockCanvas;
 class StudioAreaActions;
 class StudioFolderTree;
 class StudioSnapChoice;
@@ -151,6 +153,7 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	String loaded_path;
 	// Milestone 3 Part 2: res://scenes (Side Scroll) or res://maps (Maps' 3D view), and "scene" or "map".
 	String area_folder = "res://scenes";
+	StudioDockCanvas *dock_canvas = nullptr;
 	String area_kind = "scene";
 	// Problem Checker: the object or marker to select once the pending file opens.
 	String pending_reveal_kind;
@@ -240,6 +243,12 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	// Lock Tiles: viewport clicks and box selects pass through tile_3d objects (the hierarchy still selects
 	// them). Bypassed while Tile Stamp is on. Remembered per project.
 	Button *lock_tiles_button = nullptr;
+	// rm-studio only: RM Overlays (Sora's comfort ring, safe spots, the pushcart, temperature zones), the
+	// "+ Add RM Trigger" presets and the inline rm_cmd section of the inspector (studio_rm_gizmos.h).
+	StudioRmGizmos rm_gizmos;
+	Button *rm_overlays_button = nullptr;
+	MenuButton *rm_add_button = nullptr;
+	StudioRmTriggerPanel *rm_trigger_panel = nullptr;
 	Button *palette_fold_button = nullptr;
 	Control *palette_frame = nullptr;
 	StudioTilePalette *tile_palette = nullptr;
@@ -369,6 +378,12 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	void _stamp_toggled(bool p_pressed);
 	void _lock_tiles_toggled(bool p_pressed);
 	void _update_lock_tiles_button();
+	// rm-studio only.
+	void _rm_overlays_toggled(bool p_pressed);
+	void _rm_add_about_to_popup();
+	void _rm_add_pressed(int p_preset);
+	void _rm_command_changed(const Dictionary &p_command, bool p_clear_event_id);
+	void _update_rm_panel();
 	// True when viewport clicks should skip this object (a tile while Lock Tiles applies).
 	bool _viewport_skips(SelectionType p_type, int p_index) const;
 	bool _stamp_input(const Ref<InputEvent> &p_event);
@@ -427,7 +442,8 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	void _menu_id_pressed(int p_id);
 	void _open_prop_picker();
 	void _prop_picker_confirmed();
-	void _add_object(const String &p_kind, const String &p_prop_id = String(), const String &p_name = String());
+	// p_extra: keys merged into the new object before it is added (one undo step).
+	void _add_object(const String &p_kind, const String &p_prop_id = String(), const String &p_name = String(), const Dictionary &p_extra = Dictionary());
 	void _add_light(const String &p_type);
 	void _marker_from_view();
 	void _camera_from_view();

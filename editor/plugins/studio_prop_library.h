@@ -9,6 +9,7 @@ class HFlowContainer;
 class ItemList;
 class Label;
 class LineEdit;
+class StudioDockCanvas;
 class StudioPropViewport;
 
 // Studio > Database > Prop Library (Milestone 1, see STUDIO_SPEC.md, "3D props"): the 3D props in
@@ -17,6 +18,8 @@ class StudioPropViewport;
 // and Collision Wireframe views. The 2D registry that Story and Maps place from is "Prop Presets (2D)".
 class StudioPropLibrary : public HBoxContainer {
 	GDCLASS(StudioPropLibrary, HBoxContainer);
+
+	StudioDockCanvas *dock_canvas = nullptr;
 
 	struct Entry {
 		String path;

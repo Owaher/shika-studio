@@ -5,10 +5,12 @@
 #include "core/io/json.h"
 #include "core/io/resource_loader.h"
 #include "core/math/math_funcs.h"
+#include "core/os/os.h"
 #include "editor/plugins/studio_god_rays.h"
 #include "scene/3d/light_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/physics/collision_shape_3d.h"
+#include "scene/3d/physics/rigid_body_3d.h"
 #include "scene/3d/physics/static_body_3d.h"
 #include "scene/3d/sprite_3d.h"
 #include "scene/resources/3d/box_shape_3d.h"
@@ -17,10 +19,12 @@
 #include "scene/resources/3d/primitive_meshes.h"
 #include "scene/resources/3d/shape_3d.h"
 #include "scene/resources/3d/sphere_shape_3d.h"
+#include "scene/resources/3d/world_boundary_shape_3d.h"
 #include "scene/resources/immediate_mesh.h"
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
 #include "scene/resources/packed_scene.h"
+#include "scene/resources/physics_material.h"
 #include "scene/resources/surface_tool.h"
 #include "scene/resources/texture.h"
 
@@ -360,10 +364,19 @@ Dictionary StudioPropBuilder::normalize(const Variant &p_data) {
 		}
 	}
 	prop["lights"] = lights;
+	// Physics keys are stored only when set, so props without physics keep their files as they are.
+	for (const String &key : get_physics_keys()) {
+		if (source.has(key)) {
+			const Variant value = clamp_physics_value(key, source[key]);
+			if (value.get_type() != Variant::NIL) {
+				prop[key] = value;
+			}
+		}
+	}
 	// Keys Studio doesn't edit survive a load and save.
 	const Array source_keys = source.keys();
 	for (const Variant &key : source_keys) {
-		if (!prop.has(key)) {
+		if (!prop.has(key) && !get_physics_keys().has(String(key))) {
 			prop[key] = source[key];
 		}
 	}
@@ -778,11 +791,136 @@ Light3D *StudioPropBuilder::make_light(const Dictionary &p_light) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Physics.
+
+PackedStringArray StudioPropBuilder::get_physics_modes() {
+	return PackedStringArray({ "static", "dynamic", "pushable" });
+}
+
+PackedStringArray StudioPropBuilder::get_physics_keys() {
+	return PackedStringArray({ "physics_mode", "mass", "friction", "bounce", "gravity_scale", "push_impulse" });
+}
+
+Dictionary StudioPropBuilder::physics_defaults() {
+	Dictionary physics;
+	physics["physics_mode"] = "static";
+	physics["mass"] = 1.0;
+	physics["friction"] = 0.8;
+	physics["bounce"] = 0.1;
+	physics["gravity_scale"] = 1.0;
+	physics["push_impulse"] = 2.5;
+	return physics;
+}
+
+Variant StudioPropBuilder::clamp_physics_value(const String &p_key, const Variant &p_value) {
+	if (p_key == "physics_mode") {
+		const String mode = _str(p_value);
+		return get_physics_modes().has(mode) ? Variant(mode) : Variant();
+	}
+	if (p_value.get_type() != Variant::INT && p_value.get_type() != Variant::FLOAT) {
+		return Variant();
+	}
+	const double value = p_value;
+	if (p_key == "mass") {
+		return CLAMP(value, 0.01, 10000.0);
+	}
+	if (p_key == "friction" || p_key == "bounce") {
+		return CLAMP(value, 0.0, 1.0);
+	}
+	if (p_key == "gravity_scale") {
+		return CLAMP(value, -10.0, 10.0);
+	}
+	if (p_key == "push_impulse") {
+		return CLAMP(value, 0.0, 100.0);
+	}
+	return Variant();
+}
+
+Dictionary StudioPropBuilder::resolve_physics(const Dictionary &p_prop, const Dictionary &p_override) {
+	Dictionary physics = physics_defaults();
+	for (const String &key : get_physics_keys()) {
+		for (const Dictionary &source : { p_prop, p_override }) {
+			if (source.has(key)) {
+				const Variant value = clamp_physics_value(key, source[key]);
+				if (value.get_type() != Variant::NIL) {
+					physics[key] = value;
+				}
+			}
+		}
+	}
+	return physics;
+}
+
+bool StudioPropBuilder::physics_moves(const Dictionary &p_physics) {
+	return String(p_physics.get("physics_mode", "static")) != "static";
+}
+
+RigidBody3D *StudioPropBuilder::find_body(Node *p_node) {
+	if (!p_node) {
+		return nullptr;
+	}
+	if (RigidBody3D *body = Object::cast_to<RigidBody3D>(p_node)) {
+		return body;
+	}
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		if (RigidBody3D *body = Object::cast_to<RigidBody3D>(p_node->get_child(i))) {
+			return body;
+		}
+	}
+	return nullptr;
+}
+
+StaticBody3D *StudioPropBuilder::make_physics_floor(real_t p_y) {
+	StaticBody3D *floor = memnew(StaticBody3D);
+	floor->set_name("PhysicsFloor");
+	Ref<WorldBoundaryShape3D> plane;
+	plane.instantiate();
+	plane->set_plane(Plane(Vector3(0, 1, 0), p_y));
+	CollisionShape3D *shape = memnew(CollisionShape3D);
+	shape->set_shape(plane);
+	floor->add_child(shape);
+	return floor;
+}
+
+bool StudioPropBuilder::push_body(RigidBody3D *p_body, const Vector3 &p_direction) {
+	if (!p_body || String(p_body->get_meta("studio_physics_mode", "")) != "pushable" || p_body->is_freeze_enabled()) {
+		return false;
+	}
+	const Vector3 flat(p_direction.x, 0, p_direction.z);
+	if (flat.length() < 0.0001) {
+		return false;
+	}
+	const uint64_t now = OS::get_singleton()->get_ticks_msec();
+	const uint64_t ready = uint64_t(int64_t(p_body->get_meta("studio_push_ready_msec", 0)));
+	if (now < ready) {
+		return false;
+	}
+	p_body->set_meta("studio_push_ready_msec", int64_t(now + PUSH_INTERVAL_MSEC));
+	p_body->set_sleeping(false);
+	p_body->apply_central_impulse(flat.normalized() * real_t(double(p_body->get_meta("studio_push_impulse", 2.5))));
+	return true;
+}
+
+// A collision shape for a part of a moving prop, its size scaled like the "Parts" node (exact for parts
+// that aren't rotated; a rotated part gets the scale of the axes it lines up with most).
+static Vector3 _scaled_part_size(const Vector3 &p_size, const Basis &p_rotation, const Vector3 &p_scale) {
+	Vector3 result;
+	for (int axis = 0; axis < 3; axis++) {
+		const Vector3 dir = p_rotation.get_column(axis).abs();
+		result[axis] = p_size[axis] * (dir.x * Math::abs(p_scale.x) + dir.y * Math::abs(p_scale.y) + dir.z * Math::abs(p_scale.z));
+	}
+	return result;
+}
+
+// ---------------------------------------------------------------------------------------------
 // Building.
 
 Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_options) {
 	const Dictionary prop = normalize(p_prop);
-	Node3D *root = memnew(Node3D);
+	const Dictionary physics = resolve_physics(prop, p_options.physics_override);
+	const bool moving = !prop.is_empty() && p_options.physics != PHYSICS_OFF && physics_moves(physics);
+	RigidBody3D *rigid = moving ? memnew(RigidBody3D) : nullptr;
+	Node3D *root = rigid ? static_cast<Node3D *>(rigid) : memnew(Node3D);
 	root->set_name("Prop");
 	if (prop.is_empty()) {
 		return root;
@@ -793,6 +931,31 @@ Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_opti
 		content->set_position(-pivot_point(prop));
 	}
 	root->add_child(content);
+	const Vector3 body_scale = rigid ? p_options.scale : Vector3(1, 1, 1);
+	if (rigid) {
+		const String mode = physics["physics_mode"];
+		content->set_position(content->get_position() * body_scale);
+		content->set_scale(body_scale);
+		rigid->set_mass(real_t(double(physics["mass"])));
+		rigid->set_gravity_scale(real_t(double(physics["gravity_scale"])));
+		Ref<PhysicsMaterial> surface;
+		surface.instantiate();
+		surface->set_friction(real_t(double(physics["friction"])));
+		surface->set_bounce(real_t(double(physics["bounce"])));
+		rigid->set_physics_material_override(surface);
+		rigid->set_meta("studio_physics_mode", mode);
+		rigid->set_meta("studio_push_impulse", physics["push_impulse"]);
+		if (mode == "pushable") {
+			// Crates slide instead of tipping over.
+			rigid->set_axis_lock(PhysicsServer3D::BODY_AXIS_ANGULAR_X, true);
+			rigid->set_axis_lock(PhysicsServer3D::BODY_AXIS_ANGULAR_Z, true);
+		}
+		if (p_options.physics == PHYSICS_FROZEN) {
+			rigid->set_freeze_mode(RigidBody3D::FREEZE_MODE_KINEMATIC);
+			rigid->set_freeze_enabled(true);
+			rigid->set_sleeping(true);
+		}
+	}
 
 	const bool has_collision = prop["has_collision"];
 	StaticBody3D *body = nullptr;
@@ -831,9 +994,21 @@ Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_opti
 		}
 		apply_opacity(instance, read_opacity(prop) * read_opacity(part));
 
+		if (rigid) {
+			// A moving prop always collides: one shape per part, straight under the body.
+			const Vector3 scaled = _scaled_part_size(size, xf.basis, body_scale);
+			const Ref<Mesh> shape_mesh = body_scale.is_equal_approx(Vector3(1, 1, 1)) ? mesh : (shape == "wedge" ? Ref<Mesh>(_make_faceted_mesh(shape, scaled)) : _make_simple_mesh(shape, scaled));
+			const Ref<Shape3D> body_shape = _make_shape(shape, scaled, shape_mesh);
+			if (body_shape.is_valid()) {
+				CollisionShape3D *collision_shape = memnew(CollisionShape3D);
+				collision_shape->set_shape(body_shape);
+				collision_shape->set_transform(Transform3D(xf.basis, content->get_position() + xf.origin * body_scale));
+				rigid->add_child(collision_shape, true);
+			}
+		}
 		if (has_collision && (p_options.collision || p_options.wireframe)) {
 			Ref<Shape3D> shape_resource = _make_shape(shape, size, mesh);
-			if (p_options.collision && shape_resource.is_valid()) {
+			if (p_options.collision && !rigid && shape_resource.is_valid()) {
 				if (!body) {
 					body = memnew(StaticBody3D);
 					body->set_name("Collision");

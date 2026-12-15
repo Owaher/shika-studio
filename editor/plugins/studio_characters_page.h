@@ -40,6 +40,7 @@ class ConfirmationDialog;
 class EditorFileDialog;
 class GridContainer;
 class ItemList;
+class StudioDockCanvas;
 class StudioFolderTree;
 class Label;
 class LineEdit;
@@ -136,6 +137,7 @@ class StudioCharactersPage : public HBoxContainer {
 
 	// Center column; hidden until a character is selected.
 	Control *center = nullptr;
+	StudioDockCanvas *dock_canvas = nullptr;
 	LineEdit *id_edit = nullptr;
 	LineEdit *name_edit = nullptr;
 	TabContainer *tabs = nullptr;

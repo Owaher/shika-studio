@@ -22,6 +22,10 @@ namespace StudioScene3D {
 struct BuildOptions {
 	bool editor = false; // Editor visuals: trigger wireframes, light icons, Camera Angle Marker gizmos.
 	bool show_camera = false; // Editor only: the scene camera as a mesh with a view-frustum cone.
+	// StudioPropBuilder::PhysicsState for dynamic / pushable props: FROZEN (1, a sleeping RigidBody3D) by
+	// default; ACTIVE (2, the Play tab) simulates them on a "PhysicsFloor" at floor_height, and gives the
+	// scene's solid static props a StaticBody3D to land on.
+	int physics = 1;
 };
 
 bool is_3d(const Dictionary &p_scene);
@@ -159,7 +163,20 @@ struct WalkProbe {
 // The solids of a prop_3d (nothing for other objects, or for a prop whose has_collision is off) or of a
 // tile_3d with has_collision. Boxes, wedges, quads and cylinders (12 sides) are exact; spheres and cones
 // their box; .glb and missing props the object's box.
+// Dynamic and pushable props add nothing here: they move, so append_moving_walk_solids() adds them.
 void append_walk_solids(const Dictionary &p_object, Vector<WalkSolid> &r_solids);
+// A prop_3d's prop, normalized: its inline parts or res://props/<id>.json (empty for a .glb or a missing prop).
+Dictionary object_prop(const Dictionary &p_object);
+// A prop_3d whose resolved physics_mode (the object's own keys over the prop's) is dynamic or pushable.
+bool object_moves(const Dictionary &p_object);
+bool has_moving_props(const Dictionary &p_scene);
+// The solids of every moving prop built under p_root (the node build() returned), where its body is now.
+void append_moving_walk_solids(Node3D *p_root, Vector<WalkSolid> &r_solids);
+// Walking from p_from to p_to into a pushable prop pushes it (StudioPropBuilder::push_body). True when one was.
+bool push_moving_props(Node3D *p_root, const Vector3 &p_from, const Vector3 &p_to);
+// Puts a placed object's node back at its object's transform. A moving prop's holder takes position and
+// rotation only, and its body returns to the holder and stops.
+void place_object_node(Node3D *p_node, const Dictionary &p_object);
 // append_walk_solids() for every object of p_scene.
 void collect_walk_solids(const Dictionary &p_scene, Vector<WalkSolid> &r_solids);
 // What the footprint at p_feet touches. p_floor: the scene's floor_height, a surface everywhere. On a

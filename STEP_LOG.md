@@ -1294,3 +1294,53 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - Same load checks, validation, rename and delete rules, and byte-identical JSON output as the add-on; files are written only when changed. Copy and Gen Event (with overwrite confirmation) are ported; the add-on's one-off `events/rm_auto` cleanup is not.
 - Saving goes through Save All (Ctrl+S) via `StudioDatabasePage::save_if_dirty()`; toasts for copy, Gen Event and refused edits. A banner warns while the add-on is still enabled.
 - Next: user compiles (scons); then edit and save in both editors and compare `git diff data/rm_*.json`; then turn off the add-on in Project Settings > Plugins and later delete `addons/rm_studio/`.
+
+## Phase 3: RM event commands and Problem Checker checks (rm-studio branch; C++ not compiled, runtime not run)
+- New `editor/plugins/studio_rm_events.{h,cpp}` (`StudioRmEvents`): ID lists from `res://data/rm_*.json`, row text, per-command checks and RM data checks.
+- Events tab: category **7. Reality's Mirage** with `rm_set_zone`, `rm_run_action`, `rm_campfire`, `rm_trio_action` and the block head `rm_if_condition` (else / end like `if`). New `PARAM_RM_LIST` dropdown fed by `StudioRmEvents::list_ids()`. Hooks in `studio_events_page.{h,cpp}` are marked `rm-studio only`.
+- Play tab skips the four action commands with an info log; `rm_if_condition` takes Else. Event Previewer logs them and previews the first branch.
+- Problem Checker: unknown zone / action IDs, campfire modes, Trio actions and safe spots, `rm_if_condition` fields; expedition `area_id` / `linked_areas` must be scenes or maps; Trio `sora_character_id` / `carry_character_id` must be characters.
+- Runtime: `game_runner.gd` runs the five commands against `/root/RMSurvival` (`_exec_rm_command`, `_rm_condition`); legacy `minigame` strings unchanged. `shika_data.gd`'s `is_block_head()` knows `rm_if_condition`. `rm_survival_state.gd` gains `extinguish_campfire()` and `rm_explore:campfire:extinguish`.
+- Next: user compiles (scons), builds an event with each command, checks the Play tab and Previewer logs, runs the Problem Checker, then runs the event in the game and the smoke test (`-s res://runtime/tests/smoke_cli.gd` on a scratch copy).
+
+## Phase 4: RM viewport overlays and inline RM triggers (rm-studio branch; C++ not compiled, runtime not run)
+- New `editor/plugins/studio_rm_gizmos.{h,cpp}`:
+  - `StudioRmGizmos` draws the RM Overlays in the 3D viewport: Sora's comfort ring, the pushcart ring, safe-spot floor rings, temperature-zone tinted boxes and campfire / rest rings.
+  - It classifies triggers by their inline `rm_cmd`, or by a single-command event (Gen Event stubs included), and builds the four presets.
+  - `StudioRmTriggerPanel` is the inspector's Reality's Mirage section: Command and ID pickers, Convert to Inline RM Trigger, Remove.
+- 3D editor (Side Scroll and Maps): **+ Add RM Trigger ▾** (Temperature Zone, Safe Spot, Campfire / Rest, Resource / Landmark) and an **RM Overlays** toggle (on by default when RM data exists, remembered per project). The hooks in `studio_scene3d_editor.{h,cpp}` are marked `rm-studio only`. `_add_object()` gains an optional `p_extra` key Dictionary.
+- Inline `rm_cmd` on `trigger_3d`:
+  - `game_runner.gd` runs it before the trigger's event (`_trigger_rm_command()`, `RM_INLINE_COMMANDS`). Area triggers fire for it too.
+  - The Play tab logs it as "runs in the game only; skipped".
+  - The Problem Checker checks it and no longer flags such triggers for a missing Event ID.
+  - Triggers with only `event_id` and the `00_RM_Auto` stubs are unchanged.
+- `rm_trio_config.json` was left untouched. Its `cart_object_id` is still `"pishcart"`, so the pushcart ring appears only on an object with that id until the user changes it in Database > RM Systems.
+- Next: user compiles (scons). Then:
+  - add each preset;
+  - check the overlays while dragging;
+  - edit `rm_cmd` in the inspector and convert a stub trigger;
+  - run the Problem Checker and the Play tab;
+  - walk the triggers in the game;
+  - run the smoke test on a scratch copy.
+
+## Physics props (C++ not compiled yet; runtime smoke test passed)
+- 3D props get `physics_mode` static / dynamic / pushable plus `mass`, `friction`, `bounce`, `gravity_scale`, `push_impulse` (see STUDIO_SPEC.md, "Physics props"). Defaults in the 3D Prop Maker; per-instance overrides in the Side Scroll / Maps inspector (Use Prop clears them).
+- Moving props build as `RigidBody3D`: frozen in the editor viewport and Event Previewer, simulated in the Play tab and the game (with a `PhysicsFloor` and static bodies for static props). Walk solids follow the bodies each frame; a blocked step pushes a pushable prop.
+- Twins kept alike: `StudioPropBuilder` / `runtime/core/prop_builder.gd`, `StudioScene3D` / `runtime/core/scene3d_builder.gd`; `game_runner.gd` builds with `PHYSICS_ACTIVE`.
+- smoke_test.gd: `_check_physics_props()`. 177 checks: 166 passed, 11 warnings, 0 failed (headless, scratch copy).
+- Next: user compiles (scons), then tries a dynamic and a pushable prop in the Prop Maker, an override in the inspector and a push in the Play tab.
+
+## RM Batch 3 parity (rm-studio only; C++ not compiled yet)
+- `StudioRmEvents`: `is_rm_command_string()` / `check_command_string()` for `rm_minigame:` (kinds and forage subtypes), `rm_cabin:` (slots and upgrades), `rm_explore:` (`advance_day`, `night_entry`, `choice`, `use` and the rest), `rm_trio:sora:task`, `rm_cargo:` and `rm_craft:`; new `list_ids()` lists.
+- Inline `rm_cmd` takes `rm_minigame` / `rm_command` (dictionary or string form); the inspector gets Minigame (with a Forage subtype) and RM Command (typed); **+ Add RM Trigger > RM Minigame** with a target-shaped overlay.
+- Problem Checker checks RM strings in event `minigame` rows and in inline triggers.
+- `StudioRmGlossyScreen` (`studio_rm_glossy_screen.{h,cpp}`) mirrors `GlossyScreenPanel` in the Dialogue tab preview, Event Previewer and Play tab for glossy boxes and `RM_SCREEN`.
+- Game project (not in this repo): Cabin anchor slots, facility gear, day cycle and Night Entries tab, quiet choices; a scratch RM check passed 28/28 and the smoke test passed.
+- Next: user compiles (scons), then adds an RM Minigame trigger, edits its kind, runs the Problem Checker on a bad `rm_cabin:` string and previews an `& RM_SCREEN` line in the Dialogue tab, Event Previewer and Play tab.
+
+## Dock windows, Godot Advanced menu and command picker (C++ not compiled yet)
+- Part 0 (compile fixes): the quotes inside the `vformat(...)` error strings of `StudioRmEvents::check_command_string()` are escaped, and `StudioRmGlossyScreen::apply()` no longer calls the host's protected `queue_sort()` (it sends `NOTIFICATION_SORT_CHILDREN` and refits).
+- Parts 1-3 are the same code as `main`: new `studio_dock_window.{h,cpp}` (`StudioDockCanvas` / `StudioDockWindow`, layouts in `res://data/studio_layout.json`), the **Reset Layout** and **Godot Advanced ▾** buttons, and the searchable Event Commands picker. See STUDIO_SPEC.md, "Dock windows", "Godot Advanced menu" and "Event command picker". The Events tab's Command Sequence window holds the List | Graph toggle; Database > RM Systems is untouched by the windows.
+- Part 4: `studio_rm_flow_graph.{h,cpp}`. Database > RM Systems has a **Topology Graph** tab (scenes, maps and expeditions as nodes; exit doors wired to their target rooms; drag to link an exit's `target_door`, drag off to unlink). Events has a **List | Graph** toggle showing the open event as connected cards (True / Else / choice ports). Positions persist in `res://data/rm_flow_layout.json`. See STUDIO_SPEC.md, "RM flow graphs".
+- Hooks in shared files are marked `rm-studio only`: `studio_events_page.{h,cpp}` (toggle, graph, `_flow_*` helpers) and `studio_rm_systems.cpp` (one tab).
+- Next: user compiles (scons), then checks the windows and popup as on `main`, opens Topology Graph (links, a broken door, drag to link, drag off), and the Graph view on an event with If / Show Choices / Random Branch blocks (select, double-click, right-click, +).

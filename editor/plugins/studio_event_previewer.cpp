@@ -37,9 +37,11 @@
 #include "core/object/callable_mp.h"
 #include "editor/plugins/studio_balloons.h"
 #include "editor/plugins/studio_dialogue_boxes.h"
+#include "editor/plugins/studio_rm_glossy_screen.h" // rm-studio only.
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_ui_fx.h"
 #include "editor/plugins/studio_prop_viewport.h"
+#include "editor/plugins/studio_rm_events.h" // rm-studio only.
 #include "editor/plugins/studio_scene3d_builder.h"
 #include "editor/plugins/studio_screen_layer.h"
 #include "scene/3d/sprite_3d.h"
@@ -77,7 +79,7 @@ static String _ep_cmd(const Variant &p_command) {
 }
 
 static bool _ep_is_head(const String &p_cmd) {
-	return p_cmd == "if" || p_cmd == "choice" || p_cmd == "random_branch";
+	return StudioRmEvents::is_if_head(p_cmd) || p_cmd == "choice" || p_cmd == "random_branch"; // rm-studio only: is_if_head() adds rm_if_condition.
 }
 
 static Dictionary _ep_read_json(const String &p_path) {
@@ -469,9 +471,7 @@ bool StudioEventPreviewer::_wait_done() const {
 void StudioEventPreviewer::_place_prop(const String &p_object_id) {
 	const Dictionary object = StudioPropMotion::find_object(scene.get("objects", Array()), p_object_id);
 	Node3D *node = object.is_empty() ? nullptr : StudioScene3D::editable_object_node(world, object); // Out of its tile batch, if in one.
-	if (node) {
-		node->set_transform(StudioScene3D::object_transform(object));
-	}
+	StudioScene3D::place_object_node(node, object);
 }
 
 bool StudioEventPreviewer::_start_prop_motion(const Dictionary &p_command, bool p_snap) {
@@ -673,6 +673,11 @@ void StudioEventPreviewer::_exec(int p_index) {
 
 	if (cmd == "if") {
 		return; // The preview takes the first branch: run on into its body.
+	}
+	if (StudioRmEvents::is_rm_command(cmd)) {
+		// rm-studio only: no /root/RMSurvival here. rm_if_condition takes its first branch, like if.
+		_log(vformat(TTR("Reality's Mirage %s%s: runs in the game only; %s."), cmd, StudioRmEvents::describe(command), cmd == "rm_if_condition" ? TTR("previewing its first branch") : TTR("skipped")));
+		return;
 	}
 	if (cmd == "choice" || cmd == "random_branch") {
 		pc = _first_when(p_index) + 1; // The first option's body.
@@ -1004,6 +1009,7 @@ void StudioEventPreviewer::_show_dialogue_line() {
 	line_label->set_text(dialogue_texts[dialogue_index]);
 	const String box_id = dialogue_index < dialogue_box_ids.size() ? dialogue_box_ids[dialogue_index] : String(StudioDialogueBoxes::DEFAULT_ID);
 	dialogue_panel->add_theme_style_override(SceneStringName(panel), StudioDialogueBoxes::style_for(box_id, box_default_style, EDSCALE));
+	StudioRmGlossyScreen::apply(dialogue_panel, box_id, EDSCALE); // rm-studio only: the RM glossy screen (RM_SCREEN and glossy boxes).
 	dialogue_panel->show();
 	// About the time it takes to read: a second plus 40 ms per character.
 	dialogue_time = 1.0 + 0.04 * dialogue_texts[dialogue_index].length();

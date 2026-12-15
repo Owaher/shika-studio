@@ -379,8 +379,8 @@ Problem Checker decisions (resolved 2026-11-26, Stage 4B)
 Studio UI conventions (resolved 2026-11-26)
 - Numeric fields pair an `HSlider` with a `SpinBox` that share one range, so both drag and typing work.
 - Line borders: every major panel (sidebars, toolbars, list containers, canvas frames and inspector or property sections) on the Story, Maps, Events, Dialogue, Characters and Play tabs sits in a `PanelContainer` with a crisp 1 px outline (a `StyleBoxFlat` with a subtle contrast border and inner padding), so each section has a distinct shape. One shared helper builds the style, so every tab looks the same.
-- Outer columns on the Story, Maps, Events, Dialogue, Characters, Database, Cutscenes and Play tabs are separated by draggable `HSplitContainer`s, so side panels can be narrowed to enlarge the center canvas or workspace.
-- Vertically stacked panels inside a column are separated by draggable `VSplitContainer`s on the Story, Maps, Events, Dialogue, Characters, Cutscenes and Play tabs (for example the Story preview over the click hint, the Maps scene list over the tileset palette, the event info over Event Contents, the Dialogue notes over the script, the Characters preview over its sheet, the Cutscenes preview over its transport, and the Play launch bar over the log), so panels resize vertically too.
+- Outer columns on the Story, Maps, Events, Dialogue, Characters, Database, Cutscenes and Play tabs are separated by draggable `HSplitContainer`s, so side panels can be narrowed to enlarge the center canvas or workspace. Superseded on the Side Scroll, Maps, Events, Dialogue, Characters (Cast), Assets and Prop Library views by the floating sub-windows (see "Dock windows").
+- Vertically stacked panels inside a column are separated by draggable `VSplitContainer`s on the Story, Maps, Events, Dialogue, Characters, Cutscenes and Play tabs (for example the Story preview over the click hint, the Maps scene list over the tileset palette, the event info over Event Contents, the Dialogue notes over the script, the Characters preview over its sheet, the Cutscenes preview over its transport, and the Play launch bar over the log), so panels resize vertically too. Superseded on the Side Scroll, Maps, Events, Dialogue, Characters (Cast), Assets and Prop Library views by the floating sub-windows (see "Dock windows").
 - Story canvas right-click: a menu over the placed item under the cursor (Cast, Props, Doors or Triggers) with **Copy**, **Paste** (at the clicked point) and a red **Delete** that asks first. Paste gives a copied door or trigger a fresh unique ID. Each is one undo step.
 - Saving: one **Save All** button in the top Studio bar, also **Ctrl+S** while focus is anywhere in the Studio. The tabs have no Save buttons of their own. Every top tab with unsaved edits shows a ` *` after its name (Story, Maps, Events, Dialogue, Characters). Save All saves each tab with unsaved edits in tab order and shows a combined summary next to the button (hover for every line). If a tab refuses to save (for example a duplicate Door ID or an empty dialogue Title), Save All shows that tab's reason, switches to it, and stops; tabs before it stay saved.
 - Delete buttons inside entity and command popups are red. Deleting an entity, a layer, an event or an event command always asks first with a `ConfirmationDialog`.
@@ -934,6 +934,16 @@ Story camera guides (resolved 2026-11-28, Stage 4D Part 1)
 - Code: `editor/plugins/studio_prop_motion.{h,cpp}` (namespace `StudioPropMotion`: `Motion`, `is_movable_kind()` (`prop_3d`, `tile_3d`, `sprite_2d`), `find_object()`, `start()`, `step()`, `apply()`, `finish()`, `describe()`) drives the Event Previewer (`studio_event_previewer.cpp`) and the Play tab (`studio_play_page.cpp`, wait state `WAIT_PROP`); `runtime/core/prop_motion.gd` is its twin in `runtime/game_runner.gd`. A motion changes the area's in-memory object (`position`, `rotation_deg`, `scale`, and `collision_override`, which `append_walk_solids()` honours) and then places its node.
 - The node is fetched with `editable_object_node()` (see "Placed tiles"), so a tile drawn by a tile batch is moved out of it first.
 
+### Physics props
+
+- A 3D prop (Assets > 3D Prop Maker) has `physics_mode`: `static` (the default: no body, like before), `dynamic` (falls and settles) or `pushable` (the player can shove it). Tuning: `mass` 1.0 (kg, 0.01-10000), `friction` 0.8 (0-1), `bounce` 0.1 (0-1), `gravity_scale` 1.0 (-10..10) and, for pushable, `push_impulse` 2.5 (0-100). A prop file stores a physics key only when it differs from the default; values out of range are clamped on load.
+- Prop Maker: a **Physics** dropdown (Static / Dynamic (falls and settles) / Pushable (the player can push it)) and five number fields, editable only when the mode isn't static (Push Impulse only for pushable).
+- Per instance (Side Scroll and Maps inspector, `prop_3d`): **Physics** (Use Prop / Static / Dynamic / Pushable) and the five numbers, shown at the prop's value until changed. The keys are stored on the placed object and win over the prop's; **Use Prop** erases all six.
+- Building (`StudioPropBuilder::build()`, options `physics`, `physics_override`, `scale`): a moving prop's root is a `RigidBody3D` (mass, gravity scale, a `PhysicsMaterial` with friction and bounce; meta `studio_physics_mode`, `studio_push_impulse`) with one `CollisionShape3D` per part. A body can't be scaled, so the object scale goes on its `Parts` node and into the shape sizes; the holder keeps position and rotation (`StudioScene3D::item_transform`). Pushable bodies lock X and Z rotation so they slide and turn but don't tip.
+- States (`StudioPropBuilder::PhysicsState`): `PHYSICS_OFF`, `PHYSICS_FROZEN` (the default: a kinematic, frozen, sleeping body; the editor viewport and Event Previewer) and `PHYSICS_ACTIVE` (the Play tab and the game). Active areas with a moving prop also get a `PhysicsFloor` (a `WorldBoundaryShape3D` at the floor height) and static collision bodies for static props, so bodies land on them.
+- The player isn't a physics body: moving props add their walk solids every frame from the live body transform (`append_moving_walk_solids()`; `append_walk_solids()` skips them), and a blocked step pushes a pushable prop it runs into (`push_moving_props()` → `push_body()`: an impulse of `push_impulse` along the step, at most every 200 ms). `place_object_node()` puts a moved prop back (Transform Prop, area re-entry) and zeroes its velocity.
+- Code: `editor/plugins/studio_prop_builder.{h,cpp}` (`get_physics_modes()`, `physics_defaults()`, `clamp_physics_value()`, `resolve_physics()`, `physics_moves()`, `find_body()`, `make_physics_floor()`, `push_body()`), `studio_scene3d_builder.{h,cpp}` (`object_prop()`, `object_moves()`, `has_moving_props()`, `append_moving_walk_solids()`, `push_moving_props()`, `place_object_node()`), `studio_assets_page.*`, `studio_scene3d_editor.cpp`, `studio_play_page.*`, `studio_event_previewer.cpp`. Runtime twins: `runtime/core/prop_builder.gd`, `runtime/core/scene3d_builder.gd` (`build(source, characters, physics)`), `runtime/game_runner.gd` (builds with `PHYSICS_ACTIVE`). The smoke test's `_check_physics_props()` covers the builder states, overrides, the floor and pushing.
+
 ### Studio UI feedback
 
 - `editor/plugins/studio_ui_fx.{h,cpp}` (editor only): popups (Event Commands, the event list menu, Dialogue Commands, the dialogue Box menu) rise 6 px and fade in over 0.10 s; the 3D inspector's fold sections fade; toasts slide in at the bottom right for about 2.2 s (Save All, duplicates, lighting presets) and never take clicks or focus.
@@ -968,9 +978,119 @@ Story camera guides (resolved 2026-11-28, Stage 4D Part 1)
 - While `res://addons/rm_studio/plugin.cfg` is still enabled, a banner warns that two editors can write the same files.
 - Code: `editor/plugins/studio_rm_systems.{h,cpp}` (`StudioRmSystems`), hooked into `studio_database_page.cpp`.
 
+### RM event commands (rm-studio branch only)
+
+- The Event Commands popup has a 7th category, **7. Reality's Mirage**, with five structured commands. Dropdowns are read from `res://data/rm_*.json` each time the parameter popup opens; an ID that's no longer in the data is kept and shown as "(missing)".
+
+| cmd | Popup entry | Parameters |
+|---|---|---|
+| `rm_set_zone` | Set Temperature Zone... | `zone_id`: a key of `rm_survival_config.zones` |
+| `rm_run_action` | Run Exploration Action / Rest... | `action_id`: a key of `rm_actions.actions`, then `rm_actions.rests` |
+| `rm_campfire` | Campfire Control... | `mode`: `ignite`, `extinguish` or `tend` |
+| `rm_trio_action` | Trio & Pushcart Action... | `action`: `cart_hitch`, `cart_park`, `cart_unblock`, `sora_carry`, `sora_board_cart`, `sora_place`, `spot_set` or `spot_clear`; `spot_tag`: a key of `rm_trio_config.safe_spots` (used by `spot_set`, optional otherwise) |
+| `rm_if_condition` | If Survival Condition... | `metric`: `ap`, `warmth`, `stamina`, `discovery_pct`, `sora_in_range`, `carrying_sora`, `cart_hitched` or `last_ok`; `who`: `nova` or `sora` (for warmth / stamina); `op`: `==`, `!=`, `>=`, `<=`, `>` or `<`; `value` (int; yes / no metrics are 1 / 0); `has_else` |
+
+- `rm_if_condition` is a block head shaped like `if`: an optional `else` row and an `end`, with the same indent, folding, Else Branch toggle and normalization (`StudioRmEvents::is_if_head()` in the Events page, Play tab, Event Previewer and Problem Checker; `SD.is_block_head()` in the runtime).
+- Game (`game_runner.gd`): the four action commands call `/root/RMSurvival` directly (`set_zone`, `perform` with rests picked when the ID is only in `rests`, `ignite_campfire` / `tend_campfire` / `extinguish_campfire`, and `run_trio_command` with the action spelled as `rm_trio:<group>:<verb>[:<spot_tag>]`). A refusal sets `rm_last_ok = 0` and is logged. `rm_if_condition` reads `ap()`, `warmth(who)`, `stamina(who)`, `discovery_pct()`, `sora_reach().in_range`, `is_carrying_sora()`, `is_cart_hitched()` or the `rm_last_ok` Variable, and takes Else when RMSurvival isn't loaded or the metric is unknown. The `minigame` strings (`rm_explore:`, `rm_trio:`, `rm_cargo:`, `rm_craft:`) still work unchanged; `rm_explore:campfire:extinguish` is new.
+- `extinguish_campfire()` (RMSurvival) puts a lit fire out at once for no AP or Stamina; it's refused when no fire is lit.
+- Studio Play tab: no RMSurvival, so the four action commands are logged and skipped, and `rm_if_condition` takes its Else branch (or skips the block). The Event Previewer logs them and previews `rm_if_condition`'s first branch, like `if`.
+- Problem Checker: errors for an `rm_set_zone` / `rm_run_action` ID that isn't in the data, an unknown Campfire mode or Trio action; warnings for `spot_set` without a known safe spot and for an unknown `rm_if_condition` metric, compare or character. Data checks (when RM data exists): each expedition's `area_id` and `linked_areas` must be a `res://scenes/<id>.json` or `res://maps/<id>.json` (error), and `rm_trio_config.carry.sora_character_id` / `carry_character_id` must be in `characters.json` (error; empty is a warning).
+- RM Systems' Copy and Gen Event still produce the `minigame` strings.
+- Code: `editor/plugins/studio_rm_events.{h,cpp}` (`StudioRmEvents`), hooked into `studio_events_page.*`, `studio_play_page.cpp`, `studio_event_previewer.cpp` and `studio_problem_checker.cpp` (lines marked `rm-studio only`); runtime in `game_runner.gd` (`_exec_rm_command`, `_rm_condition`), `core/shika_data.gd` and `rm_systems/rm_survival_state.gd`.
+
+### RM viewport overlays and inline RM triggers (rm-studio branch only)
+
+- 3D editor toolbar (Side Scroll and Maps), shown only when `res://data/rm_survival_config.json` exists: **+ Add RM Trigger ▾** and the **RM Overlays** toggle. The toggle is on by default and is remembered per project (`studio_scene3d/rm_overlays` project metadata).
+- **RM Overlays** draws lines in the viewport without Play or F5. They are redrawn after every rebuild, gizmo drag, selection change and `event_id` / `id` edit. RM data is read only, and re-read when a file's modified time changes.
+
+| Overlay | Drawn for | Look |
+|---|---|---|
+| Sora comfort ring | `npc` whose `character_id` is `rm_trio_config.carry.sora_character_id` | ground ring of `comfort.base_comfort_radius_m`; dashed ring at base + `radius_per_comfort_lv_m` × `max_comfort_lv` |
+| Pushcart ring | `prop_3d` / `sprite_2d` whose object `id` is `rm_trio_config.cart.cart_object_id` | double ground ring, 1.2 m × the larger of scale X / Z |
+| Safe spot | `trigger_3d` whose command is `rm_trio_action` `spot_set` (or minigame `rm_trio:spot:set:<tag>`) | double ring filling the box floor |
+| Temperature zone | `trigger_3d` whose command is `rm_set_zone` (or minigame `rm_explore:zone:<id>`) | box edges redrawn in the zone colour plus a floor cross: `warm` amber, `sheltered` green, `exposed` ice blue, `windstorm` violet, other configured zones grey, a zone missing from the config red |
+| Campfire / rest | `trigger_3d` whose command is `rm_campfire` or an `rm_run_action` of a rest | dashed orange floor ring |
+
+- A trigger's command is its inline `rm_cmd`. Failing that, it is the RM command of its event `res://events/<event_id>.json`, but only when that event is that one command (blank and comment rows aside). Gen Event stubs in `00_RM_Auto` count.
+- **Inline `rm_cmd`**: a `trigger_3d` may carry one `rm_set_zone`, `rm_run_action`, `rm_campfire` or `rm_trio_action` command, shaped exactly like the event command, for example `"rm_cmd": {"cmd": "rm_set_zone", "zone_id": "warm"}`.
+  - When the trigger fires, the command runs first, then `event_id` if it has one. `once` and the fired-key rules are unchanged.
+  - A trigger with only `rm_cmd` is complete: no "has no event" error.
+  - Area triggers (`trigger_type: "area"`) also fire on entry for `rm_cmd`.
+  - Triggers with only `event_id`, and the `00_RM_Auto` stub events, work as before.
+- **+ Add RM Trigger** presets. Each adds a `trigger_3d` (`trigger_type: "event"`, no `event_id`) in one undo step, pre-filled with the first ID in the data. A preset is disabled when its table is empty.
+
+| Preset | Activation | once | rm_cmd |
+|---|---|---|---|
+| Temperature Zone (4 × 2 × 4 m) | touch | false | `rm_set_zone`, first zone |
+| Safe Spot | touch | false | `rm_trio_action` `spot_set`, first safe spot |
+| Campfire / Rest | action | false | `rm_campfire` `ignite` (the first rest via `rm_run_action` when the config has no `campfire`) |
+| Resource / Landmark | action | true | `rm_run_action`, first action |
+
+- **Inspector**: a selected `trigger_3d` gets a **Reality's Mirage** section.
+  - With `rm_cmd`: a Command dropdown (Set Zone, Run Action / Rest, Campfire, Trio Action), a Zone / Action / Mode / Trio dropdown, and a Spot dropdown for `spot_set`. IDs come from `StudioRmEvents::list_ids()`; an ID that's no longer in the data is kept and shown as "(missing)". **Remove Inline RM Command** deletes the key.
+  - Without `rm_cmd`: **Convert to Inline RM Trigger**. If the event is a single RM command (a Gen Event stub, `minigame` strings included), that command moves onto the trigger and `event_id` is cleared; the event file stays. Otherwise the trigger gets a Set Zone and keeps its event.
+- Studio Play tab: an inline `rm_cmd` is logged ("Trigger <id>: Reality's Mirage <cmd>: …: runs in the game only; skipped.") and then the trigger's event runs as usual.
+- Problem Checker: an `rm_cmd` whose `cmd` isn't one of the four is an error. A valid one gets `StudioRmEvents::check_command()`'s checks. An event trigger with `rm_cmd` and no `event_id` is not flagged.
+- Game (`game_runner.gd`): `_trigger_rm_command()` reads `rm_cmd` (`RM_INLINE_COMMANDS`; any other cmd is logged and ignored), and `_fire_trigger()` runs it through `_exec_rm_command()` before the event.
+- Code: `editor/plugins/studio_rm_gizmos.{h,cpp}` (`StudioRmGizmos`: overlays, `classify()`, `command_from_event()`, presets; `StudioRmTriggerPanel`: the inspector section). It is hooked into `studio_scene3d_editor.*`, `studio_play_page.cpp` and `studio_problem_checker.cpp` (lines marked `rm-studio only`). `StudioScene3DEditor::_add_object()` gains an optional `p_extra` Dictionary of keys merged into the new object.
+
+### RM Batch 3 commands and the glossy screen (rm-studio branch only)
+
+- New RM command strings (event `minigame` rows, or a trigger's inline `rm_cmd`), checked by `StudioRmEvents::check_command_string()`:
+  - `rm_minigame:<firecraft|forage|spearfish|hunt>[:<param>]` (forage takes a subtype: berries, mushrooms, deadwood, fruit, plus any in `rm_crafting_config.minigames.forage.kinds`).
+  - `rm_cabin:open`, `rm_cabin:install:<slot>:<upgrade>` (the upgrade must be in that slot's `upgrades`), `rm_cabin:remove:<slot>`, `rm_cabin:toggle_light:<slot>` (`rm_crafting_config.cabin`).
+  - `rm_explore:start|action|rest|zone|campfire|end|logbook|discover|storm|advance_day|night_entry:<id>|choice:<key>:<value>|use:<gear item>`; `rm_trio:sora:task:<task|cancel|collect>` and `rm_trio:spot:set:<tag>`; `rm_cargo:open|give|take|withdraw|use|deposit_all|transfer:<from>:<to>:<item>`; `rm_craft:open|make|delegate:<recipe>`.
+- Inline `rm_cmd` also takes `{"cmd": "rm_minigame", "minigame_id": "rm_minigame:forage:berries"}` and `{"cmd": "rm_command", "command": "rm_cabin:open"}`, or either as a plain string (read like `game_runner.gd`'s `_trigger_rm_command()`). The inspector's Command dropdown gains **Minigame** (a Minigame dropdown, plus a Forage dropdown for forage) and **RM Command (typed)** (shown in the summary; edit the text in `rm_cmd`).
+- **+ Add RM Trigger** gains **RM Minigame** (action key, repeatable, `rm_minigame:firecraft`). Its overlay is a target: outer and inner floor rings with four ticks, gold for firecraft, green forage, blue spearfish, red hunt.
+- Problem Checker: unknown minigame kinds, forage subtypes, Cabin slots or upgrades (or an upgrade in the wrong slot), expeditions, actions, zones, night entries, items, recipes and Sora tasks are errors; an unknown safe spot is a warning. `StudioRmEvents::list_ids()` gains `minigame_kinds`, `forage_kinds`, `cabin_slots`, `cabin_upgrades`, `items`, `recipes`, `sora_tasks`, `expeditions` and `night_entries`.
+- **Glossy screen**: a Dialogue Box is glossy when its `glossy_screen` key says so, else when it has `front_image`, `glow` or `grid` or is `RM_SCREEN`. The Database keeps those keys (rows are edited key by key). The Dialogue tab preview, the Event Previewer and the Play tab draw a glossy box like the game's `GlossyScreenPanel`: the 9-slice `image` (or a dark navy fill), the project's `res://runtime/ui/glossy_screen_glow.gdshader` inset by the slices, and a double-line grid (or `front_image`), with the box's `margin_*` as padding.
+- Code: `studio_rm_events.{h,cpp}`, `studio_rm_gizmos.{h,cpp}`, `studio_problem_checker.cpp`, and `editor/plugins/studio_rm_glossy_screen.{h,cpp}` (`StudioRmGlossyScreen::apply()`), hooked into `studio_dialogue_editor.cpp`, `studio_event_previewer.cpp` and `studio_play_page.cpp` (lines marked `rm-studio only`). Game side: `rm_systems/rm_survival_state.gd` (`run_any_command()`), `runtime/game_runner.gd`, `runtime/ui/glossy_screen_panel.gd`.
+
 ### Event editor inputs
 
 - Wait's `frames` is a plain number box, 1-6000. Set Move Speed steps by 0.05, and other numeric fields keep their own ranges and steps.
+
+### Dock windows (FL Studio-style sub-windows)
+
+- `StudioDockCanvas` (the workspace) and `StudioDockWindow` (a framed sub-window), in `editor/plugins/studio_dock_window.{h,cpp}`, replace the rigid `HSplitContainer` / `VSplitContainer` columns on the authoring tabs. Windows float on the canvas, can overlap, and keep the page's own widgets inside (a window's content scrolls when the window is smaller than its minimum size).
+- Header: the title, a **shade** button (collapse to the title bar) and a **maximize / restore** button (double-clicking the header does the same). Dragging the header moves the window. The focused window has a blue border; a click anywhere inside a window raises it to the front.
+- Resize: 8 handles (4 edges, 4 corners, 5 px wide, with the matching resize cursors) and a minimum size per window. A shaded window resizes sideways only; a maximized one doesn't resize.
+- Magnetic snapping ("clipping"): within **12 px** of another visible window's edge or the canvas border, the moving edge snaps flush and a yellow guide line is drawn. Dragging farther lets windows overlap freely. Hold **Alt** while dragging to switch snapping off.
+- Reflow: each window stores its rect as fractions (0.0 to 1.0) of the canvas width and height, plus `shaded`, `maximized` and its stacking order, so the layout scales when the editor window resizes. A window's title bar stays reachable when the canvas shrinks.
+- Layout file: `res://data/studio_layout.json`, `{"version": 1, "pages": {page id: {window id: {"x", "y", "w", "h", "shaded", "maximized", "z"}}}}` (tab indent, trailing newline, written only when its text changed; the other pages' entries are kept). A window with no saved entry uses its default rect. The Side Scroll tab's page ID is `side_scroll`, Maps `maps`, plus `events`, `dialogue`, `characters`, `assets` and `prop_library`.
+- **Reset Layout** (top bar, next to Godot Advanced) resets the windows of the tab that is showing to their default rects and saves.
+- Windows by tab:
+  - Side Scroll and Maps (`StudioScene3DEditor`): Area Browser, Scene Hierarchy, 3D Viewport, Selected Object Inspector, Scene Settings, Environment & Lighting.
+  - Assets (3D Prop Maker): 3D Prop Viewport, Parts Hierarchy, Part & Material Inspector.
+  - Events: Events Browser, Command Sequence (the event info and Event Contents), Command Inspector (the selected command as JSON, with Edit Command...) and Event Previewer (shown with the Previewer toggle).
+  - Dialogue: Dialogues Browser, Dialogue Tree / Editor, Line & Choice Inspector (the preview column).
+  - Characters (Cast): Characters Browser, Character Properties, Sprite Sheet & Animation Preview. The NPC Generator and the Database registries keep their columns.
+  - Database > Prop Library: Catalog List, 360° Turntable Preview, Prop Inspector. Registries, Raw Assets and Cutscene Videos keep their columns.
+
+### Godot Advanced menu
+
+- The top bar's **Godot Advanced ▾** button opens a popup under it. While the Studio tab is showing, Godot's side docks (distraction-free mode), its menu bar, workspace buttons, run / renderer toolbar and bottom dock strip are hidden so the Studio keeps the whole screen.
+  - **Godot Menus**: Scene, Project, Debug, Editor and Help open Godot's own `PopupMenu` under the button.
+  - **Workspaces**: 2D, 3D, Script, Game, Asset Store and Studio switch the main screen (a button is disabled when this build has no such workspace).
+  - **Bottom Docks**: Output, Debugger, Audio, Animation and Shader Editor open that bottom panel; clicking the open one closes it and hides the native strip again (a button is disabled when the dock isn't there).
+  - **Utilities**: Project Settings, Editor Settings, Reload Project and **Pin Native Bars**, which keeps the side docks and the native bars showing in the Studio.
+- Leaving the Studio tab brings every hidden bar back.
+
+### Event command picker
+
+- `+ Add Command` (the ◆ row) opens Event Commands: at most 75% of the editor window tall and 90% wide, centered, resizable. A **Search commands...** box (focused on open) filters live across every category by words in the label or command ID; **Enter** picks the first match. A left rail (**All** and each category) filters by category, and the command list scrolls.
+
+### RM flow graphs (rm-studio branch only)
+
+- `studio_rm_flow_graph.{h,cpp}` use `GraphEdit` / `GraphNode`. Node positions persist in `res://data/rm_flow_layout.json`: `{"version": 1, "topology": {key: [x, y]}, "events": {event id: {node: [x, y]}}}` (tab indent, trailing newline, written only when changed).
+- **Topology Graph** (Database > RM Systems > Topology Graph, `StudioRmTopologyGraph`): one node per scene and map (`StudioDoors::list_areas()`), plus one per expedition in `res://data/rm_expeditions.json`.
+  - An area node shows its Exploration Area (the expeditions whose `area_id` is this area), the default temperature zone and starting AP of that expedition, and **Linked Room** (yes with in / out counts, no, or broken when an exit's `target_door` names a missing door).
+  - Output ports: one per exit door (`trigger_3d` with `trigger_type` exit, or an older 2D map exit) and one per `change_area` command in the events its triggers run. They are wired to the room that holds the target door. Expeditions are wired to their area.
+  - Drag a door port onto a room to set that exit's `target_door` (a menu picks the door when the room has several); drag a connection off to clear it. The area file is written with `StudioAreas::write()`; reopen the area in its tab if it was open. `change_area` links and expedition `area_id` are shown only (edit them in the Events tab and Database > RM Systems > Exploration).
+  - **Refresh** reloads from disk; **Auto Layout** arranges and stores the positions.
+- **Event graph** (Events > Event Contents > **List | Graph**, `StudioRmEventGraph`): the open event's commands as connected cards. An Event Start card leads into the first command; each command's **Next** port leads to the following one. `if` and `rm_if_condition` blocks get **True** and **Else** ports, Show Choices and Random Branch one port per `when`; the commands of a branch hang off its port and the branches rejoin at the card after the block.
+  - The graph is a view of the command array. A card click selects the same row as the list, double-click edits the command (the list's own dialogs), right-click opens the list's context menu (copy, cut, paste, duplicate, delete), and **+** on a card or port opens Event Commands to insert there. Every change rebuilds both views, so Auto-Save and the Command Inspector stay in step.
+  - Dragging connections between cards isn't supported: the order is the array's order; use + or the List view to change it.
 
 ## Status
 

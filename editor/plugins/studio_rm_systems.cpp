@@ -38,6 +38,7 @@
 #include "core/object/callable_mp.h"
 #include "core/os/keyboard.h"
 #include "editor/file_system/editor_file_system.h"
+#include "editor/plugins/studio_rm_flow_graph.h"
 #include "editor/plugins/studio_database_page.h"
 #include "editor/plugins/studio_ui_fx.h"
 #include "editor/settings/editor_settings.h"
@@ -2279,6 +2280,11 @@ StudioRmSystems::StudioRmSystems() {
 		scroll->add_child(margin);
 		section_boxes[i] = _column(margin);
 	}
+	// Topology Graph: scenes, maps and expeditions as connected nodes (studio_rm_flow_graph.h).
+	StudioRmTopologyGraph *topology_graph = memnew(StudioRmTopologyGraph);
+	topology_graph->set_v_size_flags(SIZE_EXPAND_FILL);
+	tabs->add_child(topology_graph);
+	tabs->set_tab_title(SECTION_MAX, TTRC("Topology Graph"));
 	_apply_tab_visibility();
 
 	reload_confirm = memnew(ConfirmationDialog);

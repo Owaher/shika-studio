@@ -41,6 +41,9 @@ class Label;
 class LineEdit;
 class OptionButton;
 class PanelContainer;
+class PopupMenu;
+class PopupPanel;
+class CheckBox;
 class StudioAssetsPage;
 class StudioCharactersPage;
 class StudioDatabasePage;
@@ -164,7 +167,15 @@ class StudioEditorPlugin : public EditorPlugin {
 	StudioProblemChecker *problem_checker = nullptr;
 	StudioSearch *search = nullptr; // Studio-wide search (Ctrl+F).
 	Label *save_status_label = nullptr; // The last Save All result; the full summary is its tooltip.
-	Button *advanced_button = nullptr;
+	Button *advanced_button = nullptr; // "Godot Advanced": opens advanced_popup.
+	Button *reset_layout_button = nullptr; // Resets the active tab's dock windows.
+	PopupPanel *advanced_popup = nullptr;
+	CheckBox *pin_bars_check = nullptr;
+	Vector<Button *> workspace_buttons;
+	Vector<Button *> bottom_dock_buttons;
+	Vector<Button *> menu_buttons;
+	Vector<ObjectID> hidden_native; // Native title bar controls this Studio hid.
+	bool bottom_panel_hidden = false;
 	Button *sfx_button = nullptr; // UI sounds on / off (StudioUiFx; the volume is in Editor Settings).
 	Vector<Control *> pages;
 	Vector<String> page_titles; // Translated tab titles, without the " *" unsaved marker.
@@ -210,7 +221,20 @@ class StudioEditorPlugin : public EditorPlugin {
 	void _reveal_problem(const Dictionary &p_problem);
 	void _save_all();
 	void _main_gui_input(const Ref<InputEvent> &p_event);
-	void _advanced_toggled(bool p_pressed);
+	void _advanced_pressed();
+	void _pin_bars_toggled(bool p_pressed);
+	void _reset_layout_pressed();
+	void _open_native_menu(const String &p_title);
+	void _show_native_menu(const String &p_title);
+	void _select_workspace(const String &p_name);
+	void _toggle_bottom_dock(const String &p_name);
+	void _open_project_settings();
+	void _open_editor_settings();
+	void _reload_project();
+	void _refresh_advanced_popup();
+	void _set_native_bars_hidden(bool p_hidden);
+	PopupMenu *_find_native_menu(const String &p_title) const;
+	int _find_bottom_tab(const String &p_name) const;
 	void _sfx_toggled(bool p_pressed);
 	void _distraction_free_mode_changed(bool p_enabled);
 	void _apply_studio_docks();

@@ -40,12 +40,15 @@
 #include "editor/gui/editor_file_dialog.h"
 #include "editor/plugins/studio_camera_director.h"
 #include "editor/plugins/studio_database_page.h"
+#include "editor/plugins/studio_dock_window.h"
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/plugins/studio_event_previewer.h"
 #include "editor/plugins/studio_folder_tree.h"
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc::list_pools() for Set Ambience Crowd.
 #include "editor/plugins/studio_prop_motion.h"
+#include "editor/plugins/studio_rm_flow_graph.h" // rm-studio only.
+#include "editor/plugins/studio_rm_events.h" // rm-studio only.
 #include "editor/plugins/studio_ui_fx.h"
 #include "editor/plugins/studio_scene3d_builder.h"
 #include "editor/settings/editor_settings.h"
@@ -58,6 +61,8 @@
 #include "scene/gui/item_list.h"
 #include "scene/gui/label.h"
 #include "scene/gui/line_edit.h"
+#include "scene/gui/scroll_container.h"
+#include "scene/main/window.h"
 #include "scene/gui/option_button.h"
 #include "scene/gui/panel_container.h"
 #include "scene/gui/popup_menu.h"
@@ -134,6 +139,12 @@ static const CommandSpec COMMANDS[] = {
 	{ "minigame", TTRC("Start Minigame..."), TTRC("Minigame"), StudioEventsPage::CATEGORY_AUDIO },
 	{ "save_screen", TTRC("Open Save Screen"), TTRC("Open Save Screen"), StudioEventsPage::CATEGORY_AUDIO },
 	{ "title_screen", TTRC("Return to Title"), TTRC("Return to Title"), StudioEventsPage::CATEGORY_AUDIO },
+	// rm-studio only: Reality's Mirage (studio_rm_events.*; the game runs them against /root/RMSurvival).
+	{ "rm_set_zone", TTRC("Set Temperature Zone..."), TTRC("RM Zone"), StudioEventsPage::CATEGORY_RM },
+	{ "rm_run_action", TTRC("Run Exploration Action / Rest..."), TTRC("RM Action"), StudioEventsPage::CATEGORY_RM },
+	{ "rm_campfire", TTRC("Campfire Control..."), TTRC("RM Campfire"), StudioEventsPage::CATEGORY_RM },
+	{ "rm_trio_action", TTRC("Trio & Pushcart Action..."), TTRC("RM Trio"), StudioEventsPage::CATEGORY_RM },
+	{ "rm_if_condition", TTRC("If Survival Condition..."), TTRC("If RM"), StudioEventsPage::CATEGORY_RM },
 };
 
 static constexpr const char *CATEGORY_TITLES[] = {
@@ -143,6 +154,7 @@ static constexpr const char *CATEGORY_TITLES[] = {
 	TTRC("4. Camera, Mood & Shaders"),
 	TTRC("5. Characters & Movement"),
 	TTRC("6. Audio, Cutscenes & Transitions"),
+	TTRC("7. Reality's Mirage"), // rm-studio only.
 };
 
 static const Color CATEGORY_COLORS[] = {
@@ -152,6 +164,7 @@ static const Color CATEGORY_COLORS[] = {
 	Color(0.45, 0.9, 0.8), // Camera, Mood & Shaders
 	Color(1.0, 0.65, 0.45), // Characters & Movement
 	Color(1.0, 0.55, 0.75), // Audio, Cutscenes & Transitions
+	Color(0.6, 0.85, 1.0), // rm-studio only: Reality's Mirage
 };
 static const Color COMMENT_COLOR = Color(0.55, 0.75, 0.55);
 static const Color UNKNOWN_COLOR = Color(0.55, 0.55, 0.55);
@@ -321,6 +334,17 @@ static const ParamSpec PARAMS[] = {
 	{ "show_image", "scale", TTRC("Scale (custom)"), StudioEventsPage::PARAM_FLOAT, "1", 0.05, 20, "" },
 	{ "show_image", "frames", TTRC("Fade In Frames"), StudioEventsPage::PARAM_INT, "15", 0, 600, "" },
 	{ "show_image", "wait", TTRC("Wait Until Done"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
+	// rm-studio only: Reality's Mirage. PARAM_RM_LIST's choices name a StudioRmEvents::list_ids() list.
+	{ "rm_set_zone", "zone_id", TTRC("Zone"), StudioEventsPage::PARAM_RM_LIST, "", 0, 0, "zones" },
+	{ "rm_run_action", "action_id", TTRC("Action / Rest"), StudioEventsPage::PARAM_RM_LIST, "", 0, 0, "actions" },
+	{ "rm_campfire", "mode", TTRC("Mode"), StudioEventsPage::PARAM_ENUM, "ignite", 0, 0, "ignite|extinguish|tend" },
+	{ "rm_trio_action", "action", TTRC("Action"), StudioEventsPage::PARAM_ENUM, "cart_hitch", 0, 0, "cart_hitch|cart_park|cart_unblock|sora_carry|sora_board_cart|sora_place|spot_set|spot_clear" },
+	{ "rm_trio_action", "spot_tag", TTRC("Spot Tag (spot_set)"), StudioEventsPage::PARAM_RM_LIST, "", 0, 0, "safe_spots" },
+	{ "rm_if_condition", "metric", TTRC("Metric"), StudioEventsPage::PARAM_ENUM, "ap", 0, 0, "ap|warmth|stamina|discovery_pct|sora_in_range|carrying_sora|cart_hitched|last_ok" },
+	{ "rm_if_condition", "who", TTRC("Character (warmth / stamina)"), StudioEventsPage::PARAM_ENUM, "nova", 0, 0, "nova|sora" },
+	{ "rm_if_condition", "op", TTRC("Compare"), StudioEventsPage::PARAM_ENUM, "==", 0, 0, "==|!=|>=|<=|>|<" },
+	{ "rm_if_condition", "value", TTRC("Value (1 = yes, 0 = no)"), StudioEventsPage::PARAM_INT, "0", -1000, 1000, "" },
+	{ "rm_if_condition", "has_else", TTRC("Else Branch"), StudioEventsPage::PARAM_BOOL, "false", 0, 0, "" },
 	{ "hide_image", "slot", TTRC("Slot"), StudioEventsPage::PARAM_INT, "1", 1, 99, "" },
 	{ "hide_image", "all", TTRC("Clear All Images"), StudioEventsPage::PARAM_BOOL, "false", 0, 0, "" },
 	{ "hide_image", "frames", TTRC("Fade Out Frames"), StudioEventsPage::PARAM_INT, "15", 0, 600, "" },
@@ -337,7 +361,7 @@ static String _cmd_of(const Variant &p_command) {
 }
 
 static bool _is_block_head(const String &p_cmd) {
-	return p_cmd == "if" || p_cmd == "choice" || p_cmd == "random_branch";
+	return StudioRmEvents::is_if_head(p_cmd) || p_cmd == "choice" || p_cmd == "random_branch"; // rm-studio only: is_if_head() adds rm_if_condition.
 }
 
 static bool _is_branch(const String &p_cmd) {
@@ -530,7 +554,7 @@ Array StudioEventsPage::_normalize_commands(const Array &p_commands, PackedStrin
 		}
 		Dictionary command = Dictionary(entry).duplicate();
 		if (cmd == "else" || cmd == "when" || cmd == "end") {
-			const bool fits = !stack.is_empty() && (cmd == "end" || (cmd == "else" && stack[stack.size() - 1].cmd == "if" && !stack[stack.size() - 1].has_else) || (cmd == "when" && (stack[stack.size() - 1].cmd == "choice" || stack[stack.size() - 1].cmd == "random_branch")));
+			const bool fits = !stack.is_empty() && (cmd == "end" || (cmd == "else" && StudioRmEvents::is_if_head(stack[stack.size() - 1].cmd) && !stack[stack.size() - 1].has_else) || (cmd == "when" && (stack[stack.size() - 1].cmd == "choice" || stack[stack.size() - 1].cmd == "random_branch")));
 			if (!fits) {
 				result.push_back(_stray_comment(entry, vformat(TTR("stray %s"), cmd)));
 				r_problems.push_back(vformat(TTR("Command %d (%s) is outside its block; it's kept as a comment."), i + 1, cmd));
@@ -565,7 +589,7 @@ Array StudioEventsPage::_normalize_commands(const Array &p_commands, PackedStrin
 		}
 	}
 	for (int i = 0; i < result.size(); i++) {
-		if (_cmd_of(result[i]) != "if") {
+		if (!StudioRmEvents::is_if_head(_cmd_of(result[i]))) { // rm-studio only: and rm_if_condition.
 			continue;
 		}
 		const int end = _block_end(result, i);
@@ -767,6 +791,9 @@ String StudioEventsPage::_row_text(int p_index) const {
 		return vformat(TTR("(Unknown command \"%s\", kept as-is and skipped in Play)"), cmd);
 	}
 	const String label = TTRGET(spec->row_label);
+	if (StudioRmEvents::is_rm_command(cmd)) { // rm-studio only.
+		return label + StudioRmEvents::describe(command);
+	}
 	if (cmd == "dialogue") {
 		const String title = str("title");
 		bool found = false;
@@ -1583,7 +1610,7 @@ void StudioEventsPage::_rebuild_contents(int p_select_index) {
 		add_row(ROW_COMMAND, i, depth);
 		if (_is_block_head(cmd)) {
 			Frame frame;
-			frame.in_body = cmd == "if";
+			frame.in_body = StudioRmEvents::is_if_head(cmd); // rm-studio only: and rm_if_condition.
 			stack.push_back(frame);
 		}
 	}
@@ -1620,6 +1647,72 @@ void StudioEventsPage::_rebuild_contents(int p_select_index) {
 	if (to_select) {
 		contents_tree->scroll_to_item(to_select);
 	}
+	_refresh_flow_graph(); // rm-studio only.
+}
+
+// ---------------------------------------------------------------------------
+// rm-studio only: the List | Graph toggle. The graph is a view of `commands`; every edit goes back through the
+// list's own functions, which change the array and rebuild both views.
+
+void StudioEventsPage::_set_graph_view(bool p_graph) {
+	contents_frame->set_visible(!p_graph);
+	flow_graph->set_visible(p_graph);
+	_refresh_flow_graph();
+}
+
+void StudioEventsPage::_refresh_flow_graph() {
+	if (!flow_graph || !flow_graph->is_visible()) {
+		return;
+	}
+	PackedStringArray labels;
+	PackedColorArray colors;
+	for (int i = 0; i < commands.size(); i++) {
+		labels.push_back(_row_text(i));
+		colors.push_back(_row_color(i));
+	}
+	flow_graph->set_commands(event_open ? _get_string(event, "id") : String(), commands, labels, colors);
+	const Row row = _selected_row();
+	if (row.index >= 0 && row.kind == ROW_COMMAND) {
+		flow_graph->select_command(row.index);
+	}
+}
+
+int StudioEventsPage::_row_of_command(int p_index) const {
+	for (int r = 0; r < rows.size(); r++) {
+		if (rows[r].kind == ROW_COMMAND && rows[r].index == p_index) {
+			return r;
+		}
+	}
+	return -1;
+}
+
+void StudioEventsPage::_flow_select(int p_index) {
+	const int r = _row_of_command(p_index);
+	TreeItem *root = contents_tree->get_root();
+	if (r >= 0 && root && r < root->get_child_count()) {
+		root->get_child(r)->select(1);
+	}
+}
+
+void StudioEventsPage::_flow_activate(int p_index) {
+	_flow_select(p_index);
+	_contents_activated();
+}
+
+void StudioEventsPage::_flow_menu(int p_index, const Vector2 &p_screen_position) {
+	const int r = _row_of_command(p_index);
+	if (r >= 0) {
+		_flow_select(p_index);
+		_open_context_menu(r, p_screen_position);
+	}
+}
+
+void StudioEventsPage::_flow_insert(int p_at) {
+	if (!event_open || !_is_valid_insert_point(p_at)) {
+		_set_status(TTR("A command can't be added there."));
+		return;
+	}
+	_open_commands_popup(p_at);
 }
 
 // Shows or hides rows inside folded blocks, updates the fold markers, and re-stripes the visible rows.
@@ -1660,6 +1753,21 @@ void StudioEventsPage::_apply_folds() {
 
 void StudioEventsPage::_contents_selection_changed() {
 	_apply_folds(); // Moves the selection outline to the newly selected row.
+	_update_command_inspector();
+	if (flow_graph && flow_graph->is_visible()) { // rm-studio only.
+		const Row row = _selected_row();
+		if (row.index >= 0 && row.kind == ROW_COMMAND) {
+			flow_graph->select_command(row.index);
+		}
+	}
+}
+
+// The Command Inspector window: the selected command as indented JSON.
+void StudioEventsPage::_update_command_inspector() {
+	const Row row = _selected_row();
+	const bool is_command = event_open && row.index >= 0 && row.kind != ROW_INSERT && row.index < commands.size();
+	inspector_edit_button->set_disabled(!is_command);
+	inspector_text->set_text(is_command ? JSON::stringify(commands[row.index], "\t", false) : String());
 }
 
 StudioEventsPage::Row StudioEventsPage::_selected_row() const {
@@ -2163,7 +2271,55 @@ void StudioEventsPage::_contents_empty_clicked(const Vector2 &p_position, MouseB
 
 void StudioEventsPage::_open_commands_popup(int p_insert_at) {
 	insert_at = p_insert_at;
-	commands_dialog->popup_centered_clamped(Size2(900, 560) * EDSCALE, 0.9);
+	command_search->set_text(String());
+	command_filter = -1;
+	command_rail_buttons[0]->set_pressed_no_signal(true);
+	_command_filter_changed();
+	// At most 75% of the editor window tall (and 90% wide), centered, so its borders stay on screen.
+	const Window *host = get_window();
+	const Size2 host_size = host ? Size2(host->get_size()) : Size2(1280, 720) * EDSCALE;
+	const Size2 size = Size2(MIN(900 * EDSCALE, host_size.x * 0.9), MIN(560 * EDSCALE, host_size.y * 0.75));
+	commands_dialog->set_max_size(Size2i(host_size.x * 0.9, host_size.y * 0.75));
+	commands_dialog->popup_centered(size);
+	command_search->grab_focus();
+}
+
+void StudioEventsPage::_command_rail_pressed(int p_category) {
+	command_filter = p_category;
+	_command_filter_changed();
+}
+
+void StudioEventsPage::_command_search_changed_text(const String &p_text) {
+	_command_filter_changed();
+}
+
+// Shows the commands in the selected category whose label or ID contains every word of the search.
+void StudioEventsPage::_command_filter_changed() {
+	const PackedStringArray words = command_search->get_text().to_lower().split(" ", false);
+	bool category_has[CATEGORY_MAX] = {};
+	for (int i = 0; i < command_buttons.size(); i++) {
+		bool visible = command_filter < 0 || command_button_category[i] == command_filter;
+		for (const String &word : words) {
+			visible = visible && command_button_search[i].contains(word);
+		}
+		command_buttons[i]->set_visible(visible);
+		if (visible) {
+			category_has[command_button_category[i]] = true;
+		}
+	}
+	for (int c = 0; c < CATEGORY_MAX; c++) {
+		command_category_titles[c]->set_visible(category_has[c]);
+	}
+}
+
+// Enter picks the first command still shown.
+void StudioEventsPage::_command_search_submitted(const String &p_text) {
+	for (int i = 0; i < command_buttons.size(); i++) {
+		if (command_buttons[i]->is_visible()) {
+			_command_picked(command_button_cmd[i]);
+			return;
+		}
+	}
 }
 
 void StudioEventsPage::_command_picked(const String &p_cmd) {
@@ -2234,6 +2390,27 @@ void StudioEventsPage::_open_param_dialog(const String &p_cmd, int p_edit_index)
 				pair->add_child(slider);
 				pair->add_child(spin);
 				cell = pair;
+			} break;
+			case PARAM_RM_LIST: { // rm-studio only: IDs from res://data/rm_*.json.
+				OptionButton *option = memnew(OptionButton);
+				option->add_item(TTR("(none)"));
+				option->set_item_metadata(0, String());
+				option->select(0);
+				const String current_id = value.get_type() == Variant::STRING ? String(value) : String();
+				const PackedStringArray ids = StudioRmEvents::list_ids(param.choices);
+				for (const String &id : ids) {
+					option->add_item(id);
+					option->set_item_metadata(option->get_item_count() - 1, id);
+					if (id == current_id) {
+						option->select(option->get_item_count() - 1);
+					}
+				}
+				if (!current_id.is_empty() && !ids.has(current_id)) {
+					option->add_item(vformat(TTR("%s (missing)"), current_id)); // Kept, never silently replaced.
+					option->set_item_metadata(option->get_item_count() - 1, current_id);
+					option->select(option->get_item_count() - 1);
+				}
+				field = option;
 			} break;
 			case PARAM_BALLOON: {
 				OptionButton *option = memnew(OptionButton);
@@ -2596,6 +2773,7 @@ void StudioEventsPage::_param_confirmed() {
 				command[param.key] = Object::cast_to<SpinBox>(control)->get_value();
 				break;
 			case PARAM_ENUM:
+			case PARAM_RM_LIST: // rm-studio only.
 			case PARAM_BALLOON: {
 				OptionButton *option = Object::cast_to<OptionButton>(control);
 				command[param.key] = option->get_selected() >= 0 ? String(option->get_item_metadata(option->get_selected())) : String(_param_default(param));
@@ -2675,7 +2853,7 @@ void StudioEventsPage::_insert_command(const Dictionary &p_command, int p_at) {
 	Array block;
 	block.push_back(p_command);
 	const String cmd = _get_string(p_command, "cmd");
-	if (cmd == "if") {
+	if (StudioRmEvents::is_if_head(cmd)) { // rm-studio only: and rm_if_condition.
 		if (bool(p_command.get("has_else", false))) {
 			block.push_back(_structural("else"));
 		}
@@ -2702,7 +2880,8 @@ void StudioEventsPage::_insert_command(const Dictionary &p_command, int p_at) {
 // refuses (returning false) to drop a branch that still has commands in it.
 bool StudioEventsPage::_replace_command(int p_index, const Dictionary &p_command) {
 	const String cmd = _get_string(p_command, "cmd");
-	if (cmd == "if" || cmd == "choice" || cmd == "random_branch") {
+	const bool if_head = StudioRmEvents::is_if_head(cmd); // rm-studio only: if or rm_if_condition.
+	if (if_head || cmd == "choice" || cmd == "random_branch") {
 		// Top-level branch rows of this block, and the block's end.
 		const int end = _block_end(commands, p_index);
 		Vector<int> branches;
@@ -2717,12 +2896,12 @@ bool StudioEventsPage::_replace_command(int p_index, const Dictionary &p_command
 				branches.push_back(i);
 			}
 		}
-		const int wanted = cmd == "if" ? (bool(p_command.get("has_else", false)) ? 1 : 0) : (cmd == "random_branch" ? CLAMP(int(p_command.get("branches", 2)), 2, MAX_RANDOM_BRANCHES) : Array(p_command.get("options", Array())).size());
+		const int wanted = if_head ? (bool(p_command.get("has_else", false)) ? 1 : 0) : (cmd == "random_branch" ? CLAMP(int(p_command.get("branches", 2)), 2, MAX_RANDOM_BRANCHES) : Array(p_command.get("options", Array())).size());
 		// Removing branches from the end: each must be empty (its row is followed straight by the next branch or the end).
 		for (int b = branches.size() - 1; b >= wanted; b--) {
 			const int body_end = b + 1 < branches.size() ? branches[b + 1] : end;
 			if (body_end - branches[b] > 1) {
-				EditorNode::get_singleton()->show_warning(cmd == "if" ? TTR("The Else branch still has commands. Delete them first, then turn Else off.") : (cmd == "random_branch" ? TTR("A random branch you removed still has commands. Delete them first, then lower Branches.") : TTR("A choice branch you removed still has commands. Delete them first, then remove the option.")), TTR("Not Changed"));
+				EditorNode::get_singleton()->show_warning(if_head ? TTR("The Else branch still has commands. Delete them first, then turn Else off.") : (cmd == "random_branch" ? TTR("A random branch you removed still has commands. Delete them first, then lower Branches.") : TTR("A choice branch you removed still has commands. Delete them first, then remove the option.")), TTR("Not Changed"));
 				return false;
 			}
 		}
@@ -2735,8 +2914,8 @@ bool StudioEventsPage::_replace_command(int p_index, const Dictionary &p_command
 		const int new_end = end - removed;
 		int added = 0;
 		for (int b = branches.size(); b < wanted; b++) {
-			Dictionary row = _structural(cmd == "if" ? "else" : "when");
-			if (cmd != "if") {
+			Dictionary row = _structural(if_head ? "else" : "when");
+			if (!if_head) {
 				row["index"] = b;
 			}
 			commands.insert(new_end + added, row);
@@ -2968,8 +3147,10 @@ void StudioEventsPage::_preview_auto_pressed() {
 }
 
 void StudioEventsPage::_previewer_toggled(bool p_pressed) {
-	previewer_frame->set_visible(p_pressed);
-	if (!p_pressed) {
+	previewer_window->set_visible(p_pressed);
+	if (p_pressed) {
+		dock_canvas->raise_window(previewer_window);
+	} else {
 		previewer->stop();
 	}
 }
@@ -3115,13 +3296,15 @@ void StudioEventsPage::open_or_prepare(const String &p_event_id, const String &p
 }
 
 StudioEventsPage::StudioEventsPage() {
-	// Two framed columns with a draggable split: the event browser and the editor.
-	HSplitContainer *split = StudioUI::make_columns();
-	add_child(split);
+	// FL Studio-style sub-windows: the Events Browser, the Command Sequence, the Command Inspector and the
+	// Event Previewer float on a canvas, snapping to each other's edges (studio_dock_window.h).
+	dock_canvas = memnew(StudioDockCanvas);
+	dock_canvas->set_page_id("events");
+	add_child(dock_canvas);
 
 	VBoxContainer *left = memnew(VBoxContainer);
 	left->set_custom_minimum_size(Size2(200, 0) * EDSCALE);
-	split->add_child(StudioUI::frame(left));
+	dock_canvas->add_window("browser", TTR("Events Browser"), StudioUI::frame(left), Rect2(0, 0, 0.2, 1), Size2(180, 140));
 
 	Label *list_heading = memnew(Label);
 	list_heading->set_text(TTRC("Events"));
@@ -3156,32 +3339,40 @@ StudioEventsPage::StudioEventsPage() {
 
 	VBoxContainer *center = memnew(VBoxContainer);
 	center->set_h_size_flags(SIZE_EXPAND_FILL);
-	split->add_child(StudioUI::frame(center));
 	editor_column = center;
+	dock_canvas->add_window("sequence", TTR("Command Sequence"), StudioUI::frame(center), Rect2(0.2, 0, 0.45, 1), Size2(320, 220));
 
 	GridContainer *info = memnew(GridContainer);
 	info->set_columns(4);
-	// The event info over Event Contents, with a draggable split.
-	VSplitContainer *center_split = memnew(VSplitContainer);
-	center_split->set_v_size_flags(SIZE_EXPAND_FILL);
-	// Milestone 3: the Event Previewer sits under the editor, with its own draggable split.
-	VSplitContainer *preview_split = memnew(VSplitContainer);
-	preview_split->set_v_size_flags(SIZE_EXPAND_FILL);
-	center->add_child(preview_split);
-	preview_split->add_child(center_split);
+	center->add_child(StudioUI::frame(info)); // The event info section gets its own outline.
+	VBoxContainer *contents_box = memnew(VBoxContainer);
+	contents_box->set_v_size_flags(SIZE_EXPAND_FILL);
+	center->add_child(contents_box);
+
+	// The Event Previewer (toggled with the Previewer button) is its own window.
 	previewer = memnew(StudioEventPreviewer);
 	previewer->set_v_size_flags(SIZE_EXPAND_FILL);
-	previewer->set_custom_minimum_size(Size2(0, 320) * EDSCALE);
+	previewer->set_custom_minimum_size(Size2(0, 240) * EDSCALE);
 	previewer->set_commands_callback(callable_mp(this, &StudioEventsPage::_previewer_commands));
 	previewer->set_selected_callback(callable_mp(this, &StudioEventsPage::_previewer_selected_command));
 	previewer->set_command_started_callback(callable_mp(this, &StudioEventsPage::_previewer_command_started));
 	previewer_frame = StudioUI::frame(previewer);
-	previewer_frame->set_visible(false);
-	preview_split->add_child(previewer_frame);
-	center_split->add_child(StudioUI::frame(info)); // The event info section gets its own outline.
-	VBoxContainer *contents_box = memnew(VBoxContainer);
-	contents_box->set_v_size_flags(SIZE_EXPAND_FILL);
-	center_split->add_child(contents_box);
+	previewer_window = dock_canvas->add_window("previewer", TTR("Event Previewer"), previewer_frame, Rect2(0.65, 0.4, 0.35, 0.6), Size2(300, 240));
+	previewer_window->set_visible(false);
+
+	// The Command Inspector: the selected command's fields, with an Edit button.
+	VBoxContainer *inspector_box = memnew(VBoxContainer);
+	inspector_text = memnew(TextEdit);
+	inspector_text->set_editable(false);
+	inspector_text->set_v_size_flags(SIZE_EXPAND_FILL);
+	inspector_text->set_placeholder(TTRC("Select a command in the Command Sequence."));
+	inspector_box->add_child(inspector_text);
+	inspector_edit_button = memnew(Button);
+	inspector_edit_button->set_text(TTRC("Edit Command..."));
+	inspector_edit_button->set_disabled(true);
+	inspector_edit_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEventsPage::_contents_activated));
+	inspector_box->add_child(inspector_edit_button);
+	dock_canvas->add_window("inspector", TTR("Command Inspector"), StudioUI::frame(inspector_box), Rect2(0.65, 0, 0.35, 0.4), Size2(220, 140));
 	const auto add_info = [&](const String &p_label, LineEdit *p_field, const String &p_placeholder) {
 		Label *label = memnew(Label);
 		label->set_text(p_label);
@@ -3241,6 +3432,25 @@ StudioEventsPage::StudioEventsPage() {
 	contents_hint->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	contents_hint->add_theme_color_override(SceneStringName(font_color), Color(0.7, 0.7, 0.7));
 	contents_box->add_child(contents_hint);
+	// rm-studio only: List | Graph.
+	HBoxContainer *view_row = memnew(HBoxContainer);
+	contents_box->add_child(view_row);
+	Ref<ButtonGroup> view_group;
+	view_group.instantiate();
+	list_view_button = memnew(Button);
+	list_view_button->set_text(TTRC("List"));
+	list_view_button->set_toggle_mode(true);
+	list_view_button->set_button_group(view_group);
+	list_view_button->set_pressed_no_signal(true);
+	list_view_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEventsPage::_set_graph_view).bind(false));
+	view_row->add_child(list_view_button);
+	graph_view_button = memnew(Button);
+	graph_view_button->set_text(TTRC("Graph"));
+	graph_view_button->set_toggle_mode(true);
+	graph_view_button->set_button_group(view_group);
+	graph_view_button->set_tooltip_text(TTRC("Show the commands as connected cards: If, Show Choices and Random Branch blocks get True / Else / choice ports. Double-click a card to edit it, right-click for the menu, + adds a command at that port."));
+	graph_view_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEventsPage::_set_graph_view).bind(true));
+	view_row->add_child(graph_view_button);
 
 	contents_tree = memnew(Tree);
 	contents_tree->set_v_size_flags(SIZE_EXPAND_FILL);
@@ -3270,41 +3480,74 @@ StudioEventsPage::StudioEventsPage() {
 			contents_tree->add_theme_style_override(name, selected_style);
 		}
 	}
-	contents_box->add_child(StudioUI::frame(contents_tree));
+	contents_frame = StudioUI::frame(contents_tree);
+	contents_box->add_child(contents_frame);
+	// rm-studio only: the same commands as connected cards (studio_rm_flow_graph.h).
+	flow_graph = memnew(StudioRmEventGraph);
+	flow_graph->set_visible(false);
+	flow_graph->connect("command_selected", callable_mp(this, &StudioEventsPage::_flow_select));
+	flow_graph->connect("command_activated", callable_mp(this, &StudioEventsPage::_flow_activate));
+	flow_graph->connect("command_menu", callable_mp(this, &StudioEventsPage::_flow_menu));
+	flow_graph->connect("insert_requested", callable_mp(this, &StudioEventsPage::_flow_insert));
+	contents_box->add_child(flow_graph);
 
 	context_menu = memnew(PopupMenu);
 	context_menu->connect(SceneStringName(id_pressed), callable_mp(this, &StudioEventsPage::_context_menu_id_pressed));
 	add_child(context_menu);
 	StudioUiFx::watch_popup(context_menu);
 
-	// Event Commands popup: six framed, color-coded categories in a 3 x 2 grid.
+	// Event Commands popup: a search box on top, a category rail on the left (All + each category) and the
+	// scrolling command list. It is clamped to 75% of the editor window and stays resizable.
 	commands_dialog = memnew(AcceptDialog);
 	StudioUiFx::watch_popup(commands_dialog);
 	commands_dialog->set_title(TTRC("Event Commands"));
 	commands_dialog->set_ok_button_text(TTRC("Close"));
+	commands_dialog->set_flag(Window::FLAG_RESIZE_DISABLED, false);
+	commands_dialog->set_min_size(Size2(520, 280) * EDSCALE);
 	add_child(commands_dialog);
-	GridContainer *categories = memnew(GridContainer);
-	categories->set_columns(3);
-	commands_dialog->add_child(categories);
+	VBoxContainer *picker_box = memnew(VBoxContainer);
+	commands_dialog->add_child(picker_box);
+	command_search = memnew(LineEdit);
+	command_search->set_placeholder(TTRC("Search commands..."));
+	command_search->set_clear_button_enabled(true);
+	command_search->connect(SceneStringName(text_changed), callable_mp(this, &StudioEventsPage::_command_search_changed_text));
+	command_search->connect("text_submitted", callable_mp(this, &StudioEventsPage::_command_search_submitted));
+	picker_box->add_child(command_search);
+	HBoxContainer *picker_row = memnew(HBoxContainer);
+	picker_row->set_v_size_flags(SIZE_EXPAND_FILL);
+	picker_box->add_child(picker_row);
+	VBoxContainer *rail = memnew(VBoxContainer);
+	picker_row->add_child(rail);
+	Ref<ButtonGroup> rail_group;
+	rail_group.instantiate();
+	for (int c = -1; c < CATEGORY_MAX; c++) {
+		Button *rail_button = memnew(Button);
+		rail_button->set_text(c < 0 ? TTR("All") : TTRGET(CATEGORY_TITLES[c]));
+		rail_button->set_toggle_mode(true);
+		rail_button->set_button_group(rail_group);
+		rail_button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
+		rail_button->set_pressed_no_signal(c < 0);
+		if (c >= 0) {
+			rail_button->add_theme_color_override(SceneStringName(font_color), CATEGORY_COLORS[c]);
+		}
+		rail_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEventsPage::_command_rail_pressed).bind(c));
+		rail->add_child(rail_button);
+		command_rail_buttons.push_back(rail_button);
+	}
+	ScrollContainer *command_scroll = memnew(ScrollContainer);
+	command_scroll->set_h_size_flags(SIZE_EXPAND_FILL);
+	command_scroll->set_v_size_flags(SIZE_EXPAND_FILL);
+	command_scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
+	picker_row->add_child(command_scroll);
+	VBoxContainer *command_list = memnew(VBoxContainer);
+	command_list->set_h_size_flags(SIZE_EXPAND_FILL);
+	command_scroll->add_child(command_list);
 	for (int c = 0; c < CATEGORY_MAX; c++) {
-		Ref<StyleBoxFlat> frame;
-		frame.instantiate();
-		frame->set_bg_color(Color(0.1, 0.1, 0.13));
-		frame->set_border_color(CATEGORY_COLORS[c] * Color(1, 1, 1, 0.7));
-		frame->set_border_width_all(1 * EDSCALE);
-		frame->set_corner_radius_all(4 * EDSCALE);
-		frame->set_content_margin_all(8 * EDSCALE);
-		PanelContainer *panel = memnew(PanelContainer);
-		panel->add_theme_style_override(SceneStringName(panel), frame);
-		panel->set_h_size_flags(SIZE_EXPAND_FILL);
-		panel->set_v_size_flags(SIZE_EXPAND_FILL);
-		categories->add_child(panel);
-		VBoxContainer *column = memnew(VBoxContainer);
-		panel->add_child(column);
 		Label *title = memnew(Label);
 		title->set_text(TTRGET(CATEGORY_TITLES[c]));
 		title->add_theme_color_override(SceneStringName(font_color), CATEGORY_COLORS[c]);
-		column->add_child(title);
+		command_list->add_child(title);
+		command_category_titles.push_back(title);
 		for (const CommandSpec &spec : COMMANDS) {
 			if (spec.category != c) {
 				continue;
@@ -3313,7 +3556,11 @@ StudioEventsPage::StudioEventsPage() {
 			button->set_text(TTRGET(spec.menu_label));
 			button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
 			button->connect(SceneStringName(pressed), callable_mp(this, &StudioEventsPage::_command_picked).bind(String(spec.cmd)));
-			column->add_child(button);
+			command_list->add_child(button);
+			command_buttons.push_back(button);
+			command_button_category.push_back(c);
+			command_button_cmd.push_back(String(spec.cmd));
+			command_button_search.push_back((String(TTRGET(spec.menu_label)) + " " + String(spec.cmd)).to_lower());
 		}
 	}
 

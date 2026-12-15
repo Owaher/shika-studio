@@ -50,6 +50,7 @@ class PanelContainer;
 class TextEdit;
 class TextureRect;
 class Timer;
+class StudioDockCanvas;
 class StudioFolderTree;
 class Tree;
 
@@ -123,6 +124,7 @@ class StudioDialogueEditor : public HBoxContainer {
 
 	// Center column: dialogue info and script.
 	Control *editor_column = nullptr;
+	StudioDockCanvas *dock_canvas = nullptr;
 	LineEdit *title_edit = nullptr;
 	TextEdit *notes_edit = nullptr; // The outline shown in the Event Manager's dialogue picker.
 	TextEdit *script_edit = nullptr;

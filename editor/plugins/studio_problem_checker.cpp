@@ -45,6 +45,9 @@
 #include "editor/plugins/studio_camera_director.h" // BASE_MARKER.
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc::list_pools().
 #include "editor/plugins/studio_prop_builder.h"
+#include "editor/plugins/studio_rm_events.h" // rm-studio only.
+#include "editor/plugins/studio_rm_gizmos.h" // rm-studio only: inline rm_cmd on trigger_3d.
+#include "editor/plugins/studio_rm_systems.h" // rm-studio only: is_available().
 #include "editor/plugins/studio_weather_3d.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/box_container.h"
@@ -286,9 +289,23 @@ static void _scan_area_3d(Array &r_problems, const Dictionary &p_data, const Str
 			if (type == "exit" && !video.is_empty() && _pc_missing(video)) {
 				_pc_add(r_problems, true, vformat(TTR("%s: exit %s's transition video %s is missing."), p_area, label, video), p_tab, p_path, object_where);
 			}
+			// rm-studio only: an inline rm_cmd is checked like the event command it stands for.
+			const Variant rm_cmd_value = object.get("rm_cmd", Variant());
+			const bool has_rm_cmd = !StudioRmGizmos::inline_command(object).is_empty();
+			if (rm_cmd_value.get_type() != Variant::NIL && !has_rm_cmd) {
+				_pc_add(r_problems, true, vformat(TTR("%s: trigger %s's inline RM command isn't rm_set_zone, rm_run_action, rm_campfire, rm_trio_action, rm_minigame, rm_command or an RM command string."), p_area, label), p_tab, p_path, object_where);
+			} else if (has_rm_cmd) {
+				bool rm_error = false;
+				const String rm_problem = StudioRmEvents::check_command(StudioRmGizmos::inline_command(object), rm_error);
+				if (!rm_problem.is_empty()) {
+					_pc_add(r_problems, rm_error, vformat(TTR("%s: trigger %s's inline RM command: %s"), p_area, label, rm_problem), p_tab, p_path, object_where);
+				}
+			}
 			if (type == "event") {
 				const String event_id = _pc_string(object, "event_id");
-				if (event_id.is_empty()) {
+				if (event_id.is_empty() && has_rm_cmd) {
+					// rm-studio only: the inline RM command is the trigger's action.
+				} else if (event_id.is_empty()) {
 					_pc_add(r_problems, false, vformat(TTR("%s: event trigger %s has no Event ID."), p_area, label), p_tab, p_path, object_where);
 				} else if (!FileAccess::exists(String("res://events").path_join(event_id + ".json"))) {
 					_pc_add(r_problems, true, vformat(TTR("%s: trigger %s runs event %s, which doesn't exist."), p_area, label, event_id), p_tab, p_path, object_where);
@@ -574,10 +591,10 @@ static void _scan_events(Array &r_problems, const PackedStringArray &p_switches,
 			const String cmd = _pc_string(command, "cmd");
 			const Dictionary at = _pc_at("command", i);
 			// Block structure: else only in an if, when only in a choice, end closes the innermost block.
-			if (cmd == "if" || cmd == "choice" || cmd == "random_branch") {
+			if (StudioRmEvents::is_if_head(cmd) || cmd == "choice" || cmd == "random_branch") { // rm-studio only: is_if_head() adds rm_if_condition.
 				open.push_back(cmd);
 			} else if (cmd == "else" || cmd == "when" || cmd == "end") {
-				const bool fits = !open.is_empty() && (cmd == "end" || (cmd == "else" && open[open.size() - 1] == "if") || (cmd == "when" && (open[open.size() - 1] == "choice" || open[open.size() - 1] == "random_branch")));
+				const bool fits = !open.is_empty() && (cmd == "end" || (cmd == "else" && StudioRmEvents::is_if_head(open[open.size() - 1])) || (cmd == "when" && (open[open.size() - 1] == "choice" || open[open.size() - 1] == "random_branch")));
 				if (!fits) {
 					_pc_add(r_problems, true, vformat(TTR("Event %s, row %d: %s is out of place."), id, i + 1, cmd), "events", path, at);
 				} else if (cmd == "end") {
@@ -585,7 +602,19 @@ static void _scan_events(Array &r_problems, const PackedStringArray &p_switches,
 				}
 			}
 			// References.
-			if (cmd == "dialogue" && StudioDialogueEditor::find_dialogue_path(_pc_string(command, "title")).is_empty()) {
+			if (StudioRmEvents::is_rm_command(cmd)) { // rm-studio only.
+				bool rm_error = false;
+				const String rm_problem = StudioRmEvents::check_command(command, rm_error);
+				if (!rm_problem.is_empty()) {
+					_pc_add(r_problems, rm_error, vformat(TTR("Event %s, row %d: %s"), id, i + 1, rm_problem), "events", path, at);
+				}
+			} else if (cmd == "minigame" && StudioRmEvents::is_rm_command_string(_pc_string(command, "minigame_id"))) { // rm-studio only.
+				bool rm_error = false;
+				const String rm_problem = StudioRmEvents::check_command_string(_pc_string(command, "minigame_id"), rm_error);
+				if (!rm_problem.is_empty()) {
+					_pc_add(r_problems, rm_error, vformat(TTR("Event %s, row %d: %s"), id, i + 1, rm_problem), "events", path, at);
+				}
+			} else if (cmd == "dialogue" &&StudioDialogueEditor::find_dialogue_path(_pc_string(command, "title")).is_empty()) {
 				_pc_add(r_problems, true, vformat(TTR("Event %s, row %d: no dialogue has the Title \"%s\"."), id, i + 1, _pc_string(command, "title")), "events", path, at);
 			} else if (cmd == "set_flag" && !p_switches.has(_pc_string(command, "flag"))) {
 				_pc_add(r_problems, false, vformat(TTR("Event %s, row %d: switch %s isn't in the Database."), id, i + 1, _pc_string(command, "flag")), "events", path, at);
@@ -926,6 +955,9 @@ Array StudioProblemChecker::scan() {
 	_scan_events(result, switches, light_ids, characters);
 	_scan_dialogue(result, characters, switches);
 	_scan_data(result, characters);
+	if (StudioRmSystems::is_available()) { // rm-studio only: rm_expeditions.json areas, rm_trio_config.json characters.
+		StudioRmEvents::scan_data(result, characters);
+	}
 	return result;
 }
 
