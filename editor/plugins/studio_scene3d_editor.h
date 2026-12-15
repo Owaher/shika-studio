@@ -45,6 +45,8 @@ class EditorFileDialog;
 class GridContainer;
 class ItemList;
 class HBoxContainer;
+class StudioDockCanvas;
+class StudioDockWindow;
 class StudioAreaActions;
 class StudioFolderTree;
 class StudioSnapChoice;
@@ -113,7 +115,8 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	// Add / context menu item IDs.
 	enum MenuId {
 		MENU_ADD_PROP,
-		MENU_ADD_SPRITE,
+		MENU_ADD_SPRITE, // Add Media > Static Image.
+		MENU_ADD_SPRITE_MEDIA, // Add Media > Sprite Media.
 		MENU_ADD_NPC,
 		MENU_ADD_SPAWN,
 		MENU_ADD_TRIGGER,
@@ -151,6 +154,7 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	String loaded_path;
 	// Milestone 3 Part 2: res://scenes (Side Scroll) or res://maps (Maps' 3D view), and "scene" or "map".
 	String area_folder = "res://scenes";
+	StudioDockCanvas *dock_canvas = nullptr;
 	String area_kind = "scene";
 	// Problem Checker: the object or marker to select once the pending file opens.
 	String pending_reveal_kind;
@@ -250,6 +254,15 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	StudioGizmo3D gizmo;
 	MeshInstance3D *selection_box = nullptr;
 	PopupMenu *context_menu = nullptr;
+	// Outlines (selection box, trigger wireframes, light icons, camera / marker frustums): the user's toggle
+	// (backtick), and 3D Viewport Fullscreen (F), which hides them without touching the toggle.
+	bool outlines_enabled = true;
+	bool viewport_fullscreen = false;
+	bool fullscreen_was_maximized = false;
+	StudioDockWindow *viewport_window = nullptr;
+	void _apply_outline_visibility();
+	void _set_outlines_enabled(bool p_enabled);
+	void _set_viewport_fullscreen(bool p_fullscreen);
 
 	// Right column.
 	Control *inspector = nullptr;

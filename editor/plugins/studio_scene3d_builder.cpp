@@ -8,6 +8,7 @@
 #include "core/templates/hash_set.h"
 #include "editor/plugins/studio_god_rays.h"
 #include "editor/plugins/studio_prop_builder.h"
+#include "editor/plugins/studio_sprite_media.h"
 #include "editor/plugins/studio_tiles_3d.h"
 #include "editor/plugins/studio_weather_3d.h"
 #include "scene/3d/camera_3d.h"
@@ -16,6 +17,8 @@
 #include "scene/3d/multimesh_instance_3d.h"
 #include "scene/3d/physics/area_3d.h"
 #include "scene/3d/physics/collision_shape_3d.h"
+#include "scene/3d/physics/rigid_body_3d.h"
+#include "scene/3d/physics/static_body_3d.h"
 #include "scene/3d/sprite_3d.h"
 #include "scene/3d/world_environment.h"
 #include "scene/resources/3d/box_shape_3d.h"
@@ -73,6 +76,52 @@ bool StudioScene3D::has_inline_prop(const Dictionary &p_object) {
 	}
 	const Variant prop = p_object.get("prop", Variant());
 	return prop.get_type() == Variant::DICTIONARY && Dictionary(prop).get("parts", Variant()).get_type() == Variant::ARRAY;
+}
+
+bool StudioScene3D::is_sprite_media(const Dictionary &p_object) {
+	return String(p_object.get("kind", "")) == "sprite_2d" && String(p_object.get("media_type", "")) == "sprite";
+}
+
+void StudioScene3D::apply_sprite_media_defaults(Dictionary &r_object) {
+	r_object["media_type"] = "sprite";
+	r_object["media_hframes"] = 4;
+	r_object["media_vframes"] = 1;
+	r_object["media_frames"] = ""; // Every cell.
+	r_object["media_fps"] = 8;
+	r_object["media_loop"] = true;
+}
+
+Vector<int> StudioScene3D::sprite_media_cells(const Dictionary &p_object) {
+	const int total = MAX(int(p_object.get("media_hframes", 1)), 1) * MAX(int(p_object.get("media_vframes", 1)), 1);
+	Vector<int> cells;
+	const PackedStringArray parts = String(p_object.get("media_frames", "")).split(",", false);
+	for (const String &raw : parts) {
+		const String part = raw.strip_edges();
+		const int dash = part.find_char('-', 1); // A leading "-" is no range.
+		if (dash > 0) {
+			const int from = CLAMP(part.substr(0, dash).strip_edges().to_int(), 0, total - 1);
+			const int to = CLAMP(part.substr(dash + 1).strip_edges().to_int(), 0, total - 1);
+			for (int cell = from; from <= to ? cell <= to : cell >= to; cell += from <= to ? 1 : -1) {
+				cells.push_back(cell);
+			}
+		} else if (part.is_valid_int()) {
+			cells.push_back(CLAMP(part.to_int(), 0, total - 1));
+		}
+	}
+	if (cells.is_empty()) {
+		for (int cell = 0; cell < total; cell++) {
+			cells.push_back(cell);
+		}
+	}
+	return cells;
+}
+
+// One cell of a Sprite Media sheet, in pixels (the whole texture for a static image).
+static Size2 _media_cell_size(const Dictionary &p_object, const Size2 &p_texture) {
+	if (!StudioScene3D::is_sprite_media(p_object)) {
+		return p_texture;
+	}
+	return Size2(p_texture.x / MAX(int(p_object.get("media_hframes", 1)), 1), p_texture.y / MAX(int(p_object.get("media_vframes", 1)), 1));
 }
 
 bool StudioScene3D::is_3d(const Dictionary &p_scene) {
@@ -153,7 +202,8 @@ Dictionary StudioScene3D::default_object(const String &p_kind) {
 		object["texture_path"] = "";
 		object["billboard_mode"] = "fixed_y";
 		object["filter_nearest"] = true;
-		object["pixel_size"] = SPRITE_PIXEL_SIZE;
+		// No "pixel_size": the baseline is SPRITE_PIXEL_SIZE (0.01 m per pixel) and Scale sizes the object. A
+		// legacy "pixel_size" in an existing scene is still read.
 	}
 	object["position"] = _vec_array(Vector3());
 	object["rotation_deg"] = _vec_array(Vector3());
@@ -793,7 +843,7 @@ AABB StudioScene3D::object_local_bounds(const Dictionary &p_object, const Dictio
 		}
 		bool placeholder = false;
 		const Ref<Texture2D> texture = _object_texture(p_object, placeholder);
-		const Vector2 size = texture.is_valid() ? Vector2(texture->get_width(), texture->get_height()) * pixel : Vector2(1, 1.8);
+		const Vector2 size = texture.is_valid() ? Vector2(_media_cell_size(p_object, Size2(texture->get_width(), texture->get_height()))) * pixel : Vector2(1, 1.8);
 		return AABB(Vector3(-size.x * 0.5, 0, -0.02), Vector3(size.x, size.y, 0.04)); // Anchored at the feet.
 	}
 	AABB bounds;
@@ -909,6 +959,95 @@ static Vector<Vector<Vector3>> _cylinder_faces(const Vector3 &p_half) {
 	return faces;
 }
 
+static void _append_prop_solids(const Dictionary &p_object, const Dictionary &p_prop, const Transform3D &p_xf, Vector<StudioScene3D::WalkSolid> &r_solids);
+
+Dictionary StudioScene3D::object_prop(const Dictionary &p_object) {
+	if (StudioScene3D::has_inline_prop(p_object)) {
+		return StudioPropBuilder::normalize(p_object["prop"]);
+	}
+	const String path = StudioPropBuilder::resolve_prop_id(String(p_object.get("prop_id", "")));
+	if (!path.is_empty() && path.get_extension().to_lower() != "glb") {
+		return StudioPropBuilder::read_prop(path);
+	}
+	return Dictionary();
+}
+
+bool StudioScene3D::object_moves(const Dictionary &p_object) {
+	if (String(p_object.get("kind", "")) != "prop_3d") {
+		return false;
+	}
+	const Dictionary prop = object_prop(p_object);
+	return !prop.is_empty() && StudioPropBuilder::physics_moves(StudioPropBuilder::resolve_physics(prop, p_object));
+}
+
+bool StudioScene3D::has_moving_props(const Dictionary &p_scene) {
+	const Array objects = p_scene.get("objects", Array());
+	for (int i = 0; i < objects.size(); i++) {
+		if (objects[i].get_type() == Variant::DICTIONARY && object_moves(objects[i])) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Each moving body carries its object ("studio_object") and normalized prop ("studio_prop") from build().
+void StudioScene3D::append_moving_walk_solids(Node3D *p_root, Vector<WalkSolid> &r_solids) {
+	if (!p_root) {
+		return;
+	}
+	const Transform3D to_scene = p_root->get_global_transform().affine_inverse();
+	for (int i = 0; i < p_root->get_child_count(); i++) {
+		Node3D *holder = Object::cast_to<Node3D>(p_root->get_child(i));
+		RigidBody3D *body = holder ? StudioPropBuilder::find_body(holder) : nullptr;
+		if (!body || !body->has_meta("studio_prop") || !body->is_visible_in_tree()) {
+			continue;
+		}
+		const Dictionary object = body->get_meta("studio_object", Dictionary());
+		Transform3D xf = to_scene * body->get_global_transform();
+		xf.basis = xf.basis * Basis::from_scale(get_vec3(object, "scale", Vector3(1, 1, 1)));
+		_append_prop_solids(object, body->get_meta("studio_prop"), xf, r_solids);
+	}
+}
+
+bool StudioScene3D::push_moving_props(Node3D *p_root, const Vector3 &p_from, const Vector3 &p_to) {
+	if (!p_root) {
+		return false;
+	}
+	bool pushed = false;
+	const Transform3D to_scene = p_root->get_global_transform().affine_inverse();
+	for (int i = 0; i < p_root->get_child_count(); i++) {
+		Node3D *holder = Object::cast_to<Node3D>(p_root->get_child(i));
+		RigidBody3D *body = holder ? StudioPropBuilder::find_body(holder) : nullptr;
+		if (!body || !body->has_meta("studio_prop") || String(body->get_meta("studio_physics_mode", "")) != "pushable") {
+			continue;
+		}
+		const Dictionary object = body->get_meta("studio_object", Dictionary());
+		Transform3D xf = to_scene * body->get_global_transform();
+		xf.basis = xf.basis * Basis::from_scale(get_vec3(object, "scale", Vector3(1, 1, 1)));
+		Vector<WalkSolid> solids;
+		_append_prop_solids(object, body->get_meta("studio_prop"), xf, solids);
+		if (probe_walk(solids, p_to, real_t(-1e6)).blocked) {
+			pushed = StudioPropBuilder::push_body(body, p_to - p_from) || pushed;
+		}
+	}
+	return pushed;
+}
+
+void StudioScene3D::place_object_node(Node3D *p_node, const Dictionary &p_object) {
+	if (!p_node) {
+		return;
+	}
+	RigidBody3D *body = StudioPropBuilder::find_body(p_node);
+	if (!body || body == p_node) {
+		p_node->set_transform(object_transform(p_object));
+		return;
+	}
+	p_node->set_transform(item_transform(p_object));
+	body->set_transform(Transform3D());
+	body->set_linear_velocity(Vector3());
+	body->set_angular_velocity(Vector3());
+}
+
 void StudioScene3D::append_walk_solids(const Dictionary &p_object, Vector<WalkSolid> &r_solids) {
 	// Transform Prop's collision option (StudioPropMotion): in the area's in-memory copy only, never saved.
 	const Variant collision_override = p_object.get("collision_override", Variant());
@@ -925,17 +1064,27 @@ void StudioScene3D::append_walk_solids(const Dictionary &p_object, Vector<WalkSo
 	if (String(p_object.get("kind", "")) != "prop_3d") {
 		return;
 	}
-	const Transform3D xf = object_transform(p_object);
-	Dictionary prop;
-	if (has_inline_prop(p_object)) {
-		prop = StudioPropBuilder::normalize(p_object["prop"]);
-	} else {
-		const String path = StudioPropBuilder::resolve_prop_id(String(p_object.get("prop_id", "")));
-		if (!path.is_empty() && path.get_extension().to_lower() != "glb") {
-			prop = StudioPropBuilder::read_prop(path);
-		}
+	const Dictionary prop = object_prop(p_object);
+	if (!prop.is_empty() && StudioPropBuilder::physics_moves(StudioPropBuilder::resolve_physics(prop, p_object))) {
+		return; // It moves: append_moving_walk_solids().
 	}
 	if (!forced && !prop.is_empty() && !bool(prop.get("has_collision", true))) {
+		return;
+	}
+	_append_prop_solids(p_object, prop, object_transform(p_object), r_solids);
+}
+
+// The solids of a prop's parts placed at p_xf (the object's transform, scale included).
+static void _append_prop_solids(const Dictionary &p_object, const Dictionary &p_prop, const Transform3D &p_xf, Vector<StudioScene3D::WalkSolid> &r_solids) {
+	const Dictionary &prop = p_prop;
+	const Transform3D &xf = p_xf;
+	if (StudioPropBuilder::is_model_prop(prop)) {
+		// A 3D model prop: one box from its stored collision bounds (auto-fitted or custom), pivot applied.
+		const AABB box = StudioPropBuilder::model_collision_box(prop);
+		if (box.size != Vector3()) {
+			const double see_through = StudioPropBuilder::read_opacity(prop) * StudioPropBuilder::read_opacity(p_object);
+			_add_walk_solid(_box_faces(box), xf, true, r_solids, see_through >= 0.5);
+		}
 		return;
 	}
 	const Array parts = prop.get("parts", Array());
@@ -943,7 +1092,7 @@ void StudioScene3D::append_walk_solids(const Dictionary &p_object, Vector<WalkSo
 		return; // A prop made only of lights has nothing to bump into.
 	}
 	if (parts.is_empty()) {
-		_add_walk_solid(_box_faces(object_local_bounds(p_object)), xf, true, r_solids); // .glb and stand-ins.
+		_add_walk_solid(_box_faces(StudioScene3D::object_local_bounds(p_object)), xf, true, r_solids); // .glb and stand-ins.
 		return;
 	}
 	const Transform3D to_object = xf * Transform3D(Basis(), -StudioPropBuilder::pivot_point(prop));
@@ -1186,6 +1335,7 @@ static MeshInstance3D *_make_lines(const Transform3D &p_xf, const Ref<ImmediateM
 	instance->set_material_override(_line_material());
 	instance->set_transform(p_xf);
 	instance->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+	instance->set_meta(SNAME("studio_helper"), true); // Editor outline: the Outlines toggle and Fullscreen hide it.
 	return instance;
 }
 
@@ -1265,7 +1415,8 @@ void StudioScene3D::place_character_shadow(Node3D *p_character, const Vector<Wal
 }
 
 // p_batched: a tile drawn by a TileBatch, so its holder gets no mesh of its own.
-static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Dictionary &p_scene, bool p_batched = false) {
+// p_physics: StudioPropBuilder::PhysicsState for moving props; ACTIVE also gives solid static props a body.
+static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Dictionary &p_scene, bool p_batched = false, int p_physics = StudioPropBuilder::PHYSICS_FROZEN, bool p_static_bodies = false) {
 	const String kind = String(p_object.get("kind", "prop_3d"));
 	Node3D *holder = memnew(Node3D);
 	const String object_name = String(p_object.get("name", ""));
@@ -1274,11 +1425,22 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 	holder->set_transform(StudioScene3D::object_transform(p_object));
 
 	if (kind == "prop_3d") {
+		StudioPropBuilder::Options prop_options;
+		prop_options.physics = StudioPropBuilder::PhysicsState(p_physics);
+		prop_options.physics_override = p_object;
+		prop_options.scale = StudioScene3D::get_vec3(p_object, "scale", Vector3(1, 1, 1));
+		prop_options.collision = p_static_bodies;
 		Node3D *prop = nullptr;
 		if (!StudioScene3D::has_inline_prop(p_object)) {
-			prop = StudioPropBuilder::build_by_id(String(p_object.get("prop_id", "")));
-		} else if (!Array(Dictionary(p_object["prop"])["parts"]).is_empty() || !Array(Dictionary(p_object["prop"]).get("lights", Array())).is_empty()) {
-			prop = StudioPropBuilder::build(p_object["prop"]); // Phase 2: parts stored on the object.
+			prop = StudioPropBuilder::build_by_id(String(p_object.get("prop_id", "")), prop_options);
+		} else if (!Array(Dictionary(p_object["prop"])["parts"]).is_empty() || !Array(Dictionary(p_object["prop"]).get("lights", Array())).is_empty() || StudioPropBuilder::is_model_prop(p_object["prop"])) {
+			prop = StudioPropBuilder::build(p_object["prop"], prop_options); // Phase 2: parts stored on the object.
+		}
+		if (RigidBody3D *body = Object::cast_to<RigidBody3D>(prop)) {
+			// A body can't be scaled: the holder keeps position and rotation, the parts carry the scale.
+			holder->set_transform(StudioScene3D::item_transform(p_object));
+			body->set_meta("studio_object", p_object.duplicate());
+			body->set_meta("studio_prop", StudioScene3D::object_prop(p_object));
 		}
 		if (prop) {
 			holder->add_child(prop);
@@ -1335,7 +1497,14 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 		bool placeholder = false;
 		const Ref<Texture2D> texture = _object_texture(p_object, placeholder);
 		const double pixel = MAX(double(p_object.get("pixel_size", SPRITE_PIXEL_SIZE)), 0.0001);
-		Sprite3D *sprite = memnew(Sprite3D);
+		Sprite3D *sprite = nullptr;
+		if (StudioScene3D::is_sprite_media(p_object)) {
+			StudioSpriteMedia *animated = memnew(StudioSpriteMedia);
+			animated->setup(int(p_object.get("media_hframes", 1)), int(p_object.get("media_vframes", 1)), StudioScene3D::sprite_media_cells(p_object), real_t(MAX(double(p_object.get("media_fps", 8)), 1.0)), bool(p_object.get("media_loop", true)));
+			sprite = animated;
+		} else {
+			sprite = memnew(Sprite3D);
+		}
 		sprite->set_name("Sprite");
 		sprite->set_texture(texture);
 		sprite->set_pixel_size(pixel);
@@ -1344,7 +1513,7 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 		StudioScene3D::configure_sprite(sprite, bool(p_object.get("filter_nearest", true)));
 		sprite->set_draw_flag(SpriteBase3D::FLAG_SHADED, true);
 		sprite->set_centered(true);
-		sprite->set_position(Vector3(0, texture->get_height() * pixel * 0.5, 0)); // Feet at the object's origin.
+		sprite->set_position(Vector3(0, _media_cell_size(p_object, Size2(texture->get_width(), texture->get_height())).y * pixel * 0.5, 0)); // Feet at the object's origin.
 		// Milestone 3 QoL: an NPC without a texture shows its character's idle frame.
 		Ref<Texture2D> sheet;
 		Rect2 region;
@@ -1507,9 +1676,14 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 			}
 		}
 	}
+	// Moving props in a simulated scene: a floor at floor_height, and bodies for the solid props they land on.
+	const bool static_bodies = p_options.physics == StudioPropBuilder::PHYSICS_ACTIVE && has_moving_props(scene);
+	if (static_bodies) {
+		root->add_child(StudioPropBuilder::make_physics_floor(floor_height));
+	}
 	Vector<Node3D *> holders;
 	for (int i = 0; i < objects.size(); i++) {
-		Node3D *holder = _build_object(objects[i], p_options.editor, scene, batched.has(i));
+		Node3D *holder = _build_object(objects[i], p_options.editor, scene, batched.has(i), p_options.physics, static_bodies);
 		holders.push_back(holder);
 		root->add_child(holder);
 	}

@@ -4,11 +4,18 @@
 #include "scene/gui/box_container.h"
 
 class Button;
+class CheckBox;
+class ColorPickerButton;
 class ConfirmationDialog;
+class EditorFileDialog;
 class HFlowContainer;
+class HSlider;
+class OptionButton;
+class SpinBox;
 class ItemList;
 class Label;
 class LineEdit;
+class StudioDockCanvas;
 class StudioPropViewport;
 
 // Studio > Database > Prop Library (Milestone 1, see STUDIO_SPEC.md, "3D props"): the 3D props in
@@ -18,11 +25,14 @@ class StudioPropViewport;
 class StudioPropLibrary : public HBoxContainer {
 	GDCLASS(StudioPropLibrary, HBoxContainer);
 
+	StudioDockCanvas *dock_canvas = nullptr;
+
 	struct Entry {
 		String path;
 		String name;
 		PackedStringArray tags;
-		bool glb = false;
+		bool glb = false; // A bare .glb with no blueprint.
+		bool model = false; // A blueprint (.json) with a model_path.
 	};
 
 	Vector<Entry> entries;
@@ -44,6 +54,39 @@ class StudioPropLibrary : public HBoxContainer {
 	Button *wireframe_button = nullptr;
 	Label *info_label = nullptr;
 	ConfirmationDialog *delete_dialog = nullptr;
+
+	// 3D model import and the Prop Blueprint inspector (STUDIO_SPEC.md, "3D model props").
+	Button *import_button = nullptr;
+	EditorFileDialog *import_dialog = nullptr;
+	String pending_model_path; // Copied into the project and waiting for Godot to import it.
+	VBoxContainer *model_box = nullptr;
+	Label *model_path_label = nullptr;
+	LineEdit *model_name_edit = nullptr;
+	LineEdit *model_tags_edit = nullptr;
+	SpinBox *scale_spin[3] = {};
+	CheckBox *scale_lock = nullptr;
+	OptionButton *pivot_option = nullptr;
+	CheckBox *collision_check = nullptr;
+	OptionButton *collision_mode_option = nullptr;
+	HBoxContainer *custom_size_row = nullptr;
+	HBoxContainer *custom_offset_row = nullptr;
+	SpinBox *collision_size_spin[3] = {};
+	SpinBox *collision_offset_spin[3] = {};
+	ColorPickerButton *tint_button = nullptr;
+	HSlider *opacity_slider = nullptr;
+	bool updating_blueprint = false;
+
+	void _import_pressed();
+	void _import_file_selected(const String &p_path);
+	void _import_filesystem_changed();
+	void _wait_for_import();
+	void _finish_import(const String &p_model_path);
+	void _populate_blueprint(const Dictionary &p_prop);
+	void _blueprint_changed();
+	void _collision_mode_changed(int p_mode);
+	void _scale_changed(double p_value, int p_axis);
+	void _name_tags_committed();
+	HBoxContainer *_make_vec3_row(const String &p_label, SpinBox **r_spins, double p_min, double p_max, double p_step, bool p_is_scale);
 
 	void _refresh_entries();
 	void _rebuild_tag_buttons();

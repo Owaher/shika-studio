@@ -45,6 +45,9 @@ class LineEdit;
 class OptionButton;
 class PanelContainer;
 class SpinBox;
+class PopupMenu;
+class PopupPanel;
+class CheckBox;
 class StudioAssetsPage;
 class StudioKimyaNodesPage;
 class StudioKimyaDeliverPage;
@@ -185,6 +188,16 @@ class StudioEditorPlugin : public EditorPlugin {
 	StudioSearch *search = nullptr; // Studio-wide search (Ctrl+F).
 	bool godot_ui_on = false; // Kimya: Godot's own bars and side docks (in the Studio menu).
 	Vector<ObjectID> hidden_chrome; // Kimya: the editor bars this plugin hid, to show again.
+	Label *save_status_label = nullptr; // The last Save All result; the full summary is its tooltip.
+	Button *advanced_button = nullptr; // "Godot Advanced": opens advanced_popup.
+	ConfirmationDialog *reset_layout_dialog = nullptr;
+	PopupPanel *advanced_popup = nullptr;
+	CheckBox *pin_bars_check = nullptr;
+	Vector<Button *> workspace_buttons;
+	Vector<Button *> bottom_dock_buttons;
+	Vector<Button *> menu_buttons;
+	Vector<ObjectID> hidden_native; // Native title bar controls this Studio hid.
+	bool bottom_panel_hidden = false;
 	Vector<Control *> pages;
 	Vector<String> page_titles; // Translated tab titles, without the " *" unsaved marker.
 
@@ -247,6 +260,21 @@ class StudioEditorPlugin : public EditorPlugin {
 	void _studio_menu_pressed(int p_id); // Kimya
 	void _kimya_fullscreen(bool p_fullscreen); // Kimya
 	void _godot_ui_toggled(bool p_pressed); // Kimya
+	void _advanced_pressed();
+	void _pin_bars_toggled(bool p_pressed);
+	void _reset_layout_pressed();
+	void _reset_layout_confirmed();
+	void _open_native_menu(const String &p_title);
+	void _show_native_menu(const String &p_title);
+	void _select_workspace(const String &p_name);
+	void _toggle_bottom_dock(const String &p_name);
+	void _open_project_settings();
+	void _open_editor_settings();
+	void _reload_project();
+	void _refresh_advanced_popup();
+	void _set_native_bars_hidden(bool p_hidden);
+	PopupMenu *_find_native_menu(const String &p_title) const;
+	int _find_bottom_tab(const String &p_name) const;
 	void _sfx_toggled(bool p_pressed);
 	void _apply_studio_docks();
 	void _apply_studio_chrome(); // Kimya

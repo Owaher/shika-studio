@@ -74,7 +74,7 @@ private:
 	void _geometry(int p_handle, const State &p_state, real_t p_scale, Vector3 &r_origin, Vector3 &r_dir) const;
 	int _pick(const Point2 &p_pos, const State &p_state) const;
 	void _begin(int p_handle, const Point2 &p_pos, const State &p_state);
-	void _drag(const Point2 &p_pos, bool p_symmetric);
+	void _drag(const Point2 &p_pos, bool p_symmetric, bool p_uniform = false); // p_uniform (Shift): Scale grows X, Y and Z together.
 
 public:
 	void setup(StudioPropViewport *p_viewport, Host *p_host);

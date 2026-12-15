@@ -18,6 +18,7 @@
 #include "editor/plugins/studio_prop_viewport.h"
 #include "editor/plugins/studio_scene3d_builder.h" // Walk solids, for ray occlusion.
 #include "editor/plugins/studio_snap_choice.h"
+#include "editor/plugins/studio_dock_window.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
@@ -221,6 +222,7 @@ void StudioAssetsPage::_refresh_all() {
 	tags_edit->set_text(String(", ").join(tag_texts));
 	collision_check->set_pressed_no_signal(prop.get("has_collision", true));
 	prop_opacity_spin->set_value_no_signal(StudioPropBuilder::read_opacity(prop));
+	_fill_physics_fields();
 	const String pivot = prop.get("pivot_preset", "bottom_center");
 	for (int i = 0; i < 3; i++) {
 		if (pivot == PIVOT_VALUES[i]) {
@@ -1462,6 +1464,51 @@ void StudioAssetsPage::_collision_toggled(bool p_pressed) {
 	_set_dirty(true);
 }
 
+// Physics defaults. Index 0 of physics_spins is mass; see PHYSICS_NUMBER_KEYS.
+static constexpr const char *PHYSICS_NUMBER_KEYS[5] = { "mass", "friction", "bounce", "gravity_scale", "push_impulse" };
+
+void StudioAssetsPage::_fill_physics_fields() {
+	const Dictionary physics = StudioPropBuilder::resolve_physics(prop);
+	const String mode = physics["physics_mode"];
+	physics_mode_option->select(MAX(0, StudioPropBuilder::get_physics_modes().find(mode)));
+	for (int i = 0; i < 5; i++) {
+		physics_spins[i]->set_value_no_signal(double(physics[PHYSICS_NUMBER_KEYS[i]]));
+		// Push Impulse only matters to pushable props; the rest to anything that moves.
+		physics_spins[i]->set_editable(i == 4 ? mode == "pushable" : mode != "static");
+	}
+}
+
+void StudioAssetsPage::_store_physics_value(const String &p_key, const Variant &p_value) {
+	const Variant value = StudioPropBuilder::clamp_physics_value(p_key, p_value);
+	const Variant fallback = StudioPropBuilder::physics_defaults()[p_key];
+	if (value.get_type() == Variant::NIL || value == fallback) {
+		prop.erase(p_key); // Props without physics keep their files as they are.
+	} else {
+		prop[p_key] = value;
+	}
+}
+
+void StudioAssetsPage::_physics_mode_selected(int p_index) {
+	if (updating) {
+		return;
+	}
+	_push_undo();
+	_store_physics_value("physics_mode", StudioPropBuilder::get_physics_modes()[CLAMP(p_index, 0, 2)]);
+	updating = true;
+	_fill_physics_fields();
+	updating = false;
+	_set_dirty(true);
+}
+
+void StudioAssetsPage::_physics_value_changed(double p_value, int p_field) {
+	if (updating || p_field < 0 || p_field >= 5) {
+		return;
+	}
+	_push_undo(String("prop_physics_") + PHYSICS_NUMBER_KEYS[p_field]);
+	_store_physics_value(PHYSICS_NUMBER_KEYS[p_field], p_value);
+	_set_dirty(true);
+}
+
 void StudioAssetsPage::_prop_opacity_changed(double p_value) {
 	if (updating) {
 		return;
@@ -1754,10 +1801,11 @@ StudioAssetsPage::StudioAssetsPage() {
 	status_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	add_child(status_label);
 
-	// Viewport (left) and inspector (right).
-	HSplitContainer *columns = StudioUI::make_columns();
-	columns->set_v_size_flags(SIZE_EXPAND_FILL);
-	add_child(columns);
+	// FL Studio-style sub-windows (studio_dock_window.h): the 3D Prop Viewport, the Parts Hierarchy and the
+	// Part & Material Inspector.
+	dock_canvas = memnew(StudioDockCanvas);
+	dock_canvas->set_page_id("assets");
+	add_child(dock_canvas);
 
 	viewport = memnew(StudioPropViewport);
 	viewport->set_tooltip_text(TTRC("Click a part to select it, Shift+click to add or remove, drag on empty space to box-select. Right-click for the menu; hold the right button and use W A S D, Q / E and Shift to fly; middle-drag orbits; the wheel zooms; F frames the selection."));
@@ -1775,7 +1823,7 @@ StudioAssetsPage::StudioAssetsPage() {
 	marquee_overlay->set_mouse_filter(Control::MOUSE_FILTER_IGNORE);
 	marquee_overlay->connect(SceneStringName(draw), callable_mp(this, &StudioAssetsPage::_draw_marquee));
 	viewport_host->add_child(marquee_overlay);
-	columns->add_child(StudioUI::frame(viewport_host));
+	dock_canvas->add_window("viewport", TTR("3D Prop Viewport"), StudioUI::frame(viewport_host), Rect2(0.2, 0, 0.5, 1), Size2(300, 240));
 
 	context_menu = memnew(PopupMenu);
 	context_menu->connect("id_pressed", callable_mp(this, &StudioAssetsPage::_menu_id_pressed));
@@ -1807,7 +1855,7 @@ StudioAssetsPage::StudioAssetsPage() {
 	scroll->set_v_size_flags(SIZE_EXPAND_FILL);
 	PanelContainer *inspector_frame = StudioUI::frame(scroll);
 	inspector_frame->set_custom_minimum_size(Size2(340, 0) * EDSCALE);
-	columns->add_child(inspector_frame);
+	dock_canvas->add_window("inspector", TTR("Part & Material Inspector"), inspector_frame, Rect2(0.7, 0, 0.3, 1), Size2(260, 180));
 	VBoxContainer *inspector = memnew(VBoxContainer);
 	inspector->set_h_size_flags(SIZE_EXPAND_FILL);
 	scroll->add_child(inspector);
@@ -1843,6 +1891,26 @@ StudioAssetsPage::StudioAssetsPage() {
 	prop_opacity_spin->set_tooltip_text(TTRC("How solid the whole prop looks (multiplied with each part's Opacity). Collision doesn't change."));
 	prop_opacity_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_prop_opacity_changed));
 	_add_row(prop_grid, TTRC("Opacity"), prop_opacity_spin);
+	physics_mode_option = memnew(OptionButton);
+	physics_mode_option->add_item(TTRC("Static"));
+	physics_mode_option->add_item(TTRC("Dynamic (falls and settles)"));
+	physics_mode_option->add_item(TTRC("Pushable (the player can push it)"));
+	physics_mode_option->set_tooltip_text(TTRC("How the prop behaves in the Play tab and the game. Side Scroll and Maps show moving props frozen; each placed prop can override this."));
+	physics_mode_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioAssetsPage::_physics_mode_selected));
+	_add_row(prop_grid, TTRC("Physics"), physics_mode_option);
+	{
+		static const char *labels[5] = { TTRC("Mass (kg)"), TTRC("Friction"), TTRC("Bounce"), TTRC("Gravity Scale"), TTRC("Push Impulse") };
+		static const double ranges[5][3] = { { 0.01, 10000, 0.01 }, { 0, 1, 0.01 }, { 0, 1, 0.01 }, { -10, 10, 0.05 }, { 0, 100, 0.1 } };
+		for (int i = 0; i < 5; i++) {
+			SpinBox *spin = memnew(SpinBox);
+			spin->set_min(ranges[i][0]);
+			spin->set_max(ranges[i][1]);
+			spin->set_step(ranges[i][2]);
+			spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_physics_value_changed).bind(i));
+			physics_spins[i] = spin;
+			_add_row(prop_grid, labels[i], spin);
+		}
+	}
 	pivot_option = memnew(OptionButton);
 	for (const char *label : PIVOT_LABELS) {
 		pivot_option->add_item(TTRGET(label));
@@ -1854,7 +1922,9 @@ StudioAssetsPage::StudioAssetsPage() {
 	// Parts.
 	Label *parts_heading = memnew(Label);
 	parts_heading->set_text(TTRC("Parts"));
-	inspector->add_child(parts_heading);
+	VBoxContainer *parts_box = memnew(VBoxContainer);
+	parts_box->add_child(parts_heading);
+	dock_canvas->add_window("parts", TTR("Parts Hierarchy"), StudioUI::frame(parts_box), Rect2(0, 0, 0.2, 1), Size2(170, 160));
 	parts_tree = memnew(Tree);
 	parts_tree->set_hide_root(true);
 	parts_tree->set_custom_minimum_size(Size2(0, 150) * EDSCALE);
@@ -1864,7 +1934,8 @@ StudioAssetsPage::StudioAssetsPage() {
 	parts_tree->set_allow_rmb_select(true);
 	parts_tree->connect("item_mouse_selected", callable_mp(this, &StudioAssetsPage::_tree_menu_requested).bind(false));
 	parts_tree->connect("empty_clicked", callable_mp(this, &StudioAssetsPage::_tree_menu_requested).bind(false));
-	inspector->add_child(parts_tree);
+	parts_tree->set_v_size_flags(SIZE_EXPAND_FILL);
+	parts_box->add_child(parts_tree);
 	_build_light_inspector(inspector);
 
 	// The selected part.

@@ -1044,6 +1044,7 @@ void StudioPlayPage::_update(double p_delta) {
 	} else if (mode == MODE_MAP) {
 		_move_map_player(input, p_delta);
 	} else if (mode == MODE_SCENE_3D) {
+		_update_moving_solids_3d(); // Dynamic and pushable props move between frames.
 		if (click_walk_index >= 0) {
 			_update_click_walk_3d(p_delta);
 		} else {
@@ -4505,6 +4506,7 @@ void StudioPlayPage::_clear_world_3d() {
 	player_sprite_3d = nullptr;
 	spawn_node_3d = nullptr;
 	walk_solids_3d.clear();
+	moving_props_3d = false;
 	player_falling_3d = false;
 	npcs_3d.clear();
 	walkers_3d.clear(); // Their sprites went with the world.
@@ -4540,7 +4542,9 @@ bool StudioPlayPage::_enter_area_3d(const String &p_kind, const String &p_id, co
 	object_start_3d.clear();
 	object_character_3d.clear();
 
-	world_3d_root = StudioScene3D::build(area, StudioScene3D::BuildOptions());
+	StudioScene3D::BuildOptions build_options;
+	build_options.physics = StudioPropBuilder::PHYSICS_ACTIVE; // Dynamic and pushable props simulate.
+	world_3d_root = StudioScene3D::build(area, build_options);
 	world_3d->set_prop(world_3d_root);
 	world_3d->set_environment_override(StudioScene3D::make_environment(area));
 	world_3d->set_default_sun_enabled(_get_array(area, "lights").is_empty());
@@ -4599,9 +4603,12 @@ bool StudioPlayPage::_enter_area_3d(const String &p_kind, const String &p_id, co
 			npcs_3d.push_back(npc);
 			object_character_3d[npc.object_id] = npc.handle;
 		} else if (kind == "prop_3d" || kind == "tile_3d") {
-			StudioScene3D::append_walk_solids(object, walk_solids_3d); // Nothing when has_collision is off.
+			StudioScene3D::append_walk_solids(object, walk_solids_3d); // Nothing when has_collision is off, or when it moves.
 		}
 	}
+	walk_static_count_3d = walk_solids_3d.size();
+	moving_props_3d = StudioScene3D::has_moving_props(area);
+	_update_moving_solids_3d();
 	if (!has_spawn) {
 		const Dictionary start = _get_dict(area, "start");
 		spawn = Vector3(_get_float(start, "x", 0), 0, _get_float(start, "z", 0));
@@ -4860,6 +4867,9 @@ bool StudioPlayPage::_try_step_3d(const Vector3 &p_step) {
 			if (to != from && (player_passable || ((stuck || !_blocked_3d(to)) && !_npc_blocks_3d(from, to)))) {
 				player_position_3d = to;
 				return true;
+			}
+			if (moving_props_3d && to != from && !player_passable) {
+				StudioScene3D::push_moving_props(world_3d_root, from, to); // Walking into a pushable prop nudges it.
 			}
 			return false;
 		};
@@ -5635,9 +5645,15 @@ void StudioPlayPage::_update_lights_3d(double p_delta) {
 
 void StudioPlayPage::_place_prop_3d(const Dictionary &p_object) {
 	Node3D *node = StudioScene3D::editable_object_node(world_3d_root, p_object); // Out of its tile batch, if in one.
-	if (node) {
-		node->set_transform(StudioScene3D::object_transform(p_object));
+	StudioScene3D::place_object_node(node, p_object);
+}
+
+void StudioPlayPage::_update_moving_solids_3d() {
+	if (!moving_props_3d || !world_3d_root) {
+		return;
 	}
+	walk_solids_3d.resize(walk_static_count_3d);
+	StudioScene3D::append_moving_walk_solids(world_3d_root, walk_solids_3d);
 }
 
 void StudioPlayPage::_refresh_walk_solids_3d() {
@@ -5648,6 +5664,8 @@ void StudioPlayPage::_refresh_walk_solids_3d() {
 			StudioScene3D::append_walk_solids(objects[i], walk_solids_3d);
 		}
 	}
+	walk_static_count_3d = walk_solids_3d.size();
+	_update_moving_solids_3d();
 	_refresh_god_rays_3d(); // Rays are shortened against the solids.
 }
 

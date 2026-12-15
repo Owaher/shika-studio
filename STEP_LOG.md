@@ -1384,3 +1384,41 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - **Files:** `studio_kimya_graph.{h,cpp}` (also `get_image_size`, self-test cases), `studio_kimya_nodes_page.{h,cpp}`, `studio_kimya_project.{h,cpp}`, KIMYA_SPEC.md, STEP_LOG.md.
 - **Decisions:** `width_m` and `height_m` are stored (and keyable) so the ratio survives before a texture loads; a blended lit plane casts no shadow; `pixel_size` and `offset_px` count a 1080-line frame, like the text overlays' design height.
 - **To check after building (scons not run):** add each node from both menus; Browse... with an outside file; Match Image Resolution on a non-16:9 picture; keys and Curves on opacity, tint, emission; discard shadows from a lit cut-out; billboard modes and bottom_center; flips; click-select and gizmos; right-click Frame Camera in Front of Image; each fit mode, offset, scale, rotation and z order in the viewer and in a Deliver render; drop png, jpg, jpeg, webp on the viewport and the graph; an old shot with an Asset image still loads; the debug self-test prints no failure.
+
+## Physics props (C++ not compiled yet; runtime smoke test passed)
+- 3D props get `physics_mode` static / dynamic / pushable plus `mass`, `friction`, `bounce`, `gravity_scale`, `push_impulse` (see STUDIO_SPEC.md, "Physics props"). Defaults in the 3D Prop Maker; per-instance overrides in the Side Scroll / Maps inspector (Use Prop clears them).
+- Moving props build as `RigidBody3D`: frozen in the editor viewport and Event Previewer, simulated in the Play tab and the game (with a `PhysicsFloor` and static bodies for static props). Walk solids follow the bodies each frame; a blocked step pushes a pushable prop.
+- Twins kept alike: `StudioPropBuilder` / `runtime/core/prop_builder.gd`, `StudioScene3D` / `runtime/core/scene3d_builder.gd`; `game_runner.gd` builds with `PHYSICS_ACTIVE`.
+- smoke_test.gd: `_check_physics_props()`. 177 checks: 166 passed, 11 warnings, 0 failed (headless, scratch copy).
+- Next: user compiles (scons), then tries a dynamic and a pushable prop in the Prop Maker, an override in the inspector and a push in the Play tab.
+
+## Dock windows, Godot Advanced menu and command picker (C++ not compiled yet)
+- New `studio_dock_window.{h,cpp}`: `StudioDockCanvas` / `StudioDockWindow` (draggable header, shade and maximize buttons, 8 resize handles, 12 px magnetic snapping with guide lines, fractional rects, raise on click, layouts in `res://data/studio_layout.json`). See STUDIO_SPEC.md, "Dock windows".
+- Wired into Side Scroll and Maps (`StudioScene3DEditor`), Assets, Events (with a new Command Inspector window), Dialogue, Characters (Cast) and Database > Prop Library. The old fold buttons for Scene Settings and Environment & Lighting are replaced by their own windows. There is no `StudioStoryPage` / `StudioMapsPage` any more: both tabs are `StudioScene3DEditor`, with page IDs `side_scroll` and `maps`.
+- Top bar: **Reset Layout** and **Godot Advanced ▾** (a popup with Godot Menus, Workspaces, Bottom Docks and Utilities including Pin Native Bars). Native menu bar, workspace buttons, run bar and bottom strip are hidden while Studio is showing and restored when it isn't.
+- Event Commands picker: at most 75% of the window tall, centered and resizable; Search commands... (Enter picks the first match), a category rail and a scrolling list.
+- Next: user compiles (scons), then checks each tab's windows (drag, resize, snap, shade, maximize, Reset Layout, restart to see the saved layout), the Godot Advanced popup (menus, workspaces, bottom docks, Pin Native Bars) and the picker with many categories on a small window.
+
+## 3D model (.glb / .gltf) props: import and blueprints (C++ not compiled yet)
+- `StudioPropBuilder` / `prop_builder.gd`: a prop with `model_path` is a model prop (`parts: []`, `base_scale`, `collision_mode` auto|custom, `collision_size`, `collision_offset`, `tint`, `model_aabb`). `prop_bounds()` is the model AABB times `base_scale`, so pivots, `bounds_by_id()` and the selection box need no special case. New `is_model_prop`, `model_bounds` (cached), `model_collision_box`, `make_model_prop`, `apply_tint`, `clear_model_cache`. `build()` adds a "Model" node (scaled, pivot-offset, tinted, faded) and one box shape; a missing model is a magenta stand-in. `list_prop_files()` hides a `.glb` that a blueprint wraps.
+- `StudioScene3D` / `scene3d_builder.gd`: `_append_prop_solids` adds one box walk solid for a model prop; inline model props build too.
+- Prop Library: **Import 3D Model...** (copy to `res://assets/models`, scan, reimport, measure, write the blueprint) and the Model Blueprint inspector (name, tags, base scale, pivot, collision auto/custom, tint, opacity).
+- Problem Checker: warnings for a missing model (placed props and blueprints).
+- Smoke test: `_check_glb_prop()`. STUDIO_SPEC.md: "3D model props".
+- Next: user compiles (scons), imports a .glb and a .gltf, edits the blueprint, places the prop (palette drag, gizmos, Snap to Floor, Transform Prop), walks into it in Play, and runs `smoke_cli.gd` on a scratch copy of the RM project.
+
+## 3D viewport shortcuts, Add Media / Sprite Media, Shift-scaling (C++ not compiled yet)
+- `StudioScene3DEditor`: `E` Move (`M` kept), `R` Rotate, `T` Scale, `G` Focus Selected, `F` 3D Viewport Fullscreen (maximizes the viewport dock window, hides all outlines, restores the user's state on exit), backtick toggles Outlines (selection box plus every `studio_helper` line mesh from the builder). Toolbar labels and tooltips updated; the hierarchy menu says Focus (G).
+- Reset Layout asks first (`ConfirmationDialog` in `StudioEditorPlugin`).
+- `StudioGizmo3D`: holding Shift while dragging a Scale handle scales X, Y and Z together (`_drag(..., p_uniform)`).
+- Add Sprite (2D Cutout) is now **Add Media** (Static Image, Sprite Media). Sprite Media: `sprite_2d` + `media_type` / `media_hframes` / `media_vframes` / `media_frames` / `media_fps` / `media_loop`; new `StudioSpriteMedia` and `runtime/core/sprite_media.gd`; inspector rows appear only for Sprite Media.
+- **Pixel Size (m)** removed from the inspector and from new objects (0.01 m per pixel baseline; legacy `pixel_size` is still read).
+- Smoke test: `_check_sprite_media()`. STUDIO_SPEC.md updated. The prop-viewport (Assets / Prop Library) `F` frame key is unchanged.
+- Next: user compiles (scons), then tries the shortcuts (including text fields and right-click flight with E), fullscreen and the Outlines key, Reset Layout's dialog, a Sprite Media sheet in the viewport, Event Previewer and Play tab, Shift-scaling on a sprite and a prop, and runs `smoke_cli.gd` on a scratch copy of the RM project.
+
+## Kimya: merged origin/main (C++ not compiled yet)
+- `studio_editor_plugin.{h,cpp}`: kept Kimya's **Studio ▾** menu (Import, Problems, SFX, Godot UI, Reset Layout) and added main's **Godot Advanced ▾** popup after it. Main's standalone Reset Layout and SFX buttons are not added (the menu has both).
+- Reset Layout (menu item) now asks first (`ConfirmationDialog`), then resets Kimya's Nodes / Timeline panels and every `StudioDockCanvas` window.
+- **Godot UI** and **Pin Native Bars** are one setting (`godot_ui_on`, saved as before). `_apply_studio_docks()` sets distraction-free mode, then `_apply_studio_chrome()` (Kimya: scene tabs, switcher, run bar, bottom dock) and `_set_native_bars_hidden()` (main: title-bar menus, bottom strip). Godot's menus are in Godot Advanced while Godot UI is off.
+- Everything else from main comes along: `.glb` props, `StudioSpriteMedia`, E / R / T / F / G / backtick shortcuts, Shift-scaling, dock windows, physics props.
+- Next: user compiles (scons), then checks the Studio menu, Godot Advanced, the Godot UI / Pin Native Bars sync, Reset Layout on a Kimya tab and on an Events or Assets tab.

@@ -271,7 +271,7 @@ Vector3 StudioGizmo3D::resize_position(const State &p_start, const Vector3 &p_ra
 	return center - basis.xform(p_start.center_offset * p_ratio);
 }
 
-void StudioGizmo3D::_drag(const Point2 &p_pos, bool p_symmetric) {
+void StudioGizmo3D::_drag(const Point2 &p_pos, bool p_symmetric, bool p_uniform) {
 	if (drag_handle < 0 || drag_handle >= handles.size()) {
 		return;
 	}
@@ -298,7 +298,12 @@ void StudioGizmo3D::_drag(const Point2 &p_pos, bool p_symmetric) {
 		Vector3 ratio(1, 1, 1);
 		ratio[axis] = factor;
 		state.size[axis] = value;
-		if (drag_start.lock_xz && axis != 1) {
+		if (p_uniform) {
+			// Shift: every axis grows by the dragged axis's factor, so the starting X : Y : Z ratios are kept.
+			ratio = Vector3(factor, factor, factor);
+			state.size = drag_start.size * factor;
+			state.size[axis] = value;
+		} else if (drag_start.lock_xz && axis != 1) {
 			state.size.x = value;
 			state.size.z = value;
 			ratio.x = factor;
@@ -365,7 +370,7 @@ bool StudioGizmo3D::handle_button(const Ref<InputEventMouseButton> &p_event) {
 bool StudioGizmo3D::handle_motion(const Ref<InputEventMouseMotion> &p_event) {
 	if (drag_handle >= 0) {
 		if (p_event->get_button_mask().has_flag(MouseButtonMask::LEFT)) {
-			_drag(p_event->get_position(), p_event->is_alt_pressed());
+			_drag(p_event->get_position(), p_event->is_alt_pressed(), p_event->is_shift_pressed());
 		}
 		return true;
 	}

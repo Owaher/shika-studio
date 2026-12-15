@@ -27,6 +27,7 @@
 #include "editor/settings/editor_settings.h"
 #include "editor/plugins/studio_tiles_3d.h"
 #include "editor/plugins/studio_ui_fx.h"
+#include "editor/plugins/studio_dock_window.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
@@ -76,6 +77,7 @@ enum ItemClass {
 	CLS_CAMERA,
 	CLS_CROWD, // Phase 2.
 	CLS_TILE,
+	CLS_MEDIA_SPRITE, // Only a field bit: a sprite_2d with media_type "sprite" (never returned by _selected_class).
 };
 #define CLS_BIT(c) (1 << (c))
 static constexpr int MASK_SPRITES = CLS_BIT(CLS_SPRITE) | CLS_BIT(CLS_NPC) | CLS_BIT(CLS_SPAWN);
@@ -159,9 +161,13 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 3, "density", TTRC("Density"), 2, 0, 20, 1, "", CLS_BIT(CLS_CROWD) },
 	{ 3, "behavior", TTRC("Behavior"), 5, 0, 0, 0, "pass_through:Pass Through,stroll_pause:Stroll & Pause", CLS_BIT(CLS_CROWD) },
 	{ 3, "interact_radius", TTRC("Interact Radius (m)"), 1, 0.1, 20, 0.1, "", CLS_BIT(CLS_NPC) },
+	{ 3, "media_hframes", TTRC("Sheet Columns (hframes)"), 2, 1, 256, 1, "", CLS_BIT(CLS_MEDIA_SPRITE) },
+	{ 3, "media_vframes", TTRC("Sheet Rows (vframes)"), 2, 1, 256, 1, "", CLS_BIT(CLS_MEDIA_SPRITE) },
+	{ 3, "media_frames", TTRC("Frames (e.g. 0-3, 6)"), 0, 0, 0, 0, "", CLS_BIT(CLS_MEDIA_SPRITE) },
+	{ 3, "media_fps", TTRC("Speed (FPS)"), 2, 1, 60, 1, "", CLS_BIT(CLS_MEDIA_SPRITE) },
+	{ 3, "media_loop", TTRC("Loop"), 3, 0, 0, 0, "", CLS_BIT(CLS_MEDIA_SPRITE) },
 	{ 3, "billboard_mode", TTRC("Billboard"), 5, 0, 0, 0, "disabled:Disabled,fixed_y:Fixed Y,enabled:Billboard", MASK_SPRITES },
 	{ 3, "filter_nearest", TTRC("Nearest Filter"), 3, 0, 0, 0, "", MASK_SPRITES },
-	{ 3, "pixel_size", TTRC("Pixel Size (m)"), 1, 0.001, 1, 0.001, "", MASK_SPRITES },
 	{ 3, "trigger_type", TTRC("Trigger Type"), 5, 0, 0, 0, "event:Event,exit:Exit,area:Area", CLS_BIT(CLS_TRIGGER) },
 	{ 3, "activation", TTRC("Activation"), 5, 0, 0, 0, "touch:Touch,action:Action Key,autorun:Autorun (On Enter)", CLS_BIT(CLS_TRIGGER) },
 	{ 3, "once", TTRC("Once"), 3, 0, 0, 0, "", CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_NPC) },
@@ -177,6 +183,13 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 3, "condition_switch", TTRC("Only When Switch"), 9, 0, 0, 0, "switch", MASK_CONDITION },
 	{ 3, "condition_state", TTRC("Switch Is"), 5, 0, 0, 0, "on:On,off:Off", MASK_CONDITION },
 	{ 3, "opacity", TTRC("Opacity"), 1, 0, 1, 0.05, "", CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TILE) | CLS_BIT(CLS_CROWD) },
+	// Physics overrides (see STUDIO_SPEC.md, "Physics props"): unset keys show and use the prop's values.
+	{ 3, "physics_mode", TTRC("Physics"), 5, 0, 0, 0, ":Use Prop,static:Static,dynamic:Dynamic,pushable:Pushable", CLS_BIT(CLS_PROP) },
+	{ 3, "mass", TTRC("Mass (kg)"), 1, 0.01, 10000, 0.01, "", CLS_BIT(CLS_PROP) },
+	{ 3, "friction", TTRC("Friction"), 1, 0, 1, 0.01, "", CLS_BIT(CLS_PROP) },
+	{ 3, "bounce", TTRC("Bounce"), 1, 0, 1, 0.01, "", CLS_BIT(CLS_PROP) },
+	{ 3, "gravity_scale", TTRC("Gravity Scale"), 1, -10, 10, 0.05, "", CLS_BIT(CLS_PROP) },
+	{ 3, "push_impulse", TTRC("Push Impulse"), 1, 0, 100, 0.1, "", CLS_BIT(CLS_PROP) },
 	{ 3, "position", TTRC("Position"), 6, -1000, 1000, 0.01, "", MASK_TRANSFORM },
 	{ 3, "rotation_deg", TTRC("Rotation"), 6, -360, 360, 0.1, "", MASK_TRANSFORM },
 	{ 3, "scale", TTRC("Scale"), 6, 0.01, 100, 0.01, "", CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TILE) },
@@ -448,6 +461,7 @@ void StudioScene3DEditor::_apply_pending_reveal() {
 void StudioScene3DEditor::set_area_folder(const String &p_folder, const String &p_kind) {
 	area_folder = p_folder;
 	area_kind = p_kind;
+	dock_canvas->set_page_id(p_kind == "map" ? "maps" : "side_scroll");
 	const bool is_map = area_kind == "map";
 	list_heading->set_text(is_map ? TTR("Maps") : TTR("Scenes"));
 	new_area_button->set_tooltip_text(is_map ? TTR("Make a new 3D map (free movement, a high camera, a 1 m grid).") : TTR("Make a new 3D scene."));
@@ -695,7 +709,7 @@ AABB StudioScene3DEditor::_object_bounds(const Dictionary &p_object) const {
 	if (is_box_kind(String(p_object.get("kind", "")))) {
 		return object_local_bounds(p_object);
 	}
-	const String key = vformat("%s|%s|%s|%s|%s|%s|%d", String(p_object.get("kind", "")), String(p_object.get("prop_id", "")), String(p_object.get("texture_path", "")), String(p_object.get("pixel_size", "")), String(p_object.get("character_id", "")), uses_rpg_sheet(scene) ? "rpg" : "side", int64_t(p_object.get("prop", Variant()).hash()));
+	const String key = vformat("%s|%s|%s|%s|%s|%s|%d", String(p_object.get("kind", "")), String(p_object.get("prop_id", "")), String(p_object.get("texture_path", "")), vformat("%s/%s/%s", String(p_object.get("pixel_size", "")), String(p_object.get("media_hframes", "")), String(p_object.get("media_vframes", ""))), String(p_object.get("character_id", "")), uses_rpg_sheet(scene) ? "rpg" : "side", int64_t(p_object.get("prop", Variant()).hash()));
 	if (bounds_cache.has(key)) {
 		return bounds_cache[key];
 	}
@@ -742,6 +756,7 @@ void StudioScene3DEditor::_rebuild_world() {
 	Node3D *world = build(scene, options);
 	viewport->set_prop(world);
 	viewport->set_environment_override(make_environment(scene));
+	_apply_outline_visibility();
 	_update_selection_box();
 	_apply_camera_mode();
 	// The scene's starting weather, live in the viewport.
@@ -762,6 +777,53 @@ Vector3 StudioScene3DEditor::_weather_focus() const {
 		}
 	}
 	return StudioWeather3D::view_focus(viewport->get_camera_transform(), target);
+}
+
+static void _set_helpers_visible(Node *p_node, bool p_visible) {
+	if (Node3D *node = Object::cast_to<Node3D>(p_node)) {
+		if (node->has_meta(SNAME("studio_helper"))) {
+			node->set_visible(p_visible);
+			return; // Its children are only lines.
+		}
+	}
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		_set_helpers_visible(p_node->get_child(i), p_visible);
+	}
+}
+
+// Every editor helper outline is on only while the toggle is on and the viewport isn't fullscreen.
+void StudioScene3DEditor::_apply_outline_visibility() {
+	const bool show = outlines_enabled && !viewport_fullscreen;
+	if (selection_box) {
+		selection_box->set_visible(show);
+	}
+	if (viewport && viewport->get_prop()) {
+		_set_helpers_visible(viewport->get_prop(), show);
+	}
+}
+
+void StudioScene3DEditor::_set_outlines_enabled(bool p_enabled) {
+	outlines_enabled = p_enabled;
+	_apply_outline_visibility();
+	_set_status(outlines_enabled ? TTR("Outlines on (` toggles).") : TTR("Outlines off (` toggles)."));
+}
+
+// 3D Viewport Fullscreen: the viewport's dock window fills the Studio canvas. The user's own maximized state
+// and Outlines choice come back when it ends.
+void StudioScene3DEditor::_set_viewport_fullscreen(bool p_fullscreen) {
+	if (viewport_fullscreen == p_fullscreen) {
+		return;
+	}
+	viewport_fullscreen = p_fullscreen;
+	if (viewport_window) {
+		if (p_fullscreen) {
+			fullscreen_was_maximized = viewport_window->is_maximized();
+			viewport_window->set_maximized(true);
+		} else {
+			viewport_window->set_maximized(fullscreen_was_maximized);
+		}
+	}
+	_apply_outline_visibility();
 }
 
 // Outlines every selected item (the primary one brighter), in world space.
@@ -1157,21 +1219,27 @@ void StudioScene3DEditor::shortcut_input(const Ref<InputEvent> &p_event) {
 	} else if (code == Key::V) {
 		_set_gizmo_mode(StudioGizmo3D::MODE_SELECT);
 	} else if (code == Key::ESCAPE) {
-		if (tile_stamp_button->is_pressed()) {
+		if (viewport_fullscreen) {
+			_set_viewport_fullscreen(false);
+		} else if (tile_stamp_button->is_pressed()) {
 			tile_stamp_button->set_pressed(false); // Emits toggled.
 		} else if (gizmo.get_mode() == StudioGizmo3D::MODE_SELECT) {
 			_select(SEL_NONE, -1);
 		} else {
 			_set_gizmo_mode(StudioGizmo3D::MODE_SELECT);
 		}
-	} else if (code == Key::M) {
-		_set_gizmo_mode(StudioGizmo3D::MODE_MOVE);
-	} else if (code == Key::E) {
-		_set_gizmo_mode(StudioGizmo3D::MODE_SCALE);
+	} else if (code == Key::M || code == Key::E) {
+		_set_gizmo_mode(StudioGizmo3D::MODE_MOVE); // M stays as an alias; E is not seen while the right button flies.
 	} else if (code == Key::R) {
 		_set_gizmo_mode(StudioGizmo3D::MODE_ROTATE);
-	} else if (code == Key::F) {
+	} else if (code == Key::T) {
+		_set_gizmo_mode(StudioGizmo3D::MODE_SCALE);
+	} else if (code == Key::G) {
 		_frame_selection();
+	} else if (code == Key::F) {
+		_set_viewport_fullscreen(!viewport_fullscreen);
+	} else if (code == Key::QUOTELEFT) {
+		_set_outlines_enabled(!outlines_enabled);
 	} else if (code == Key::END) {
 		_snap_to_floor();
 	} else {
@@ -1322,7 +1390,12 @@ void StudioScene3DEditor::_add_object(const String &p_kind, const String &p_prop
 		}
 	}
 	_push_undo();
-	Dictionary object = default_object(p_kind);
+	// Sprite Media is a sprite_2d that carries the media_* keys.
+	Dictionary object = default_object(p_kind == "sprite_media" ? String("sprite_2d") : p_kind);
+	if (p_kind == "sprite_media") {
+		apply_sprite_media_defaults(object);
+		object["name"] = TTR("Sprite Media");
+	}
 	object["id"] = _unique_object_id();
 	if (!p_prop_id.is_empty()) {
 		object["prop_id"] = p_prop_id;
@@ -1435,7 +1508,16 @@ void StudioScene3DEditor::_prop_list_activated(int p_index) {
 void StudioScene3DEditor::_fill_add_items(PopupMenu *p_menu) {
 	p_menu->add_item(TTR("Add Prop..."), MENU_ADD_PROP);
 	p_menu->add_item(TTR("Add Inline Prop"), MENU_ADD_INLINE_PROP);
-	p_menu->add_item(TTR("Add Sprite (2D Cutout)"), MENU_ADD_SPRITE);
+	PopupMenu *media = Object::cast_to<PopupMenu>(p_menu->get_node_or_null(NodePath("Media")));
+	if (!media) {
+		media = memnew(PopupMenu);
+		media->set_name("Media");
+		media->add_item(TTR("Static Image (2D Cutout)"), MENU_ADD_SPRITE);
+		media->add_item(TTR("Sprite Media (Animated Sheet)"), MENU_ADD_SPRITE_MEDIA);
+		media->connect("id_pressed", callable_mp(this, &StudioScene3DEditor::_menu_id_pressed));
+		p_menu->add_child(media);
+	}
+	p_menu->add_submenu_node_item(TTR("Add Media"), media);
 	p_menu->add_item(TTR("Add NPC"), MENU_ADD_NPC);
 	p_menu->add_item(TTR("Add Player Spawn"), MENU_ADD_SPAWN);
 	PopupMenu *lights = Object::cast_to<PopupMenu>(p_menu->get_node_or_null(NodePath("Lights")));
@@ -1532,6 +1614,9 @@ void StudioScene3DEditor::_menu_id_pressed(int p_id) {
 			return;
 		case MENU_ADD_SPRITE:
 			_add_object("sprite_2d");
+			break;
+		case MENU_ADD_SPRITE_MEDIA:
+			_add_object("sprite_media");
 			break;
 		case MENU_ADD_NPC:
 			_add_object("npc");
@@ -2523,14 +2608,18 @@ void StudioScene3DEditor::_fill_fields() {
 		const StudioScene3DFieldRow &spec = FIELD_ROWS[i];
 		const FieldWidget &field = field_widgets[i];
 		const bool is_item = spec.target == T_ITEM;
-		const bool show = scene_open && (!is_item || (cls >= 0 && (spec.classes & CLS_BIT(cls))));
+		const bool media_field = (spec.classes & CLS_BIT(CLS_MEDIA_SPRITE)) != 0;
+		const bool show = scene_open && (!is_item || (cls >= 0 && (media_field ? (cls == CLS_SPRITE && is_sprite_media(_selected())) : (spec.classes & CLS_BIT(cls)) != 0)));
 		field.label->set_visible(show);
 		field.row->set_visible(show);
 		if (!show) {
 			continue;
 		}
 		const Dictionary info = _target_dict(Target(spec.target));
-		const Variant value = info.get(spec.key, Variant());
+		Variant value = info.get(spec.key, Variant());
+		if (value.get_type() == Variant::NIL && is_item && cls == CLS_PROP && spec.type == F_NUMBER && StudioPropBuilder::get_physics_keys().has(spec.key)) {
+			value = StudioPropBuilder::resolve_physics(object_prop(info))[spec.key]; // Not overridden: the prop's value.
+		}
 		switch (spec.type) {
 			case F_TEXT:
 			case F_PATH:
@@ -2635,6 +2724,11 @@ void StudioScene3DEditor::_write_field(int p_index, const Variant &p_value, int 
 		info.erase("condition_state");
 	} else if (String(spec.key).begins_with("atmo_") && double(p_value) <= 0) {
 		info.erase(spec.key);
+	} else if (String(spec.key) == "physics_mode" && String(p_value).is_empty()) {
+		// Use Prop: every physics override goes, so the placed prop follows its prop file again.
+		for (const String &physics_key : StudioPropBuilder::get_physics_keys()) {
+			info.erase(physics_key);
+		}
 	} else if (spec.type == F_VEC3) {
 		Vector3 v = get_vec3(info, spec.key, String(spec.key) == "scale" ? Vector3(1, 1, 1) : Vector3());
 		v[p_axis] = p_value;
@@ -3006,21 +3100,15 @@ static Button *_tool_button(const char *p_label, const char *p_tooltip) {
 StudioScene3DEditor::StudioScene3DEditor() {
 	field_widgets.resize(FIELD_COUNT);
 
-	HSplitContainer *columns = StudioUI::make_columns();
-	columns->set_v_size_flags(SIZE_EXPAND_FILL);
+	// FL Studio-style sub-windows (studio_dock_window.h): the Area Browser, Scene Hierarchy, 3D Viewport,
+	// Selected Object Inspector, Scene Settings and Environment & Lighting float and snap to each other.
+	dock_canvas = memnew(StudioDockCanvas);
+	dock_canvas->set_page_id("side_scroll"); // set_area_folder() renames it to "maps" for the Maps tab.
+	add_child(dock_canvas);
 
-	// Left: the 3D scene browser on top, the scene hierarchy below.
-	VSplitContainer *left = memnew(VSplitContainer);
-	left->set_h_size_flags(SIZE_EXPAND_FILL);
-	left->set_stretch_ratio(0.22);
-	left->set_custom_minimum_size(Size2(150, 0) * EDSCALE);
-	columns->add_child(StudioUI::frame(left));
-
-	HSplitContainer *right_split = StudioUI::make_columns();
-	columns->add_child(right_split);
 	VBoxContainer *browser = memnew(VBoxContainer);
 	browser->set_custom_minimum_size(Size2(0, 150) * EDSCALE);
-	left->add_child(browser);
+	dock_canvas->add_window("area_browser", TTR("Area Browser"), StudioUI::frame(browser), Rect2(0, 0, 0.2, 0.4), Size2(170, 150));
 	list_heading = memnew(Label);
 	list_heading->set_text(TTRC("3D Scenes"));
 	browser->add_child(list_heading);
@@ -3061,7 +3149,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 
 	VBoxContainer *hierarchy = memnew(VBoxContainer);
 	hierarchy->set_v_size_flags(SIZE_EXPAND_FILL);
-	left->add_child(hierarchy);
+	dock_canvas->add_window("hierarchy", TTR("Scene Hierarchy"), StudioUI::frame(hierarchy), Rect2(0, 0.4, 0.2, 0.6), Size2(170, 120));
 	Label *hierarchy_heading = memnew(Label);
 	hierarchy_heading->set_text(TTRC("Scene Hierarchy"));
 	hierarchy->add_child(hierarchy_heading);
@@ -3082,7 +3170,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	VBoxContainer *center = memnew(VBoxContainer);
 	center->set_h_size_flags(SIZE_EXPAND_FILL);
 	center->set_stretch_ratio(1.0);
-	right_split->add_child(StudioUI::frame(center));
+	viewport_window = dock_canvas->add_window("viewport", TTR("3D Viewport"), StudioUI::frame(center), Rect2(0.2, 0, 0.5, 1), Size2(300, 260));
 	HFlowContainer *toolbar = memnew(HFlowContainer);
 	center->add_child(toolbar);
 
@@ -3114,10 +3202,11 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	Ref<ButtonGroup> gizmo_group;
 	gizmo_group.instantiate();
 	// By StudioGizmo3D::Mode (Move, Scale, Rotate, Select); shown Select first.
-	const char *mode_labels[4] = { TTRC("Move (M)"), TTRC("Scale (E)"), TTRC("Rotate (R)"), TTRC("Select (V)") };
+	const char *mode_labels[4] = { TTRC("Move (E)"), TTRC("Scale (T)"), TTRC("Rotate (R)"), TTRC("Select (V)") };
+	const char *mode_tooltips[4] = { TTRC("Move: drag an axis handle. E (M also works)."), TTRC("Scale: drag an axis handle; hold Shift to scale X, Y and Z together, Alt to scale from the centre. T."), TTRC("Rotate: drag a ring. R."), TTRC("Select: click and box-select without a gizmo. V.") };
 	const int mode_order[4] = { StudioGizmo3D::MODE_SELECT, StudioGizmo3D::MODE_MOVE, StudioGizmo3D::MODE_SCALE, StudioGizmo3D::MODE_ROTATE };
 	for (const int i : mode_order) {
-		mode_buttons[i] = _tool_button(mode_labels[i], nullptr);
+		mode_buttons[i] = _tool_button(mode_labels[i], mode_tooltips[i]);
 		mode_buttons[i]->set_toggle_mode(true);
 		mode_buttons[i]->set_button_group(gizmo_group);
 		mode_buttons[i]->connect(SceneStringName(pressed), callable_mp(this, &StudioScene3DEditor::_set_gizmo_mode).bind(i));
@@ -3174,7 +3263,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	aspect->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT);
 	viewport = memnew(StudioPropViewport);
 	viewport->set_default_sun_enabled(false); // Scenes bring their own lights.
-	viewport->set_tooltip_text(TTRC("Click to select (Shift+click adds), drag on empty space to box-select. Hold the right button and use W A S D, Q / E and Shift to fly; right-click for the Add menu. F frames the selection."));
+	viewport->set_tooltip_text(TTRC("Click to select (Shift+click adds), drag on empty space to box-select. Hold the right button and use W A S D, Q / E and Shift to fly; right-click for the Add menu. G frames the selection, F toggles viewport fullscreen, ` toggles outlines."));
 	viewport->connect(SceneStringName(gui_input), callable_mp(this, &StudioScene3DEditor::_viewport_input));
 	viewport->set_context_menu_callback(callable_mp(this, &StudioScene3DEditor::_context_menu_requested));
 	aspect->add_child(viewport);
@@ -3204,7 +3293,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	inspector_frame->set_h_size_flags(SIZE_EXPAND_FILL);
 	inspector_frame->set_stretch_ratio(0.32);
 	inspector_frame->set_custom_minimum_size(Size2(220, 0) * EDSCALE);
-	right_split->add_child(inspector_frame);
+	dock_canvas->add_window("inspector", TTR("Selected Object Inspector"), inspector_frame, Rect2(0.7, 0, 0.3, 0.4), Size2(220, 140));
 	VBoxContainer *inspector_box = memnew(VBoxContainer);
 	inspector_box->set_h_size_flags(SIZE_EXPAND_FILL);
 	scroll->add_child(inspector_box);
@@ -3265,22 +3354,28 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	scene_fold_button->set_flat(true);
 	scene_fold_button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
 	scene_fold_button->connect(SceneStringName(toggled), callable_mp(this, &StudioScene3DEditor::_fold_toggled).bind(0));
-	inspector_box->add_child(scene_fold_button);
+	VBoxContainer *scene_box = memnew(VBoxContainer); // The window replaces the fold button.
+	scene_box->add_child(scene_fold_button);
+	scene_fold_button->set_visible(false);
 	scene_grid = memnew(GridContainer);
 	scene_grid->set_columns(2);
 	scene_frame = StudioUI::frame(scene_grid);
-	inspector_box->add_child(scene_frame);
+	scene_box->add_child(scene_frame);
+	dock_canvas->add_window("scene_settings", TTR("Scene Settings"), scene_box, Rect2(0.7, 0.4, 0.3, 0.25), Size2(220, 100));
 
 	environment_fold_button = memnew(Button);
 	environment_fold_button->set_toggle_mode(true);
 	environment_fold_button->set_flat(true);
 	environment_fold_button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
 	environment_fold_button->connect(SceneStringName(toggled), callable_mp(this, &StudioScene3DEditor::_fold_toggled).bind(1));
-	inspector_box->add_child(environment_fold_button);
+	VBoxContainer *environment_box = memnew(VBoxContainer);
+	environment_box->add_child(environment_fold_button);
+	environment_fold_button->set_visible(false);
 	environment_grid = memnew(GridContainer);
 	environment_grid->set_columns(2);
 	environment_frame = StudioUI::frame(environment_grid);
-	inspector_box->add_child(environment_frame);
+	environment_box->add_child(environment_frame);
+	dock_canvas->add_window("environment", TTR("Environment & Lighting"), environment_box, Rect2(0.7, 0.65, 0.3, 0.35), Size2(220, 100));
 
 	_build_preset_bar(); // First rows of Environment & Lighting.
 	for (int i = 0; i < FIELD_COUNT; i++) {
@@ -3298,11 +3393,9 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	scene_grid->add_child(floor_tile_button);
 	event_picker = memnew(StudioEventPicker);
 	add_child(event_picker);
-	_fold_toggled(false, 0); // Collapsed by default.
-	_fold_toggled(false, 1);
-	_fold_toggled(false, 2);
-
-	add_child(columns);
+	_fold_toggled(true, 0); // Scene Settings and Environment & Lighting have their own windows.
+	_fold_toggled(true, 1);
+	_fold_toggled(false, 2); // The Tileset Palette stays folded in the inspector.
 
 	rename_dialog = memnew(ConfirmationDialog);
 	rename_dialog->set_title(TTRC("Rename"));

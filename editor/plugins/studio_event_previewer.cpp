@@ -469,9 +469,7 @@ bool StudioEventPreviewer::_wait_done() const {
 void StudioEventPreviewer::_place_prop(const String &p_object_id) {
 	const Dictionary object = StudioPropMotion::find_object(scene.get("objects", Array()), p_object_id);
 	Node3D *node = object.is_empty() ? nullptr : StudioScene3D::editable_object_node(world, object); // Out of its tile batch, if in one.
-	if (node) {
-		node->set_transform(StudioScene3D::object_transform(object));
-	}
+	StudioScene3D::place_object_node(node, object);
 }
 
 bool StudioEventPreviewer::_start_prop_motion(const Dictionary &p_command, bool p_snap) {

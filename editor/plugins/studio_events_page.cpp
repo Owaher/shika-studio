@@ -40,6 +40,7 @@
 #include "editor/gui/editor_file_dialog.h"
 #include "editor/plugins/studio_camera_director.h"
 #include "editor/plugins/studio_database_page.h"
+#include "editor/plugins/studio_dock_window.h"
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/plugins/studio_event_previewer.h"
@@ -58,6 +59,8 @@
 #include "scene/gui/item_list.h"
 #include "scene/gui/label.h"
 #include "scene/gui/line_edit.h"
+#include "scene/gui/scroll_container.h"
+#include "scene/main/window.h"
 #include "scene/gui/option_button.h"
 #include "scene/gui/panel_container.h"
 #include "scene/gui/popup_menu.h"
@@ -1660,6 +1663,15 @@ void StudioEventsPage::_apply_folds() {
 
 void StudioEventsPage::_contents_selection_changed() {
 	_apply_folds(); // Moves the selection outline to the newly selected row.
+	_update_command_inspector();
+}
+
+// The Command Inspector window: the selected command as indented JSON.
+void StudioEventsPage::_update_command_inspector() {
+	const Row row = _selected_row();
+	const bool is_command = event_open && row.index >= 0 && row.kind != ROW_INSERT && row.index < commands.size();
+	inspector_edit_button->set_disabled(!is_command);
+	inspector_text->set_text(is_command ? JSON::stringify(commands[row.index], "\t", false) : String());
 }
 
 StudioEventsPage::Row StudioEventsPage::_selected_row() const {
@@ -2163,7 +2175,55 @@ void StudioEventsPage::_contents_empty_clicked(const Vector2 &p_position, MouseB
 
 void StudioEventsPage::_open_commands_popup(int p_insert_at) {
 	insert_at = p_insert_at;
-	commands_dialog->popup_centered_clamped(Size2(900, 560) * EDSCALE, 0.9);
+	command_search->set_text(String());
+	command_filter = -1;
+	command_rail_buttons[0]->set_pressed_no_signal(true);
+	_command_filter_changed();
+	// At most 75% of the editor window tall (and 90% wide), centered, so its borders stay on screen.
+	const Window *host = get_window();
+	const Size2 host_size = host ? Size2(host->get_size()) : Size2(1280, 720) * EDSCALE;
+	const Size2 size = Size2(MIN(900 * EDSCALE, host_size.x * 0.9), MIN(560 * EDSCALE, host_size.y * 0.75));
+	commands_dialog->set_max_size(Size2i(host_size.x * 0.9, host_size.y * 0.75));
+	commands_dialog->popup_centered(size);
+	command_search->grab_focus();
+}
+
+void StudioEventsPage::_command_rail_pressed(int p_category) {
+	command_filter = p_category;
+	_command_filter_changed();
+}
+
+void StudioEventsPage::_command_search_changed_text(const String &p_text) {
+	_command_filter_changed();
+}
+
+// Shows the commands in the selected category whose label or ID contains every word of the search.
+void StudioEventsPage::_command_filter_changed() {
+	const PackedStringArray words = command_search->get_text().to_lower().split(" ", false);
+	bool category_has[CATEGORY_MAX] = {};
+	for (int i = 0; i < command_buttons.size(); i++) {
+		bool visible = command_filter < 0 || command_button_category[i] == command_filter;
+		for (const String &word : words) {
+			visible = visible && command_button_search[i].contains(word);
+		}
+		command_buttons[i]->set_visible(visible);
+		if (visible) {
+			category_has[command_button_category[i]] = true;
+		}
+	}
+	for (int c = 0; c < CATEGORY_MAX; c++) {
+		command_category_titles[c]->set_visible(category_has[c]);
+	}
+}
+
+// Enter picks the first command still shown.
+void StudioEventsPage::_command_search_submitted(const String &p_text) {
+	for (int i = 0; i < command_buttons.size(); i++) {
+		if (command_buttons[i]->is_visible()) {
+			_command_picked(command_button_cmd[i]);
+			return;
+		}
+	}
 }
 
 void StudioEventsPage::_command_picked(const String &p_cmd) {
@@ -2968,8 +3028,10 @@ void StudioEventsPage::_preview_auto_pressed() {
 }
 
 void StudioEventsPage::_previewer_toggled(bool p_pressed) {
-	previewer_frame->set_visible(p_pressed);
-	if (!p_pressed) {
+	previewer_window->set_visible(p_pressed);
+	if (p_pressed) {
+		dock_canvas->raise_window(previewer_window);
+	} else {
 		previewer->stop();
 	}
 }
@@ -3115,13 +3177,15 @@ void StudioEventsPage::open_or_prepare(const String &p_event_id, const String &p
 }
 
 StudioEventsPage::StudioEventsPage() {
-	// Two framed columns with a draggable split: the event browser and the editor.
-	HSplitContainer *split = StudioUI::make_columns();
-	add_child(split);
+	// FL Studio-style sub-windows: the Events Browser, the Command Sequence, the Command Inspector and the
+	// Event Previewer float on a canvas, snapping to each other's edges (studio_dock_window.h).
+	dock_canvas = memnew(StudioDockCanvas);
+	dock_canvas->set_page_id("events");
+	add_child(dock_canvas);
 
 	VBoxContainer *left = memnew(VBoxContainer);
 	left->set_custom_minimum_size(Size2(200, 0) * EDSCALE);
-	split->add_child(StudioUI::frame(left));
+	dock_canvas->add_window("browser", TTR("Events Browser"), StudioUI::frame(left), Rect2(0, 0, 0.2, 1), Size2(180, 140));
 
 	Label *list_heading = memnew(Label);
 	list_heading->set_text(TTRC("Events"));
@@ -3156,32 +3220,40 @@ StudioEventsPage::StudioEventsPage() {
 
 	VBoxContainer *center = memnew(VBoxContainer);
 	center->set_h_size_flags(SIZE_EXPAND_FILL);
-	split->add_child(StudioUI::frame(center));
 	editor_column = center;
+	dock_canvas->add_window("sequence", TTR("Command Sequence"), StudioUI::frame(center), Rect2(0.2, 0, 0.45, 1), Size2(320, 220));
 
 	GridContainer *info = memnew(GridContainer);
 	info->set_columns(4);
-	// The event info over Event Contents, with a draggable split.
-	VSplitContainer *center_split = memnew(VSplitContainer);
-	center_split->set_v_size_flags(SIZE_EXPAND_FILL);
-	// Milestone 3: the Event Previewer sits under the editor, with its own draggable split.
-	VSplitContainer *preview_split = memnew(VSplitContainer);
-	preview_split->set_v_size_flags(SIZE_EXPAND_FILL);
-	center->add_child(preview_split);
-	preview_split->add_child(center_split);
+	center->add_child(StudioUI::frame(info)); // The event info section gets its own outline.
+	VBoxContainer *contents_box = memnew(VBoxContainer);
+	contents_box->set_v_size_flags(SIZE_EXPAND_FILL);
+	center->add_child(contents_box);
+
+	// The Event Previewer (toggled with the Previewer button) is its own window.
 	previewer = memnew(StudioEventPreviewer);
 	previewer->set_v_size_flags(SIZE_EXPAND_FILL);
-	previewer->set_custom_minimum_size(Size2(0, 320) * EDSCALE);
+	previewer->set_custom_minimum_size(Size2(0, 240) * EDSCALE);
 	previewer->set_commands_callback(callable_mp(this, &StudioEventsPage::_previewer_commands));
 	previewer->set_selected_callback(callable_mp(this, &StudioEventsPage::_previewer_selected_command));
 	previewer->set_command_started_callback(callable_mp(this, &StudioEventsPage::_previewer_command_started));
 	previewer_frame = StudioUI::frame(previewer);
-	previewer_frame->set_visible(false);
-	preview_split->add_child(previewer_frame);
-	center_split->add_child(StudioUI::frame(info)); // The event info section gets its own outline.
-	VBoxContainer *contents_box = memnew(VBoxContainer);
-	contents_box->set_v_size_flags(SIZE_EXPAND_FILL);
-	center_split->add_child(contents_box);
+	previewer_window = dock_canvas->add_window("previewer", TTR("Event Previewer"), previewer_frame, Rect2(0.65, 0.4, 0.35, 0.6), Size2(300, 240));
+	previewer_window->set_visible(false);
+
+	// The Command Inspector: the selected command's fields, with an Edit button.
+	VBoxContainer *inspector_box = memnew(VBoxContainer);
+	inspector_text = memnew(TextEdit);
+	inspector_text->set_editable(false);
+	inspector_text->set_v_size_flags(SIZE_EXPAND_FILL);
+	inspector_text->set_placeholder(TTRC("Select a command in the Command Sequence."));
+	inspector_box->add_child(inspector_text);
+	inspector_edit_button = memnew(Button);
+	inspector_edit_button->set_text(TTRC("Edit Command..."));
+	inspector_edit_button->set_disabled(true);
+	inspector_edit_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEventsPage::_contents_activated));
+	inspector_box->add_child(inspector_edit_button);
+	dock_canvas->add_window("inspector", TTR("Command Inspector"), StudioUI::frame(inspector_box), Rect2(0.65, 0, 0.35, 0.4), Size2(220, 140));
 	const auto add_info = [&](const String &p_label, LineEdit *p_field, const String &p_placeholder) {
 		Label *label = memnew(Label);
 		label->set_text(p_label);
@@ -3277,34 +3349,58 @@ StudioEventsPage::StudioEventsPage() {
 	add_child(context_menu);
 	StudioUiFx::watch_popup(context_menu);
 
-	// Event Commands popup: six framed, color-coded categories in a 3 x 2 grid.
+	// Event Commands popup: a search box on top, a category rail on the left (All + each category) and the
+	// scrolling command list. It is clamped to 75% of the editor window and stays resizable.
 	commands_dialog = memnew(AcceptDialog);
 	StudioUiFx::watch_popup(commands_dialog);
 	commands_dialog->set_title(TTRC("Event Commands"));
 	commands_dialog->set_ok_button_text(TTRC("Close"));
+	commands_dialog->set_flag(Window::FLAG_RESIZE_DISABLED, false);
+	commands_dialog->set_min_size(Size2(520, 280) * EDSCALE);
 	add_child(commands_dialog);
-	GridContainer *categories = memnew(GridContainer);
-	categories->set_columns(3);
-	commands_dialog->add_child(categories);
+	VBoxContainer *picker_box = memnew(VBoxContainer);
+	commands_dialog->add_child(picker_box);
+	command_search = memnew(LineEdit);
+	command_search->set_placeholder(TTRC("Search commands..."));
+	command_search->set_clear_button_enabled(true);
+	command_search->connect(SceneStringName(text_changed), callable_mp(this, &StudioEventsPage::_command_search_changed_text));
+	command_search->connect("text_submitted", callable_mp(this, &StudioEventsPage::_command_search_submitted));
+	picker_box->add_child(command_search);
+	HBoxContainer *picker_row = memnew(HBoxContainer);
+	picker_row->set_v_size_flags(SIZE_EXPAND_FILL);
+	picker_box->add_child(picker_row);
+	VBoxContainer *rail = memnew(VBoxContainer);
+	picker_row->add_child(rail);
+	Ref<ButtonGroup> rail_group;
+	rail_group.instantiate();
+	for (int c = -1; c < CATEGORY_MAX; c++) {
+		Button *rail_button = memnew(Button);
+		rail_button->set_text(c < 0 ? TTR("All") : TTRGET(CATEGORY_TITLES[c]));
+		rail_button->set_toggle_mode(true);
+		rail_button->set_button_group(rail_group);
+		rail_button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
+		rail_button->set_pressed_no_signal(c < 0);
+		if (c >= 0) {
+			rail_button->add_theme_color_override(SceneStringName(font_color), CATEGORY_COLORS[c]);
+		}
+		rail_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEventsPage::_command_rail_pressed).bind(c));
+		rail->add_child(rail_button);
+		command_rail_buttons.push_back(rail_button);
+	}
+	ScrollContainer *command_scroll = memnew(ScrollContainer);
+	command_scroll->set_h_size_flags(SIZE_EXPAND_FILL);
+	command_scroll->set_v_size_flags(SIZE_EXPAND_FILL);
+	command_scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
+	picker_row->add_child(command_scroll);
+	VBoxContainer *command_list = memnew(VBoxContainer);
+	command_list->set_h_size_flags(SIZE_EXPAND_FILL);
+	command_scroll->add_child(command_list);
 	for (int c = 0; c < CATEGORY_MAX; c++) {
-		Ref<StyleBoxFlat> frame;
-		frame.instantiate();
-		frame->set_bg_color(Color(0.1, 0.1, 0.13));
-		frame->set_border_color(CATEGORY_COLORS[c] * Color(1, 1, 1, 0.7));
-		frame->set_border_width_all(1 * EDSCALE);
-		frame->set_corner_radius_all(4 * EDSCALE);
-		frame->set_content_margin_all(8 * EDSCALE);
-		PanelContainer *panel = memnew(PanelContainer);
-		panel->add_theme_style_override(SceneStringName(panel), frame);
-		panel->set_h_size_flags(SIZE_EXPAND_FILL);
-		panel->set_v_size_flags(SIZE_EXPAND_FILL);
-		categories->add_child(panel);
-		VBoxContainer *column = memnew(VBoxContainer);
-		panel->add_child(column);
 		Label *title = memnew(Label);
 		title->set_text(TTRGET(CATEGORY_TITLES[c]));
 		title->add_theme_color_override(SceneStringName(font_color), CATEGORY_COLORS[c]);
-		column->add_child(title);
+		command_list->add_child(title);
+		command_category_titles.push_back(title);
 		for (const CommandSpec &spec : COMMANDS) {
 			if (spec.category != c) {
 				continue;
@@ -3313,7 +3409,11 @@ StudioEventsPage::StudioEventsPage() {
 			button->set_text(TTRGET(spec.menu_label));
 			button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
 			button->connect(SceneStringName(pressed), callable_mp(this, &StudioEventsPage::_command_picked).bind(String(spec.cmd)));
-			column->add_child(button);
+			command_list->add_child(button);
+			command_buttons.push_back(button);
+			command_button_category.push_back(c);
+			command_button_cmd.push_back(String(spec.cmd));
+			command_button_search.push_back((String(TTRGET(spec.menu_label)) + " " + String(spec.cmd)).to_lower());
 		}
 	}
 
