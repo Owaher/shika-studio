@@ -1287,3 +1287,25 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - Done since "Base Studio complete": presentation QoL; opacity and movement lock; dialogue boxes and `& <BOX_ID>`; event switching with per-event buffers, Save All and Auto-Save; sky, glow and lighting presets; Transform Prop; Studio UI FX; placed tile improvements; runtime autoload decoupling.
 - STUDIO_SPEC.md audited against `editor/plugins/` and `runtime/`: code locations added to Dialogue boxes, Switching events, Lighting presets, Transform Prop and Studio UI feedback; new sections "Placed tiles" and "Runtime autoload access"; the headless smoke-test command corrected (the main scene is the Title Screen now).
 - Still open: every C++ change since "Base Studio complete" is uncompiled. Compile (scons), test by hand, then commit.
+
+## Physics props (C++ not compiled yet; runtime smoke test passed)
+- 3D props get `physics_mode` static / dynamic / pushable plus `mass`, `friction`, `bounce`, `gravity_scale`, `push_impulse` (see STUDIO_SPEC.md, "Physics props"). Defaults in the 3D Prop Maker; per-instance overrides in the Side Scroll / Maps inspector (Use Prop clears them).
+- Moving props build as `RigidBody3D`: frozen in the editor viewport and Event Previewer, simulated in the Play tab and the game (with a `PhysicsFloor` and static bodies for static props). Walk solids follow the bodies each frame; a blocked step pushes a pushable prop.
+- Twins kept alike: `StudioPropBuilder` / `runtime/core/prop_builder.gd`, `StudioScene3D` / `runtime/core/scene3d_builder.gd`; `game_runner.gd` builds with `PHYSICS_ACTIVE`.
+- smoke_test.gd: `_check_physics_props()`. 177 checks: 166 passed, 11 warnings, 0 failed (headless, scratch copy).
+- Next: user compiles (scons), then tries a dynamic and a pushable prop in the Prop Maker, an override in the inspector and a push in the Play tab.
+
+## Dock windows, Godot Advanced menu and command picker (C++ not compiled yet)
+- New `studio_dock_window.{h,cpp}`: `StudioDockCanvas` / `StudioDockWindow` (draggable header, shade and maximize buttons, 8 resize handles, 12 px magnetic snapping with guide lines, fractional rects, raise on click, layouts in `res://data/studio_layout.json`). See STUDIO_SPEC.md, "Dock windows".
+- Wired into Side Scroll and Maps (`StudioScene3DEditor`), Assets, Events (with a new Command Inspector window), Dialogue, Characters (Cast) and Database > Prop Library. The old fold buttons for Scene Settings and Environment & Lighting are replaced by their own windows. There is no `StudioStoryPage` / `StudioMapsPage` any more: both tabs are `StudioScene3DEditor`, with page IDs `side_scroll` and `maps`.
+- Top bar: **Reset Layout** and **Godot Advanced ▾** (a popup with Godot Menus, Workspaces, Bottom Docks and Utilities including Pin Native Bars). Native menu bar, workspace buttons, run bar and bottom strip are hidden while Studio is showing and restored when it isn't.
+- Event Commands picker: at most 75% of the window tall, centered and resizable; Search commands... (Enter picks the first match), a category rail and a scrolling list.
+- Next: user compiles (scons), then checks each tab's windows (drag, resize, snap, shade, maximize, Reset Layout, restart to see the saved layout), the Godot Advanced popup (menus, workspaces, bottom docks, Pin Native Bars) and the picker with many categories on a small window.
+
+## 3D model (.glb / .gltf) props: import and blueprints (C++ not compiled yet)
+- `StudioPropBuilder` / `prop_builder.gd`: a prop with `model_path` is a model prop (`parts: []`, `base_scale`, `collision_mode` auto|custom, `collision_size`, `collision_offset`, `tint`, `model_aabb`). `prop_bounds()` is the model AABB times `base_scale`, so pivots, `bounds_by_id()` and the selection box need no special case. New `is_model_prop`, `model_bounds` (cached), `model_collision_box`, `make_model_prop`, `apply_tint`, `clear_model_cache`. `build()` adds a "Model" node (scaled, pivot-offset, tinted, faded) and one box shape; a missing model is a magenta stand-in. `list_prop_files()` hides a `.glb` that a blueprint wraps.
+- `StudioScene3D` / `scene3d_builder.gd`: `_append_prop_solids` adds one box walk solid for a model prop; inline model props build too.
+- Prop Library: **Import 3D Model...** (copy to `res://assets/models`, scan, reimport, measure, write the blueprint) and the Model Blueprint inspector (name, tags, base scale, pivot, collision auto/custom, tint, opacity).
+- Problem Checker: warnings for a missing model (placed props and blueprints).
+- Smoke test: `_check_glb_prop()`. STUDIO_SPEC.md: "3D model props".
+- Next: user compiles (scons), imports a .glb and a .gltf, edits the blueprint, places the prop (palette drag, gizmos, Snap to Floor, Transform Prop), walks into it in Play, and runs `smoke_cli.gd` on a scratch copy of the RM project.

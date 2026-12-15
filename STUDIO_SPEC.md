@@ -379,8 +379,8 @@ Problem Checker decisions (resolved 2026-11-26, Stage 4B)
 Studio UI conventions (resolved 2026-11-26)
 - Numeric fields pair an `HSlider` with a `SpinBox` that share one range, so both drag and typing work.
 - Line borders: every major panel (sidebars, toolbars, list containers, canvas frames and inspector or property sections) on the Story, Maps, Events, Dialogue, Characters and Play tabs sits in a `PanelContainer` with a crisp 1 px outline (a `StyleBoxFlat` with a subtle contrast border and inner padding), so each section has a distinct shape. One shared helper builds the style, so every tab looks the same.
-- Outer columns on the Story, Maps, Events, Dialogue, Characters, Database, Cutscenes and Play tabs are separated by draggable `HSplitContainer`s, so side panels can be narrowed to enlarge the center canvas or workspace.
-- Vertically stacked panels inside a column are separated by draggable `VSplitContainer`s on the Story, Maps, Events, Dialogue, Characters, Cutscenes and Play tabs (for example the Story preview over the click hint, the Maps scene list over the tileset palette, the event info over Event Contents, the Dialogue notes over the script, the Characters preview over its sheet, the Cutscenes preview over its transport, and the Play launch bar over the log), so panels resize vertically too.
+- Outer columns on the Story, Maps, Events, Dialogue, Characters, Database, Cutscenes and Play tabs are separated by draggable `HSplitContainer`s, so side panels can be narrowed to enlarge the center canvas or workspace. Superseded on the Side Scroll, Maps, Events, Dialogue, Characters (Cast), Assets and Prop Library views by the floating sub-windows (see "Dock windows").
+- Vertically stacked panels inside a column are separated by draggable `VSplitContainer`s on the Story, Maps, Events, Dialogue, Characters, Cutscenes and Play tabs (for example the Story preview over the click hint, the Maps scene list over the tileset palette, the event info over Event Contents, the Dialogue notes over the script, the Characters preview over its sheet, the Cutscenes preview over its transport, and the Play launch bar over the log), so panels resize vertically too. Superseded on the Side Scroll, Maps, Events, Dialogue, Characters (Cast), Assets and Prop Library views by the floating sub-windows (see "Dock windows").
 - Story canvas right-click: a menu over the placed item under the cursor (Cast, Props, Doors or Triggers) with **Copy**, **Paste** (at the clicked point) and a red **Delete** that asks first. Paste gives a copied door or trigger a fresh unique ID. Each is one undo step.
 - Saving: one **Save All** button in the top Studio bar, also **Ctrl+S** while focus is anywhere in the Studio. The tabs have no Save buttons of their own. Every top tab with unsaved edits shows a ` *` after its name (Story, Maps, Events, Dialogue, Characters). Save All saves each tab with unsaved edits in tab order and shows a combined summary next to the button (hover for every line). If a tab refuses to save (for example a duplicate Door ID or an empty dialogue Title), Save All shows that tab's reason, switches to it, and stops; tabs before it stay saved.
 - Delete buttons inside entity and command popups are red. Deleting an entity, a layer, an event or an event command always asks first with a `ConfirmationDialog`.
@@ -642,7 +642,7 @@ Database sub-tabs and 3D props (Milestone 1)
 - A 3D prop is `res://props/<id>.json`: `id`, `name`, `tags`, `pivot_preset` (`bottom_center`, `center`, `back_center` = the +Z face), `has_collision`, and `parts` (`name`, `shape` box/wedge/cylinder/sphere/cone/quad, `position`, `rotation_deg`, `scale` = size in metres, `material`: `tint`, `texture_path`, `triplanar` (default on), `uv_scale` (tiles per metre), `roughness`, `emission_color`, `emission_energy`, `filter_nearest`, `face_textures` for box and wedge). Round shapes use one diameter (z = x).
 - **StudioPropBuilder** builds the Node3D from that JSON for the Prop Maker, the Prop Library and future Side Scroll and Maps editors.
 - **Assets tab = Prop Maker**: one-row toolbar matching Side Scroll: `+ Add` (Box, Wedge, Cylinder, Sphere, Cone, Quad, added at the prop origin sitting on y = 0) · Select (V) / Move (M) / Scale (E) / Rotate (R) · Grid 0.05/0.1/0.25 · Angle 15/45 · Mirror X/Y/Z (mirrored copies named `<name>_mirror`) · Snap to Floor · Undo / Redo · New Prop / Save Prop (IDs are slugified and unique; changing the ID renames the file). Pivot is in the inspector's Prop section. Multi-selection like Side Scroll: Shift+click toggles a part, drag on empty space box-selects (Shift adds), Ctrl / Shift+click in the Parts list; the last picked part is the primary (gizmo and inspector). Move, Scale (each part in place) and Rotate (around the primary) apply to the whole selection, as do Duplicate, Copy / Paste, Delete, Mirror and Snap to Floor (the selection drops as one block); each is one undo step. A quick right-click opens Add Box … Add Quad (placed on the clicked part surface or the ground, snapped to the grid, sitting on its bottom), Mirror X/Y/Z, Focus, Snap to Floor, Duplicate, Copy, Paste, Delete. Unsaved edits show `*` and are asked about before discarding; Save All saves them.
-- **Prop Library**: lists `.json` props and `.glb` models in `res://props` (PNGs ignored), search and tag filter, Open in Prop Maker (not for `.glb`), Duplicate, Delete (to trash), left-drag 360 degree preview with Daylight, Night / Dark and Collision Wireframe (a `.glb` shows its bounding box).
+- **Prop Library**: lists `.json` props and `.glb` models in `res://props` (PNGs ignored), **Import 3D Model...** and a Model Blueprint inspector for model props (see "3D model props"), search and tag filter, Open in Prop Maker (not for `.glb` or model props), Duplicate, Delete (to trash), left-drag 360 degree preview with Daylight, Night / Dark and Collision Wireframe (a `.glb` shows its bounding box).
 
 Prop Maker upgrades and selection locking
 - Material fields also include `metallic` (0), `alpha` (1; below 1 is see-through) and `uv_offset` (`[0, 0, 0]`). Parts may carry `editor_locked` (false). A prop may carry `lights`: `name`, `type` omni/spot, `position`, `rotation_deg`, `color`, `energy`, `range`, `spot_angle`, `god_ray`, `ray_opacity`, `shadow_enabled`, `editor_locked`. Both builders (`StudioPropBuilder::build`, `PropBuilder.build`) create them under the pivoted `Parts` node, so every placed prop brings its lights, including a prop made only of lights. Set Light / Ray doesn't target them. God rays don't count toward bounds.
@@ -934,6 +934,16 @@ Story camera guides (resolved 2026-11-28, Stage 4D Part 1)
 - Code: `editor/plugins/studio_prop_motion.{h,cpp}` (namespace `StudioPropMotion`: `Motion`, `is_movable_kind()` (`prop_3d`, `tile_3d`, `sprite_2d`), `find_object()`, `start()`, `step()`, `apply()`, `finish()`, `describe()`) drives the Event Previewer (`studio_event_previewer.cpp`) and the Play tab (`studio_play_page.cpp`, wait state `WAIT_PROP`); `runtime/core/prop_motion.gd` is its twin in `runtime/game_runner.gd`. A motion changes the area's in-memory object (`position`, `rotation_deg`, `scale`, and `collision_override`, which `append_walk_solids()` honours) and then places its node.
 - The node is fetched with `editable_object_node()` (see "Placed tiles"), so a tile drawn by a tile batch is moved out of it first.
 
+### Physics props
+
+- A 3D prop (Assets > 3D Prop Maker) has `physics_mode`: `static` (the default: no body, like before), `dynamic` (falls and settles) or `pushable` (the player can shove it). Tuning: `mass` 1.0 (kg, 0.01-10000), `friction` 0.8 (0-1), `bounce` 0.1 (0-1), `gravity_scale` 1.0 (-10..10) and, for pushable, `push_impulse` 2.5 (0-100). A prop file stores a physics key only when it differs from the default; values out of range are clamped on load.
+- Prop Maker: a **Physics** dropdown (Static / Dynamic (falls and settles) / Pushable (the player can push it)) and five number fields, editable only when the mode isn't static (Push Impulse only for pushable).
+- Per instance (Side Scroll and Maps inspector, `prop_3d`): **Physics** (Use Prop / Static / Dynamic / Pushable) and the five numbers, shown at the prop's value until changed. The keys are stored on the placed object and win over the prop's; **Use Prop** erases all six.
+- Building (`StudioPropBuilder::build()`, options `physics`, `physics_override`, `scale`): a moving prop's root is a `RigidBody3D` (mass, gravity scale, a `PhysicsMaterial` with friction and bounce; meta `studio_physics_mode`, `studio_push_impulse`) with one `CollisionShape3D` per part. A body can't be scaled, so the object scale goes on its `Parts` node and into the shape sizes; the holder keeps position and rotation (`StudioScene3D::item_transform`). Pushable bodies lock X and Z rotation so they slide and turn but don't tip.
+- States (`StudioPropBuilder::PhysicsState`): `PHYSICS_OFF`, `PHYSICS_FROZEN` (the default: a kinematic, frozen, sleeping body; the editor viewport and Event Previewer) and `PHYSICS_ACTIVE` (the Play tab and the game). Active areas with a moving prop also get a `PhysicsFloor` (a `WorldBoundaryShape3D` at the floor height) and static collision bodies for static props, so bodies land on them.
+- The player isn't a physics body: moving props add their walk solids every frame from the live body transform (`append_moving_walk_solids()`; `append_walk_solids()` skips them), and a blocked step pushes a pushable prop it runs into (`push_moving_props()` → `push_body()`: an impulse of `push_impulse` along the step, at most every 200 ms). `place_object_node()` puts a moved prop back (Transform Prop, area re-entry) and zeroes its velocity.
+- Code: `editor/plugins/studio_prop_builder.{h,cpp}` (`get_physics_modes()`, `physics_defaults()`, `clamp_physics_value()`, `resolve_physics()`, `physics_moves()`, `find_body()`, `make_physics_floor()`, `push_body()`), `studio_scene3d_builder.{h,cpp}` (`object_prop()`, `object_moves()`, `has_moving_props()`, `append_moving_walk_solids()`, `push_moving_props()`, `place_object_node()`), `studio_assets_page.*`, `studio_scene3d_editor.cpp`, `studio_play_page.*`, `studio_event_previewer.cpp`. Runtime twins: `runtime/core/prop_builder.gd`, `runtime/core/scene3d_builder.gd` (`build(source, characters, physics)`), `runtime/game_runner.gd` (builds with `PHYSICS_ACTIVE`). The smoke test's `_check_physics_props()` covers the builder states, overrides, the floor and pushing.
+
 ### Studio UI feedback
 
 - `editor/plugins/studio_ui_fx.{h,cpp}` (editor only): popups (Event Commands, the event list menu, Dialogue Commands, the dialogue Box menu) rise 6 px and fade in over 0.10 s; the 3D inspector's fold sections fade; toasts slide in at the bottom right for about 2.2 s (Save All, duplicates, lighting presets) and never take clicks or focus.
@@ -959,6 +969,70 @@ Story camera guides (resolved 2026-11-28, Stage 4D Part 1)
 ### Event editor inputs
 
 - Wait's `frames` is a plain number box, 1-6000. Set Move Speed steps by 0.05, and other numeric fields keep their own ranges and steps.
+
+### Dock windows (FL Studio-style sub-windows)
+
+- `StudioDockCanvas` (the workspace) and `StudioDockWindow` (a framed sub-window), in `editor/plugins/studio_dock_window.{h,cpp}`, replace the rigid `HSplitContainer` / `VSplitContainer` columns on the authoring tabs. Windows float on the canvas, can overlap, and keep the page's own widgets inside (a window's content scrolls when the window is smaller than its minimum size).
+- Header: the title, a **shade** button (collapse to the title bar) and a **maximize / restore** button (double-clicking the header does the same). Dragging the header moves the window. The focused window has a blue border; a click anywhere inside a window raises it to the front.
+- Resize: 8 handles (4 edges, 4 corners, 5 px wide, with the matching resize cursors) and a minimum size per window. A shaded window resizes sideways only; a maximized one doesn't resize.
+- Magnetic snapping ("clipping"): within **12 px** of another visible window's edge or the canvas border, the moving edge snaps flush and a yellow guide line is drawn. Dragging farther lets windows overlap freely. Hold **Alt** while dragging to switch snapping off.
+- Reflow: each window stores its rect as fractions (0.0 to 1.0) of the canvas width and height, plus `shaded`, `maximized` and its stacking order, so the layout scales when the editor window resizes. A window's title bar stays reachable when the canvas shrinks.
+- Layout file: `res://data/studio_layout.json`, `{"version": 1, "pages": {page id: {window id: {"x", "y", "w", "h", "shaded", "maximized", "z"}}}}` (tab indent, trailing newline, written only when its text changed; the other pages' entries are kept). A window with no saved entry uses its default rect. The Side Scroll tab's page ID is `side_scroll`, Maps `maps`, plus `events`, `dialogue`, `characters`, `assets` and `prop_library`.
+- **Reset Layout** (top bar, next to Godot Advanced) resets the windows of the tab that is showing to their default rects and saves.
+- Windows by tab:
+  - Side Scroll and Maps (`StudioScene3DEditor`): Area Browser, Scene Hierarchy, 3D Viewport, Selected Object Inspector, Scene Settings, Environment & Lighting.
+  - Assets (3D Prop Maker): 3D Prop Viewport, Parts Hierarchy, Part & Material Inspector.
+  - Events: Events Browser, Command Sequence (the event info and Event Contents), Command Inspector (the selected command as JSON, with Edit Command...) and Event Previewer (shown with the Previewer toggle).
+  - Dialogue: Dialogues Browser, Dialogue Tree / Editor, Line & Choice Inspector (the preview column).
+  - Characters (Cast): Characters Browser, Character Properties, Sprite Sheet & Animation Preview. The NPC Generator and the Database registries keep their columns.
+  - Database > Prop Library: Catalog List, 360° Turntable Preview, Prop Inspector. Registries, Raw Assets and Cutscene Videos keep their columns.
+
+### Godot Advanced menu
+
+- The top bar's **Godot Advanced ▾** button opens a popup under it. While the Studio tab is showing, Godot's side docks (distraction-free mode), its menu bar, workspace buttons, run / renderer toolbar and bottom dock strip are hidden so the Studio keeps the whole screen.
+  - **Godot Menus**: Scene, Project, Debug, Editor and Help open Godot's own `PopupMenu` under the button.
+  - **Workspaces**: 2D, 3D, Script, Game, Asset Store and Studio switch the main screen (a button is disabled when this build has no such workspace).
+  - **Bottom Docks**: Output, Debugger, Audio, Animation and Shader Editor open that bottom panel; clicking the open one closes it and hides the native strip again (a button is disabled when the dock isn't there).
+  - **Utilities**: Project Settings, Editor Settings, Reload Project and **Pin Native Bars**, which keeps the side docks and the native bars showing in the Studio.
+- Leaving the Studio tab brings every hidden bar back.
+
+### Event command picker
+
+- `+ Add Command` (the ◆ row) opens Event Commands: at most 75% of the editor window tall and 90% wide, centered, resizable. A **Search commands...** box (focused on open) filters live across every category by words in the label or command ID; **Enter** picks the first match. A left rail (**All** and each category) filters by category, and the command list scrolls.
+
+### 3D model props
+
+A `.glb` / `.gltf` becomes a placeable prop through a **blueprint**, an ordinary prop file `res://props/<id>.json` with a `model_path`. Everything that takes a prop (Side Scroll and Maps palettes, drag and drop, Add Prop, Transform Prop, the Event Previewer, the Play tab and the game runtime) takes it by ID like any other prop. A bare `.glb` dropped into `res://props` still works as before (its bounding box, bottom-centre, collision on); once a blueprint wraps it, the Prop Library and ID lookups list the blueprint only.
+
+```json
+{
+  "id": "oak_chair", "name": "Oak Chair", "tags": ["furniture"],
+  "parts": [], "lights": [],
+  "model_path": "res://assets/models/oak_chair.glb",
+  "base_scale": [1, 1, 1],
+  "pivot_preset": "bottom_center",
+  "has_collision": true,
+  "collision_mode": "auto",
+  "collision_size": [1, 1, 1],
+  "collision_offset": [0, 0, 0],
+  "tint": "#ffffff",
+  "opacity": 1.0,
+  "model_aabb": {"position": [-0.3, 0, -0.3], "size": [0.6, 0.9, 0.6]}
+}
+```
+
+- `model_path` (required for a model prop): a `res://` `.glb`, `.gltf` or any PackedScene. `parts` stays `[]` so every reader that expects a prop keeps working; a prop is a model prop when `model_path` is not empty. Physics keys (`physics_mode`, `mass`, ...) work as for any prop.
+- `base_scale`: x, y, z (a single number fills all three), at least 0.01. It scales the model before the pivot is taken.
+- `pivot_preset`: `bottom_center` (default), `center` or `back_center`, as for part props, taken on the **scaled** model AABB: bottom_center is (centre x, min y, centre z), center is the box centre, back_center is (centre x, centre y, max z). The model is offset by minus that point, so the pivot sits at the object's origin.
+- `has_collision`, `collision_mode`, `collision_size`, `collision_offset`: collision is one box. `auto` (Auto-Fit) is the scaled model AABB with the pivot applied. `custom` is `collision_size` metres, centred on `collision_offset` (metres, relative to the pivot, after `base_scale`). `has_collision` off means no walk solid and no body; the object's own `collision_override` still wins. The box is the walk solid (a flat, walkable top; god rays stop at it only while the combined prop and object opacity is at least 0.5) and the shape of a moving prop's RigidBody3D.
+- `tint`: multiplied into every mesh material of the model, on copies (the imported resource is never changed); `#ffffff` changes nothing. A mesh with no material shows white times the tint.
+- `opacity`: 0 to 1, multiplied with the placed object's own opacity, through the same see-through copies as every prop.
+- `model_aabb`: the unscaled AABB measured at import. It is re-measured from the model when it loads (cached per file and modified time) and used when the model can't load, so bounds, walk solids and the Problem Checker still work. A missing or unloadable model builds a magenta box of that size.
+- Bounds: `prop_bounds()` of a model prop is the model AABB times `base_scale`, so `pivot_point()`, `bounds_by_id()`, the selection box, gizmos, Snap to Floor and the walk solids all agree. `model_collision_box()` is the box above. C++ is `StudioPropBuilder` (`is_model_prop`, `model_bounds`, `model_collision_box`, `make_model_prop`, `apply_tint`, `build`), GDScript is `prop_builder.gd` with the same names; `StudioScene3D` / `scene3d_builder.gd` add the box in `_append_prop_solids`.
+
+**Import 3D Model...** (Database > Prop Library): pick a `.glb` or `.gltf`. Outside the project it is copied to `res://assets/models/` (a `.glb` gets a numeric suffix on a name clash; a `.gltf` goes to a folder of its own with its `.bin` and textures), then the editor filesystem is scanned and the model reimported so its AABB can be measured. A blueprint with the defaults above is written to `res://props/<slug>.json` and selected. A selected model prop shows a **Model Blueprint** section in the Prop Inspector: Display Name, Tags, Base Scale (with Uniform scale), Pivot, Collision, Auto-Fit / Custom Box (Size and Offset), Tint and Opacity. Every change is saved at once and the turntable rebuilds; Collision Wireframe shows the box. Open in Prop Maker is off for model props; Delete moves only the blueprint to the trash and leaves the model file.
+
+**Problem Checker**: a placed model prop whose model file is missing is a warning (it shows as a magenta box), and so is a blueprint in `res://props` whose model is missing.
 
 ## Status
 

@@ -25,6 +25,7 @@ class OptionButton;
 class PopupMenu;
 class SpinBox;
 class Sprite3D;
+class StudioDockCanvas;
 class StudioPropViewport;
 class StudioSnapChoice;
 class Tree;
@@ -36,6 +37,8 @@ class Tree;
 // Database > Raw Assets (StudioRawAssetsPage).
 class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 	GDCLASS(StudioAssetsPage, VBoxContainer);
+
+	StudioDockCanvas *dock_canvas = nullptr;
 
 	enum Group {
 		GROUP_POSITION,
@@ -146,6 +149,10 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 	LineEdit *tags_edit = nullptr;
 	CheckBox *collision_check = nullptr;
 	SpinBox *prop_opacity_spin = nullptr;
+	// Physics defaults (see STUDIO_SPEC.md, "Physics props"): the mode, then mass, friction, bounce,
+	// gravity_scale and push_impulse. A value at its default isn't stored.
+	OptionButton *physics_mode_option = nullptr;
+	SpinBox *physics_spins[5] = {};
 	SpinBox *part_opacity_spin = nullptr;
 	Tree *parts_tree = nullptr;
 
@@ -385,6 +392,10 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 	void _tags_changed(const String &p_text);
 	void _collision_toggled(bool p_pressed);
 	void _prop_opacity_changed(double p_value);
+	void _physics_mode_selected(int p_index);
+	void _physics_value_changed(double p_value, int p_field);
+	void _store_physics_value(const String &p_key, const Variant &p_value);
+	void _fill_physics_fields();
 	void _part_opacity_changed(double p_value);
 	void _pivot_selected(int p_index);
 	void _part_name_changed(const String &p_text);

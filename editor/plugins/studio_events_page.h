@@ -47,6 +47,8 @@ class PopupMenu;
 class TextEdit;
 class Timer;
 class CheckBox;
+class StudioDockCanvas;
+class StudioDockWindow;
 class StudioEventPreviewer;
 class StudioFolderTree;
 class Tree;
@@ -201,6 +203,10 @@ private:
 	OptionButton *preview_scene_option = nullptr;
 	Button *previewer_toggle = nullptr;
 	Control *previewer_frame = nullptr;
+	StudioDockCanvas *dock_canvas = nullptr;
+	StudioDockWindow *previewer_window = nullptr;
+	TextEdit *inspector_text = nullptr;
+	Button *inspector_edit_button = nullptr;
 	StudioEventPreviewer *previewer = nullptr;
 	Tree *contents_tree = nullptr; // Column 0: fold marker, column 1: the row text. Item metadata: index into rows.
 	PopupMenu *context_menu = nullptr;
@@ -209,6 +215,14 @@ private:
 
 	// Event Commands popup.
 	AcceptDialog *commands_dialog = nullptr;
+	LineEdit *command_search = nullptr;
+	int command_filter = -1; // The selected category on the left rail, or -1 for All.
+	Vector<Button *> command_rail_buttons; // [0] is All, then one per category.
+	Vector<Label *> command_category_titles;
+	Vector<Button *> command_buttons;
+	Vector<int> command_button_category;
+	Vector<String> command_button_cmd;
+	Vector<String> command_button_search;
 	int insert_at = -1; // Where the next picked command goes.
 
 	// Parameter popup: built from the command's ParamSpecs each time it opens.
@@ -311,11 +325,16 @@ private:
 	void _remove_range(int p_start, int p_end);
 	void _open_context_menu(int p_row, const Vector2 &p_screen_position);
 	void _context_menu_id_pressed(int p_id);
+	void _update_command_inspector();
 	void _contents_empty_clicked(const Vector2 &p_position, MouseButton p_button);
 
 	// Event Commands popup and parameter popups.
 	void _open_commands_popup(int p_insert_at);
 	void _command_picked(const String &p_cmd);
+	void _command_filter_changed();
+	void _command_rail_pressed(int p_category);
+	void _command_search_submitted(const String &p_text);
+	void _command_search_changed_text(const String &p_text);
 	void _open_param_dialog(const String &p_cmd, int p_edit_index);
 	void _param_confirmed();
 	void _param_pick(int p_index, LineEdit *p_target, OptionButton *p_picker);

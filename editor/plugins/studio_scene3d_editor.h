@@ -45,6 +45,7 @@ class EditorFileDialog;
 class GridContainer;
 class ItemList;
 class HBoxContainer;
+class StudioDockCanvas;
 class StudioAreaActions;
 class StudioFolderTree;
 class StudioSnapChoice;
@@ -151,6 +152,7 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	String loaded_path;
 	// Milestone 3 Part 2: res://scenes (Side Scroll) or res://maps (Maps' 3D view), and "scene" or "map".
 	String area_folder = "res://scenes";
+	StudioDockCanvas *dock_canvas = nullptr;
 	String area_kind = "scene";
 	// Problem Checker: the object or marker to select once the pending file opens.
 	String pending_reveal_kind;

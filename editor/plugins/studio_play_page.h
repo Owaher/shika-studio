@@ -709,6 +709,8 @@ class StudioPlayPage : public HBoxContainer {
 	real_t player_pixel_size = 0.01;
 	AABB walk_bounds_3d;
 	Vector<StudioScene3D::WalkSolid> walk_solids_3d; // The solid props' parts, in world space.
+	int walk_static_count_3d = 0; // The first solids, which don't move; dynamic / pushable props follow, rebuilt each frame.
+	bool moving_props_3d = false; // The area has dynamic or pushable props (see STUDIO_SPEC.md, "Physics props").
 	real_t floor_height_3d = 0; // The area's floor_height.
 	bool player_falling_3d = false; // Walked off a drop higher than a step.
 	real_t fall_speed_3d = 0;
@@ -762,6 +764,7 @@ class StudioPlayPage : public HBoxContainer {
 	void _update_prop_motions_3d(double p_delta);
 	void _place_prop_3d(const Dictionary &p_object);
 	void _refresh_walk_solids_3d(); // Again from the area's objects, after a prop moved or changed collision.
+	void _update_moving_solids_3d(); // The moving props' solids where their bodies are now.
 	// Milestone 3 QoL.
 	bool rpg_sheet_3d = false; // StudioScene3D::uses_rpg_sheet(area): sprite_sheet, or free movement on Auto.
 	String side_facing_3d = "right"; // The player's last left / right, for side sheets facing up / down.

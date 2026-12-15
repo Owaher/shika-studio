@@ -27,6 +27,7 @@
 #include "editor/settings/editor_settings.h"
 #include "editor/plugins/studio_tiles_3d.h"
 #include "editor/plugins/studio_ui_fx.h"
+#include "editor/plugins/studio_dock_window.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
@@ -177,6 +178,13 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 3, "condition_switch", TTRC("Only When Switch"), 9, 0, 0, 0, "switch", MASK_CONDITION },
 	{ 3, "condition_state", TTRC("Switch Is"), 5, 0, 0, 0, "on:On,off:Off", MASK_CONDITION },
 	{ 3, "opacity", TTRC("Opacity"), 1, 0, 1, 0.05, "", CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TILE) | CLS_BIT(CLS_CROWD) },
+	// Physics overrides (see STUDIO_SPEC.md, "Physics props"): unset keys show and use the prop's values.
+	{ 3, "physics_mode", TTRC("Physics"), 5, 0, 0, 0, ":Use Prop,static:Static,dynamic:Dynamic,pushable:Pushable", CLS_BIT(CLS_PROP) },
+	{ 3, "mass", TTRC("Mass (kg)"), 1, 0.01, 10000, 0.01, "", CLS_BIT(CLS_PROP) },
+	{ 3, "friction", TTRC("Friction"), 1, 0, 1, 0.01, "", CLS_BIT(CLS_PROP) },
+	{ 3, "bounce", TTRC("Bounce"), 1, 0, 1, 0.01, "", CLS_BIT(CLS_PROP) },
+	{ 3, "gravity_scale", TTRC("Gravity Scale"), 1, -10, 10, 0.05, "", CLS_BIT(CLS_PROP) },
+	{ 3, "push_impulse", TTRC("Push Impulse"), 1, 0, 100, 0.1, "", CLS_BIT(CLS_PROP) },
 	{ 3, "position", TTRC("Position"), 6, -1000, 1000, 0.01, "", MASK_TRANSFORM },
 	{ 3, "rotation_deg", TTRC("Rotation"), 6, -360, 360, 0.1, "", MASK_TRANSFORM },
 	{ 3, "scale", TTRC("Scale"), 6, 0.01, 100, 0.01, "", CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TILE) },
@@ -448,6 +456,7 @@ void StudioScene3DEditor::_apply_pending_reveal() {
 void StudioScene3DEditor::set_area_folder(const String &p_folder, const String &p_kind) {
 	area_folder = p_folder;
 	area_kind = p_kind;
+	dock_canvas->set_page_id(p_kind == "map" ? "maps" : "side_scroll");
 	const bool is_map = area_kind == "map";
 	list_heading->set_text(is_map ? TTR("Maps") : TTR("Scenes"));
 	new_area_button->set_tooltip_text(is_map ? TTR("Make a new 3D map (free movement, a high camera, a 1 m grid).") : TTR("Make a new 3D scene."));
@@ -2530,7 +2539,10 @@ void StudioScene3DEditor::_fill_fields() {
 			continue;
 		}
 		const Dictionary info = _target_dict(Target(spec.target));
-		const Variant value = info.get(spec.key, Variant());
+		Variant value = info.get(spec.key, Variant());
+		if (value.get_type() == Variant::NIL && is_item && cls == CLS_PROP && spec.type == F_NUMBER && StudioPropBuilder::get_physics_keys().has(spec.key)) {
+			value = StudioPropBuilder::resolve_physics(object_prop(info))[spec.key]; // Not overridden: the prop's value.
+		}
 		switch (spec.type) {
 			case F_TEXT:
 			case F_PATH:
@@ -2635,6 +2647,11 @@ void StudioScene3DEditor::_write_field(int p_index, const Variant &p_value, int 
 		info.erase("condition_state");
 	} else if (String(spec.key).begins_with("atmo_") && double(p_value) <= 0) {
 		info.erase(spec.key);
+	} else if (String(spec.key) == "physics_mode" && String(p_value).is_empty()) {
+		// Use Prop: every physics override goes, so the placed prop follows its prop file again.
+		for (const String &physics_key : StudioPropBuilder::get_physics_keys()) {
+			info.erase(physics_key);
+		}
 	} else if (spec.type == F_VEC3) {
 		Vector3 v = get_vec3(info, spec.key, String(spec.key) == "scale" ? Vector3(1, 1, 1) : Vector3());
 		v[p_axis] = p_value;
@@ -3006,21 +3023,15 @@ static Button *_tool_button(const char *p_label, const char *p_tooltip) {
 StudioScene3DEditor::StudioScene3DEditor() {
 	field_widgets.resize(FIELD_COUNT);
 
-	HSplitContainer *columns = StudioUI::make_columns();
-	columns->set_v_size_flags(SIZE_EXPAND_FILL);
+	// FL Studio-style sub-windows (studio_dock_window.h): the Area Browser, Scene Hierarchy, 3D Viewport,
+	// Selected Object Inspector, Scene Settings and Environment & Lighting float and snap to each other.
+	dock_canvas = memnew(StudioDockCanvas);
+	dock_canvas->set_page_id("side_scroll"); // set_area_folder() renames it to "maps" for the Maps tab.
+	add_child(dock_canvas);
 
-	// Left: the 3D scene browser on top, the scene hierarchy below.
-	VSplitContainer *left = memnew(VSplitContainer);
-	left->set_h_size_flags(SIZE_EXPAND_FILL);
-	left->set_stretch_ratio(0.22);
-	left->set_custom_minimum_size(Size2(150, 0) * EDSCALE);
-	columns->add_child(StudioUI::frame(left));
-
-	HSplitContainer *right_split = StudioUI::make_columns();
-	columns->add_child(right_split);
 	VBoxContainer *browser = memnew(VBoxContainer);
 	browser->set_custom_minimum_size(Size2(0, 150) * EDSCALE);
-	left->add_child(browser);
+	dock_canvas->add_window("area_browser", TTR("Area Browser"), StudioUI::frame(browser), Rect2(0, 0, 0.2, 0.4), Size2(170, 150));
 	list_heading = memnew(Label);
 	list_heading->set_text(TTRC("3D Scenes"));
 	browser->add_child(list_heading);
@@ -3061,7 +3072,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 
 	VBoxContainer *hierarchy = memnew(VBoxContainer);
 	hierarchy->set_v_size_flags(SIZE_EXPAND_FILL);
-	left->add_child(hierarchy);
+	dock_canvas->add_window("hierarchy", TTR("Scene Hierarchy"), StudioUI::frame(hierarchy), Rect2(0, 0.4, 0.2, 0.6), Size2(170, 120));
 	Label *hierarchy_heading = memnew(Label);
 	hierarchy_heading->set_text(TTRC("Scene Hierarchy"));
 	hierarchy->add_child(hierarchy_heading);
@@ -3082,7 +3093,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	VBoxContainer *center = memnew(VBoxContainer);
 	center->set_h_size_flags(SIZE_EXPAND_FILL);
 	center->set_stretch_ratio(1.0);
-	right_split->add_child(StudioUI::frame(center));
+	dock_canvas->add_window("viewport", TTR("3D Viewport"), StudioUI::frame(center), Rect2(0.2, 0, 0.5, 1), Size2(300, 260));
 	HFlowContainer *toolbar = memnew(HFlowContainer);
 	center->add_child(toolbar);
 
@@ -3204,7 +3215,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	inspector_frame->set_h_size_flags(SIZE_EXPAND_FILL);
 	inspector_frame->set_stretch_ratio(0.32);
 	inspector_frame->set_custom_minimum_size(Size2(220, 0) * EDSCALE);
-	right_split->add_child(inspector_frame);
+	dock_canvas->add_window("inspector", TTR("Selected Object Inspector"), inspector_frame, Rect2(0.7, 0, 0.3, 0.4), Size2(220, 140));
 	VBoxContainer *inspector_box = memnew(VBoxContainer);
 	inspector_box->set_h_size_flags(SIZE_EXPAND_FILL);
 	scroll->add_child(inspector_box);
@@ -3265,22 +3276,28 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	scene_fold_button->set_flat(true);
 	scene_fold_button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
 	scene_fold_button->connect(SceneStringName(toggled), callable_mp(this, &StudioScene3DEditor::_fold_toggled).bind(0));
-	inspector_box->add_child(scene_fold_button);
+	VBoxContainer *scene_box = memnew(VBoxContainer); // The window replaces the fold button.
+	scene_box->add_child(scene_fold_button);
+	scene_fold_button->set_visible(false);
 	scene_grid = memnew(GridContainer);
 	scene_grid->set_columns(2);
 	scene_frame = StudioUI::frame(scene_grid);
-	inspector_box->add_child(scene_frame);
+	scene_box->add_child(scene_frame);
+	dock_canvas->add_window("scene_settings", TTR("Scene Settings"), scene_box, Rect2(0.7, 0.4, 0.3, 0.25), Size2(220, 100));
 
 	environment_fold_button = memnew(Button);
 	environment_fold_button->set_toggle_mode(true);
 	environment_fold_button->set_flat(true);
 	environment_fold_button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
 	environment_fold_button->connect(SceneStringName(toggled), callable_mp(this, &StudioScene3DEditor::_fold_toggled).bind(1));
-	inspector_box->add_child(environment_fold_button);
+	VBoxContainer *environment_box = memnew(VBoxContainer);
+	environment_box->add_child(environment_fold_button);
+	environment_fold_button->set_visible(false);
 	environment_grid = memnew(GridContainer);
 	environment_grid->set_columns(2);
 	environment_frame = StudioUI::frame(environment_grid);
-	inspector_box->add_child(environment_frame);
+	environment_box->add_child(environment_frame);
+	dock_canvas->add_window("environment", TTR("Environment & Lighting"), environment_box, Rect2(0.7, 0.65, 0.3, 0.35), Size2(220, 100));
 
 	_build_preset_bar(); // First rows of Environment & Lighting.
 	for (int i = 0; i < FIELD_COUNT; i++) {
@@ -3298,11 +3315,9 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	scene_grid->add_child(floor_tile_button);
 	event_picker = memnew(StudioEventPicker);
 	add_child(event_picker);
-	_fold_toggled(false, 0); // Collapsed by default.
-	_fold_toggled(false, 1);
-	_fold_toggled(false, 2);
-
-	add_child(columns);
+	_fold_toggled(true, 0); // Scene Settings and Environment & Lighting have their own windows.
+	_fold_toggled(true, 1);
+	_fold_toggled(false, 2); // The Tileset Palette stays folded in the inspector.
 
 	rename_dialog = memnew(ConfirmationDialog);
 	rename_dialog->set_title(TTRC("Rename"));

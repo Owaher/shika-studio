@@ -42,6 +42,9 @@
 #include "editor/editor_main_screen.h"
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
+#include "editor/gui/editor_bottom_panel.h"
+#include "editor/gui/editor_title_bar.h"
+#include "editor/plugins/studio_dock_window.h"
 #include "editor/plugins/studio_assets_page.h"
 #include "editor/plugins/studio_characters_page.h"
 #include "editor/plugins/studio_npc_generator.h"
@@ -54,8 +57,14 @@
 #include "editor/plugins/studio_scene3d_editor.h"
 #include "editor/plugins/studio_search.h"
 #include "editor/plugins/studio_ui_fx.h"
+#include "editor/settings/project_settings_editor.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/box_container.h"
+#include "scene/gui/check_box.h"
+#include "scene/gui/flow_container.h"
+#include "scene/gui/menu_bar.h"
+#include "scene/gui/popup.h"
+#include "scene/gui/popup_menu.h"
 #include "scene/gui/button.h"
 #include "scene/gui/control.h"
 #include "scene/gui/dialogs.h"
@@ -898,13 +907,194 @@ void StudioEditorPlugin::_apply_studio_docks() {
 	if (!studio_active) {
 		return;
 	}
-	// "Godot Advanced" off hides the side docks. Uses distraction-free mode so the
-	// editor's own toggle and shortcut stay in sync. The bottom panel is never hidden.
-	EditorNode::get_singleton()->set_distraction_free_mode(!advanced_button->is_pressed());
+	// The Studio keeps the whole screen: Godot's side docks (distraction-free mode, so the editor's own
+	// toggle and shortcut stay in sync), its menu bar, workspace switcher, run toolbar and bottom dock strip are
+	// hidden. "Godot Advanced" reaches all of them; "Pin Native Bars" brings them back.
+	const bool pinned = pin_bars_check && pin_bars_check->is_pressed();
+	EditorNode::get_singleton()->set_distraction_free_mode(!pinned);
+	_set_native_bars_hidden(!pinned);
 }
 
-void StudioEditorPlugin::_advanced_toggled(bool p_pressed) {
+void StudioEditorPlugin::_set_native_bars_hidden(bool p_hidden) {
+	EditorTitleBar *title_bar = EditorNode::get_title_bar();
+	if (title_bar) {
+		if (p_hidden && hidden_native.is_empty()) {
+			for (int i = 0; i < title_bar->get_child_count(); i++) {
+				Control *child = Object::cast_to<Control>(title_bar->get_child(i));
+				// Plain Controls are the bar's spacers; the menus, workspace buttons, run bar and renderer hide.
+				if (child && child->is_visible() && child->get_class() != "Control") {
+					child->hide();
+					hidden_native.push_back(child->get_instance_id());
+				}
+			}
+		} else if (!p_hidden) {
+			for (const ObjectID &id : hidden_native) {
+				Control *child = Object::cast_to<Control>(ObjectDB::get_instance(id));
+				if (child) {
+					child->show();
+				}
+			}
+			hidden_native.clear();
+		}
+	}
+	EditorBottomPanel *bottom = EditorNode::get_bottom_panel();
+	if (bottom) {
+		if (p_hidden) {
+			bottom->set_current_tab(-1);
+			bottom->set_tabs_visible(false);
+			bottom->set_visible(false);
+			bottom_panel_hidden = true;
+		} else if (bottom_panel_hidden) {
+			bottom->set_tabs_visible(true);
+			bottom->set_visible(true);
+			bottom_panel_hidden = false;
+		}
+	}
+}
+
+PopupMenu *StudioEditorPlugin::_find_native_menu(const String &p_title) const {
+	EditorTitleBar *title_bar = EditorNode::get_title_bar();
+	if (!title_bar) {
+		return nullptr;
+	}
+	for (int i = 0; i < title_bar->get_child_count(); i++) {
+		MenuBar *bar = Object::cast_to<MenuBar>(title_bar->get_child(i));
+		if (!bar) {
+			continue;
+		}
+		for (int m = 0; m < bar->get_menu_count(); m++) {
+			if (bar->get_menu_title(m).nocasecmp_to(p_title) == 0 || bar->get_menu_title(m).nocasecmp_to(TTR(p_title)) == 0) {
+				return bar->get_menu_popup(m);
+			}
+		}
+	}
+	return nullptr;
+}
+
+int StudioEditorPlugin::_find_bottom_tab(const String &p_name) const {
+	EditorBottomPanel *bottom = EditorNode::get_bottom_panel();
+	if (!bottom) {
+		return -1;
+	}
+	for (int i = 0; i < bottom->get_tab_count(); i++) {
+		if (bottom->get_tab_title(i).strip_edges().begins_with(p_name) || bottom->get_tab_title(i).strip_edges().begins_with(TTR(p_name))) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+void StudioEditorPlugin::_refresh_advanced_popup() {
+	EditorMainScreen *main_screen = EditorNode::get_editor_main_screen();
+	EditorPlugin *selected = main_screen ? main_screen->get_selected_plugin() : nullptr;
+	const String selected_name = selected ? selected->get_plugin_name() : String();
+	// The workspace buttons the editor really has (a build may lack Game or Asset Store).
+	HashSet<String> available;
+	EditorTitleBar *title_bar = EditorNode::get_title_bar();
+	if (title_bar) {
+		for (int i = 0; i < title_bar->get_child_count(); i++) {
+			if (title_bar->get_child(i)->get_name() == "EditorMainScreenButtons") {
+				for (int b = 0; b < title_bar->get_child(i)->get_child_count(); b++) {
+					Button *button = Object::cast_to<Button>(title_bar->get_child(i)->get_child(b));
+					if (button) {
+						available.insert(button->get_text());
+					}
+				}
+			}
+		}
+	}
+	for (Button *button : workspace_buttons) {
+		const String name = button->get_meta("target");
+		button->set_disabled(name != "Studio" && !available.has(name) && !available.has(TTR(name)));
+		button->set_pressed_no_signal(name == selected_name);
+	}
+	for (Button *button : menu_buttons) {
+		button->set_disabled(_find_native_menu(button->get_meta("target")) == nullptr);
+	}
+	EditorBottomPanel *bottom = EditorNode::get_bottom_panel();
+	for (Button *button : bottom_dock_buttons) {
+		const int tab = _find_bottom_tab(button->get_meta("target"));
+		button->set_disabled(tab < 0);
+		button->set_pressed_no_signal(tab >= 0 && bottom && bottom->is_visible() && bottom->get_current_tab() == tab);
+	}
+}
+
+void StudioEditorPlugin::_advanced_pressed() {
+	_refresh_advanced_popup();
+	advanced_popup->reset_size();
+	const Rect2 button_rect = advanced_button->get_screen_rect();
+	const Size2i size = Size2i(advanced_popup->get_contents_minimum_size());
+	advanced_popup->popup(Rect2i(Point2i(MAX(0, int(button_rect.get_end().x) - size.x), int(button_rect.get_end().y)), size));
+}
+
+void StudioEditorPlugin::_pin_bars_toggled(bool p_pressed) {
 	_apply_studio_docks();
+}
+
+void StudioEditorPlugin::_reset_layout_pressed() {
+	StudioDockCanvas::reset_visible_layouts();
+}
+
+void StudioEditorPlugin::_open_native_menu(const String &p_title) {
+	advanced_popup->hide();
+	callable_mp(this, &StudioEditorPlugin::_show_native_menu).call_deferred(p_title);
+}
+
+void StudioEditorPlugin::_show_native_menu(const String &p_title) {
+	PopupMenu *menu = _find_native_menu(p_title);
+	if (!menu) {
+		return;
+	}
+	const Rect2 button_rect = advanced_button->get_screen_rect();
+	menu->set_position(Point2i(button_rect.position.x, button_rect.get_end().y));
+	menu->reset_size();
+	menu->popup();
+}
+
+void StudioEditorPlugin::_select_workspace(const String &p_name) {
+	advanced_popup->hide();
+	EditorMainScreen *main_screen = EditorNode::get_editor_main_screen();
+	if (main_screen) {
+		main_screen->select_by_name(p_name);
+	}
+}
+
+void StudioEditorPlugin::_toggle_bottom_dock(const String &p_name) {
+	EditorBottomPanel *bottom = EditorNode::get_bottom_panel();
+	const int tab = _find_bottom_tab(p_name);
+	if (!bottom || tab < 0) {
+		return;
+	}
+	const bool pinned = pin_bars_check->is_pressed();
+	if (bottom->is_visible() && bottom->get_current_tab() == tab) {
+		bottom->set_current_tab(-1);
+		if (!pinned) { // Closed: the native strip goes away again.
+			bottom->set_tabs_visible(false);
+			bottom->set_visible(false);
+			bottom_panel_hidden = true;
+		}
+	} else {
+		bottom->set_tabs_visible(true);
+		bottom->set_visible(true);
+		bottom->set_current_tab(tab);
+		bottom_panel_hidden = !pinned;
+	}
+	_refresh_advanced_popup();
+}
+
+void StudioEditorPlugin::_open_project_settings() {
+	advanced_popup->hide();
+	EditorNode::get_singleton()->get_project_settings()->popup_project_settings();
+}
+
+void StudioEditorPlugin::_open_editor_settings() {
+	advanced_popup->hide();
+	EditorNode::get_singleton()->trigger_menu_option(EditorNode::EDITOR_OPEN_SETTINGS, true);
+}
+
+void StudioEditorPlugin::_reload_project() {
+	advanced_popup->hide();
+	EditorNode::get_singleton()->trigger_menu_option(EditorNode::PROJECT_RELOAD_CURRENT_PROJECT, false);
 }
 
 // The plugin is built inside EditorNode's constructor, before EditorNode is in ClassDB, so its signals
@@ -929,7 +1119,7 @@ void StudioEditorPlugin::_notification(int p_what) {
 void StudioEditorPlugin::_distraction_free_mode_changed(bool p_enabled) {
 	// Keep the button in sync if distraction-free mode is toggled another way while in Studio.
 	if (studio_active) {
-		advanced_button->set_pressed_no_signal(!p_enabled);
+		pin_bars_check->set_pressed_no_signal(!p_enabled);
 	}
 }
 
@@ -1118,6 +1308,7 @@ void StudioEditorPlugin::make_visible(bool p_visible) {
 		callable_mp(this, &StudioEditorPlugin::_apply_studio_docks).call_deferred();
 	} else if (studio_active) {
 		studio_active = false;
+		_set_native_bars_hidden(false);
 		EditorNode::get_singleton()->set_distraction_free_mode(distraction_free_before_studio);
 	}
 }
@@ -1166,12 +1357,71 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	nav_bar->add_child(save_all_button);
 	main_vbox->connect(SceneStringName(gui_input), callable_mp(this, &StudioEditorPlugin::_main_gui_input));
 
+	reset_layout_button = memnew(Button);
+	reset_layout_button->set_text(TTRC("Reset Layout"));
+	reset_layout_button->set_tooltip_text(TTRC("Put this tab's sub-windows back to their default positions and sizes."));
+	reset_layout_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEditorPlugin::_reset_layout_pressed));
+	nav_bar->add_child(reset_layout_button);
+
+	// "Godot Advanced": one popup for Godot's own menus, workspaces, bottom docks and settings.
 	advanced_button = memnew(Button);
-	advanced_button->set_text(TTRC("Godot Advanced"));
-	advanced_button->set_toggle_mode(true);
-	advanced_button->set_tooltip_text(TTRC("Show Godot's side docks (Scene, Inspector, FileSystem) while in the Studio tab."));
-	advanced_button->connect(SceneStringName(toggled), callable_mp(this, &StudioEditorPlugin::_advanced_toggled));
+	advanced_button->set_text(String(TTR("Godot Advanced")) + U" \u25BE");
+	advanced_button->set_tooltip_text(TTRC("Godot's menus (Scene, Project, Debug, Editor, Help), workspaces (2D, 3D, Script, Game, Asset Store), bottom docks and settings. They are hidden in the Studio to keep the whole screen."));
+	advanced_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEditorPlugin::_advanced_pressed));
 	nav_bar->add_child(advanced_button);
+
+	advanced_popup = memnew(PopupPanel);
+	main_vbox->add_child(advanced_popup);
+	{
+		VBoxContainer *box = memnew(VBoxContainer);
+		box->add_theme_constant_override("separation", 6 * EDSCALE);
+		advanced_popup->add_child(box);
+		const auto add_section = [&](const String &p_title, const char *const *p_names, int p_count, Vector<Button *> &r_buttons, bool p_toggle, const Callable &p_callback) {
+			Label *heading = memnew(Label);
+			heading->set_text(p_title);
+			heading->add_theme_color_override(SceneStringName(font_color), Color(0.55, 0.75, 1.0));
+			box->add_child(heading);
+			HFlowContainer *row = memnew(HFlowContainer);
+			row->set_custom_minimum_size(Size2(380, 0) * EDSCALE);
+			box->add_child(row);
+			for (int i = 0; i < p_count; i++) {
+				Button *button = memnew(Button);
+				button->set_text(TTRGET(p_names[i]));
+				button->set_meta("target", String(p_names[i]));
+				button->set_toggle_mode(p_toggle);
+				button->connect(SceneStringName(pressed), p_callback.bind(String(p_names[i])));
+				row->add_child(button);
+				r_buttons.push_back(button);
+			}
+		};
+		static const char *const menu_names[] = { "Scene", "Project", "Debug", "Editor", "Help" };
+		static const char *const workspace_names[] = { "2D", "3D", "Script", "Game", "Asset Store", "Studio" };
+		static const char *const dock_names[] = { "Output", "Debugger", "Audio", "Animation", "Shader Editor" };
+		add_section(TTR("Godot Menus"), menu_names, 5, menu_buttons, false, callable_mp(this, &StudioEditorPlugin::_open_native_menu));
+		add_section(TTR("Workspaces"), workspace_names, 6, workspace_buttons, true, callable_mp(this, &StudioEditorPlugin::_select_workspace));
+		add_section(TTR("Bottom Docks"), dock_names, 5, bottom_dock_buttons, true, callable_mp(this, &StudioEditorPlugin::_toggle_bottom_dock));
+		Label *utilities = memnew(Label);
+		utilities->set_text(TTR("Utilities"));
+		utilities->add_theme_color_override(SceneStringName(font_color), Color(0.55, 0.75, 1.0));
+		box->add_child(utilities);
+		HFlowContainer *utility_row = memnew(HFlowContainer);
+		utility_row->set_custom_minimum_size(Size2(380, 0) * EDSCALE);
+		box->add_child(utility_row);
+		const auto add_utility = [&](const String &p_text, const Callable &p_callback) {
+			Button *button = memnew(Button);
+			button->set_text(p_text);
+			button->connect(SceneStringName(pressed), p_callback);
+			utility_row->add_child(button);
+		};
+		add_utility(TTR("Project Settings"), callable_mp(this, &StudioEditorPlugin::_open_project_settings));
+		add_utility(TTR("Editor Settings"), callable_mp(this, &StudioEditorPlugin::_open_editor_settings));
+		add_utility(TTR("Reload Project"), callable_mp(this, &StudioEditorPlugin::_reload_project));
+		pin_bars_check = memnew(CheckBox);
+		pin_bars_check->set_text(TTR("Pin Native Bars"));
+		pin_bars_check->set_tooltip_text(TTR("Keep Godot's side docks, menu bar, workspace switcher and bottom dock strip visible in the Studio."));
+		pin_bars_check->connect(SceneStringName(toggled), callable_mp(this, &StudioEditorPlugin::_pin_bars_toggled));
+		utility_row->add_child(pin_bars_check);
+	}
 
 	sfx_button = memnew(Button);
 	sfx_button->set_text(TTRC("SFX"));

@@ -252,6 +252,12 @@ static void _scan_area_3d(Array &r_problems, const Dictionary &p_data, const Str
 				}
 			} else if (prop_id.is_empty() || StudioPropBuilder::resolve_prop_id(prop_id).is_empty()) {
 				_pc_add(r_problems, true, vformat(TTR("%s: prop %s has no prop file in res://props (\"%s\")."), p_area, label, prop_id), p_tab, p_path, object_where);
+			} else {
+				const String prop_file = StudioPropBuilder::resolve_prop_id(prop_id);
+				const Dictionary blueprint = prop_file.get_extension().to_lower() == "json" ? StudioPropBuilder::read_prop(prop_file) : Dictionary();
+				if (StudioPropBuilder::is_model_prop(blueprint) && _pc_missing(String(blueprint["model_path"]))) {
+					_pc_add(r_problems, false, vformat(TTR("%s: prop %s uses the 3D model %s, which is missing on disk; a magenta box shows instead."), p_area, label, String(blueprint["model_path"])), p_tab, p_path, object_where);
+				}
 			}
 		} else if (kind == "npc") {
 			const String character_id = _pc_string(object, "character_id");
@@ -802,6 +808,16 @@ static void _scan_data(Array &r_problems, const Array &p_characters) {
 	}
 	// Stage 4D Part 2: Music, SFX, Custom Shaders and the Prop Library point at files.
 	const StudioDatabasePage::Registry registries[] = { StudioDatabasePage::REG_MUSIC, StudioDatabasePage::REG_SFX, StudioDatabasePage::REG_SHADERS, StudioDatabasePage::REG_PROPS, StudioDatabasePage::REG_BALLOONS };
+	// 3D model props (Prop Library > Import 3D Model): the blueprint's model must still be on disk.
+	for (const String &prop_file : StudioPropBuilder::list_prop_files()) {
+		if (prop_file.get_extension().to_lower() != "json") {
+			continue;
+		}
+		const Dictionary blueprint = StudioPropBuilder::read_prop(prop_file);
+		if (StudioPropBuilder::is_model_prop(blueprint) && _pc_missing(String(blueprint["model_path"]))) {
+			_pc_add(r_problems, false, vformat(TTR("Prop %s: its 3D model %s is missing on disk."), prop_file.get_file().get_basename(), String(blueprint["model_path"])), "database", prop_file);
+		}
+	}
 	const char *registry_files[] = { "res://data/music.json", "res://data/sfx.json", "res://data/shaders.json", "res://data/prop_library.json", "res://data/balloons.json" };
 	for (int r = 0; r < 5; r++) {
 		const Array rows = StudioDatabasePage::list_entries(registries[r]);
