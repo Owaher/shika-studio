@@ -1344,3 +1344,20 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - Part 4: `studio_rm_flow_graph.{h,cpp}`. Database > RM Systems has a **Topology Graph** tab (scenes, maps and expeditions as nodes; exit doors wired to their target rooms; drag to link an exit's `target_door`, drag off to unlink). Events has a **List | Graph** toggle showing the open event as connected cards (True / Else / choice ports). Positions persist in `res://data/rm_flow_layout.json`. See STUDIO_SPEC.md, "RM flow graphs".
 - Hooks in shared files are marked `rm-studio only`: `studio_events_page.{h,cpp}` (toggle, graph, `_flow_*` helpers) and `studio_rm_systems.cpp` (one tab).
 - Next: user compiles (scons), then checks the windows and popup as on `main`, opens Topology Graph (links, a broken door, drag to link, drag off), and the Graph view on an event with If / Show Choices / Random Branch blocks (select, double-click, right-click, +).
+
+## 3D model (.glb / .gltf) props: import and blueprints (C++ not compiled yet)
+- `StudioPropBuilder` / `prop_builder.gd`: a prop with `model_path` is a model prop (`parts: []`, `base_scale`, `collision_mode` auto|custom, `collision_size`, `collision_offset`, `tint`, `model_aabb`). `prop_bounds()` is the model AABB times `base_scale`, so pivots, `bounds_by_id()` and the selection box need no special case. New `is_model_prop`, `model_bounds` (cached), `model_collision_box`, `make_model_prop`, `apply_tint`, `clear_model_cache`. `build()` adds a "Model" node (scaled, pivot-offset, tinted, faded) and one box shape; a missing model is a magenta stand-in. `list_prop_files()` hides a `.glb` that a blueprint wraps.
+- `StudioScene3D` / `scene3d_builder.gd`: `_append_prop_solids` adds one box walk solid for a model prop; inline model props build too.
+- Prop Library: **Import 3D Model...** (copy to `res://assets/models`, scan, reimport, measure, write the blueprint) and the Model Blueprint inspector (name, tags, base scale, pivot, collision auto/custom, tint, opacity).
+- Problem Checker: warnings for a missing model (placed props and blueprints).
+- Smoke test: `_check_glb_prop()`. STUDIO_SPEC.md: "3D model props".
+- Next: user compiles (scons), imports a .glb and a .gltf, edits the blueprint, places the prop (palette drag, gizmos, Snap to Floor, Transform Prop), walks into it in Play, and runs `smoke_cli.gd` on a scratch copy of the RM project.
+
+## 3D viewport shortcuts, Add Media / Sprite Media, Shift-scaling (C++ not compiled yet)
+- `StudioScene3DEditor`: `E` Move (`M` kept), `R` Rotate, `T` Scale, `G` Focus Selected, `F` 3D Viewport Fullscreen (maximizes the viewport dock window, hides all outlines, restores the user's state on exit), backtick toggles Outlines (selection box plus every `studio_helper` line mesh from the builder). Toolbar labels and tooltips updated; the hierarchy menu says Focus (G).
+- Reset Layout asks first (`ConfirmationDialog` in `StudioEditorPlugin`).
+- `StudioGizmo3D`: holding Shift while dragging a Scale handle scales X, Y and Z together (`_drag(..., p_uniform)`).
+- Add Sprite (2D Cutout) is now **Add Media** (Static Image, Sprite Media). Sprite Media: `sprite_2d` + `media_type` / `media_hframes` / `media_vframes` / `media_frames` / `media_fps` / `media_loop`; new `StudioSpriteMedia` and `runtime/core/sprite_media.gd`; inspector rows appear only for Sprite Media.
+- **Pixel Size (m)** removed from the inspector and from new objects (0.01 m per pixel baseline; legacy `pixel_size` is still read).
+- Smoke test: `_check_sprite_media()`. STUDIO_SPEC.md updated. The prop-viewport (Assets / Prop Library) `F` frame key is unchanged.
+- Next: user compiles (scons), then tries the shortcuts (including text fields and right-click flight with E), fullscreen and the Outlines key, Reset Layout's dialog, a Sprite Media sheet in the viewport, Event Previewer and Play tab, Shift-scaling on a sprite and a prop, and runs `smoke_cli.gd` on a scratch copy of the RM project.

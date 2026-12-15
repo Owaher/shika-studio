@@ -6,6 +6,8 @@
 #include "core/io/resource_loader.h"
 #include "core/math/math_funcs.h"
 #include "core/os/os.h"
+#include "core/templates/hash_map.h"
+#include "core/templates/hash_set.h"
 #include "editor/plugins/studio_god_rays.h"
 #include "scene/3d/light_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
@@ -304,7 +306,8 @@ Dictionary StudioPropBuilder::normalize(const Variant &p_data) {
 		return Dictionary();
 	}
 	const Dictionary source = p_data;
-	if (source.get("parts", Variant()).get_type() != Variant::ARRAY) {
+	const String model_path = _str(source.get("model_path", Variant())).strip_edges();
+	if (source.get("parts", Variant()).get_type() != Variant::ARRAY && model_path.is_empty()) {
 		return Dictionary();
 	}
 	const String id = slugify(_str(source.get("id", Variant())));
@@ -344,14 +347,38 @@ Dictionary StudioPropBuilder::normalize(const Variant &p_data) {
 	prop["has_collision"] = source.get("has_collision", true).booleanize();
 	prop["opacity"] = CLAMP(_num(source.get("opacity", Variant()), 1.0), 0.0, 1.0);
 	Array parts;
-	const Array source_parts = source["parts"];
-	for (const Variant &part : source_parts) {
-		const Dictionary normalized = _normalize_part(part);
-		if (!normalized.is_empty()) {
-			parts.push_back(normalized);
+	const Array source_parts = source.get("parts", Array());
+	if (model_path.is_empty()) { // A model prop has no parts.
+		for (const Variant &part : source_parts) {
+			const Dictionary normalized = _normalize_part(part);
+			if (!normalized.is_empty()) {
+				parts.push_back(normalized);
+			}
 		}
 	}
 	prop["parts"] = parts;
+	if (!model_path.is_empty()) {
+		prop["model_path"] = model_path;
+		Vector3 base_scale(1, 1, 1);
+		const Variant scale_value = source.get("base_scale", Variant());
+		if (scale_value.get_type() == Variant::INT || scale_value.get_type() == Variant::FLOAT) {
+			base_scale = Vector3(1, 1, 1) * _num(scale_value, 1.0);
+		} else {
+			base_scale = _read_vec3(scale_value, base_scale);
+		}
+		prop["base_scale"] = _vec3_array(base_scale.maxf(MIN_PART_SIZE));
+		prop["collision_mode"] = _str(source.get("collision_mode", Variant())) == "custom" ? String("custom") : String("auto");
+		prop["collision_size"] = _vec3_array(_read_vec3(source.get("collision_size", Variant()), Vector3(1, 1, 1)).maxf(MIN_PART_SIZE));
+		prop["collision_offset"] = _vec3_array(_read_vec3(source.get("collision_offset", Variant()), Vector3()));
+		prop["tint"] = _color_text(source.get("tint", Variant()), "#ffffff");
+		if (source.get("model_aabb", Variant()).get_type() == Variant::DICTIONARY) {
+			const Dictionary box = source["model_aabb"];
+			Dictionary stored;
+			stored["position"] = _vec3_array(_read_vec3(box.get("position", Variant()), Vector3()));
+			stored["size"] = _vec3_array(_read_vec3(box.get("size", Variant()), Vector3()));
+			prop["model_aabb"] = stored;
+		}
+	}
 	Array lights;
 	const Variant light_value = source.get("lights", Variant());
 	if (light_value.get_type() == Variant::ARRAY) {
@@ -411,7 +438,7 @@ Error StudioPropBuilder::write_prop(const String &p_path, const Dictionary &p_pr
 	return OK;
 }
 
-static void _list_props_in(const String &p_dir, PackedStringArray &r_files, int p_depth) {
+static void _list_props_in(const String &p_dir, PackedStringArray &r_files, HashSet<String> &r_models, int p_depth) {
 	if (p_depth > 3 || !DirAccess::dir_exists_absolute(p_dir)) {
 		return;
 	}
@@ -420,22 +447,38 @@ static void _list_props_in(const String &p_dir, PackedStringArray &r_files, int 
 	for (const String &file : files) {
 		const String extension = file.get_extension().to_lower();
 		const String path = p_dir.path_join(file);
-		if (extension == "glb" || (extension == "json" && !StudioPropBuilder::read_prop(path).is_empty())) {
+		if (extension == "glb") {
 			r_files.push_back(path);
+		} else if (extension == "json") {
+			const Dictionary prop = StudioPropBuilder::read_prop(path);
+			if (!prop.is_empty()) {
+				r_files.push_back(path);
+				if (StudioPropBuilder::is_model_prop(prop)) {
+					r_models.insert(String(prop["model_path"]));
+				}
+			}
 		}
 	}
 	PackedStringArray dirs = DirAccess::get_directories_at(p_dir);
 	dirs.sort();
 	for (const String &dir : dirs) {
 		if (!dir.begins_with(".")) {
-			_list_props_in(p_dir.path_join(dir), r_files, p_depth + 1);
+			_list_props_in(p_dir.path_join(dir), r_files, r_models, p_depth + 1);
 		}
 	}
 }
 
 PackedStringArray StudioPropBuilder::list_prop_files() {
+	PackedStringArray all;
+	HashSet<String> models;
+	_list_props_in(PROP_FOLDER, all, models, 0);
+	// A .glb that a blueprint wraps is listed through the blueprint only, so the two never share an ID.
 	PackedStringArray files;
-	_list_props_in(PROP_FOLDER, files, 0);
+	for (const String &path : all) {
+		if (path.get_extension().to_lower() != "glb" || !models.has(path)) {
+			files.push_back(path);
+		}
+	}
 	return files;
 }
 
@@ -464,7 +507,120 @@ AABB StudioPropBuilder::part_local_aabb(const Dictionary &p_part) {
 	return AABB(-size * 0.5, size);
 }
 
+bool StudioPropBuilder::is_model_prop(const Dictionary &p_prop) {
+	return !_str(p_prop.get("model_path", Variant())).is_empty();
+}
+
+struct _ModelBoundsEntry {
+	uint64_t modified = 0;
+	AABB bounds;
+};
+static HashMap<String, _ModelBoundsEntry> _model_cache;
+
+void StudioPropBuilder::clear_model_cache() {
+	_model_cache.clear();
+}
+
+AABB StudioPropBuilder::model_bounds(const String &p_model_path, const Dictionary &p_fallback) {
+	AABB bounds;
+	if (!p_model_path.is_empty() && ResourceLoader::exists(p_model_path)) {
+		const uint64_t modified = FileAccess::get_modified_time(p_model_path);
+		const HashMap<String, _ModelBoundsEntry>::Iterator cached = _model_cache.find(p_model_path);
+		if (cached && cached->value.modified == modified) {
+			return cached->value.bounds;
+		}
+		Ref<PackedScene> scene = ResourceLoader::load(p_model_path);
+		if (scene.is_valid()) {
+			Node *instance = scene->instantiate();
+			if (instance) {
+				Node3D *root = Object::cast_to<Node3D>(instance);
+				if (!root) {
+					root = memnew(Node3D);
+					root->add_child(instance);
+				}
+				bounds = node_bounds(root);
+				memdelete(root);
+				if (bounds.size != Vector3()) {
+					_ModelBoundsEntry entry;
+					entry.modified = modified;
+					entry.bounds = bounds;
+					_model_cache[p_model_path] = entry;
+					return bounds;
+				}
+			}
+		}
+	}
+	if (!p_fallback.is_empty()) {
+		return AABB(_read_vec3(p_fallback.get("position", Variant()), Vector3()), _read_vec3(p_fallback.get("size", Variant()), Vector3()));
+	}
+	return AABB();
+}
+
+static AABB _scaled_model_bounds(const Dictionary &p_prop) {
+	AABB bounds = StudioPropBuilder::model_bounds(_str(p_prop.get("model_path", Variant())), p_prop.get("model_aabb", Dictionary()));
+	const Vector3 scale = _read_vec3(p_prop.get("base_scale", Variant()), Vector3(1, 1, 1));
+	bounds.position *= scale;
+	bounds.size *= scale;
+	return bounds;
+}
+
+AABB StudioPropBuilder::model_collision_box(const Dictionary &p_prop) {
+	if (_str(p_prop.get("collision_mode", Variant())) == "custom") {
+		const Vector3 size = _read_vec3(p_prop.get("collision_size", Variant()), Vector3(1, 1, 1)).maxf(MIN_PART_SIZE);
+		return AABB(_read_vec3(p_prop.get("collision_offset", Variant()), Vector3()) - size * 0.5, size);
+	}
+	AABB box = _scaled_model_bounds(p_prop);
+	box.position -= pivot_point(p_prop);
+	return box;
+}
+
+Dictionary StudioPropBuilder::make_model_prop(const String &p_id, const String &p_name, const String &p_model_path) {
+	Dictionary source;
+	source["id"] = p_id;
+	source["name"] = p_name;
+	source["model_path"] = p_model_path;
+	source["parts"] = Array();
+	const AABB bounds = model_bounds(p_model_path);
+	Dictionary box;
+	box["position"] = _vec3_array(bounds.position);
+	box["size"] = _vec3_array(bounds.size);
+	source["model_aabb"] = box;
+	return normalize(source);
+}
+
+void StudioPropBuilder::apply_tint(Node *p_root, const Color &p_tint) {
+	if (!p_root || p_tint.is_equal_approx(Color(1, 1, 1, 1))) {
+		return;
+	}
+	if (MeshInstance3D *instance = Object::cast_to<MeshInstance3D>(p_root)) {
+		const Ref<Mesh> mesh = instance->get_mesh();
+		if (mesh.is_valid()) {
+			for (int s = 0; s < mesh->get_surface_count(); s++) {
+				const Ref<Material> active = instance->get_active_material(s);
+				Ref<BaseMaterial3D> copy;
+				if (active.is_null()) {
+					Ref<StandardMaterial3D> plain; // A mesh with no material shows white; the tint colours it.
+					plain.instantiate();
+					copy = plain;
+				} else if (Object::cast_to<BaseMaterial3D>(active.ptr())) {
+					copy = Ref<BaseMaterial3D>(active)->duplicate();
+				}
+				if (copy.is_valid()) {
+					copy->set_albedo(copy->get_albedo() * p_tint);
+					instance->set_surface_override_material(s, copy);
+				}
+			}
+		}
+	}
+	for (int i = 0; i < p_root->get_child_count(); i++) {
+		apply_tint(p_root->get_child(i), p_tint);
+	}
+}
+
 AABB StudioPropBuilder::prop_bounds(const Dictionary &p_prop) {
+	if (is_model_prop(p_prop)) {
+		return _scaled_model_bounds(p_prop);
+	}
 	AABB bounds;
 	bool any = false;
 	const Variant parts = p_prop.get("parts", Variant());
@@ -960,6 +1116,87 @@ Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_opti
 	const bool has_collision = prop["has_collision"];
 	StaticBody3D *body = nullptr;
 	Node3D *debug_root = nullptr;
+	if (is_model_prop(prop)) {
+		const String model_path = prop["model_path"];
+		const Vector3 base_scale = _read_vec3(prop["base_scale"], Vector3(1, 1, 1));
+		Node3D *model = nullptr;
+		Ref<PackedScene> scene = ResourceLoader::exists(model_path) ? Ref<PackedScene>(ResourceLoader::load(model_path)) : Ref<PackedScene>();
+		if (scene.is_valid()) {
+			Node *instance = scene->instantiate();
+			model = Object::cast_to<Node3D>(instance);
+			if (instance && !model) {
+				model = memnew(Node3D);
+				model->add_child(instance);
+			}
+		}
+		if (!model) {
+			// A missing or unreadable model: a magenta stand-in the size of its stored bounds (Problem Checker warns).
+			AABB bounds = model_bounds(model_path, prop.get("model_aabb", Dictionary()));
+			if (bounds.size == Vector3()) {
+				bounds = AABB(Vector3(-0.25, 0, -0.25), Vector3(0.5, 0.5, 0.5));
+			}
+			Ref<BoxMesh> box;
+			box.instantiate();
+			box->set_size(bounds.size);
+			Ref<StandardMaterial3D> mat;
+			mat.instantiate();
+			mat->set_albedo(Color(1, 0, 1));
+			mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+			MeshInstance3D *stand_in = memnew(MeshInstance3D);
+			stand_in->set_mesh(box);
+			stand_in->set_material_override(mat);
+			stand_in->set_position(bounds.get_center());
+			model = memnew(Node3D);
+			model->add_child(stand_in);
+		}
+		model->set_name("Model");
+		model->set_scale(base_scale);
+		content->add_child(model, true);
+		apply_tint(model, Color::html(String(prop["tint"])));
+		apply_opacity(model, read_opacity(prop));
+
+		AABB box = model_collision_box(prop);
+		if (!p_options.apply_pivot) {
+			box.position += pivot_point(prop); // Back in authoring space.
+		}
+		if (box.size != Vector3()) {
+			Ref<BoxShape3D> box_shape;
+			box_shape.instantiate();
+			box_shape->set_size(box.size);
+			if (rigid) {
+				// A moving prop always collides: one box, scaled like the "Parts" node.
+				Ref<BoxShape3D> body_shape;
+				body_shape.instantiate();
+				body_shape->set_size(box.size * body_scale.abs());
+				CollisionShape3D *collision_shape = memnew(CollisionShape3D);
+				collision_shape->set_shape(body_shape);
+				collision_shape->set_position(content->get_position() + box.get_center() * body_scale);
+				rigid->add_child(collision_shape, true);
+			}
+			if (has_collision && (p_options.collision || p_options.wireframe)) {
+				if (p_options.collision && !rigid) {
+					body = memnew(StaticBody3D);
+					body->set_name("Collision");
+					content->add_child(body);
+					CollisionShape3D *collision_shape = memnew(CollisionShape3D);
+					collision_shape->set_shape(box_shape);
+					collision_shape->set_position(box.get_center());
+					body->add_child(collision_shape, true);
+				}
+				if (p_options.wireframe) {
+					debug_root = memnew(Node3D);
+					debug_root->set_name("CollisionDebug");
+					content->add_child(debug_root);
+					MeshInstance3D *lines = memnew(MeshInstance3D);
+					lines->set_mesh(box_shape->get_debug_mesh());
+					lines->set_material_override(_make_debug_material(Color(0.25, 1.0, 0.45)));
+					lines->set_position(box.get_center());
+					lines->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+					debug_root->add_child(lines);
+				}
+			}
+		}
+	}
 	const Array parts = prop["parts"];
 	for (int i = 0; i < parts.size(); i++) {
 		const Dictionary part = parts[i];

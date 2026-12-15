@@ -168,7 +168,8 @@ class StudioEditorPlugin : public EditorPlugin {
 	StudioSearch *search = nullptr; // Studio-wide search (Ctrl+F).
 	Label *save_status_label = nullptr; // The last Save All result; the full summary is its tooltip.
 	Button *advanced_button = nullptr; // "Godot Advanced": opens advanced_popup.
-	Button *reset_layout_button = nullptr; // Resets the active tab's dock windows.
+	Button *reset_layout_button = nullptr; // Resets the active tab's dock windows (after a confirmation).
+	ConfirmationDialog *reset_layout_dialog = nullptr;
 	PopupPanel *advanced_popup = nullptr;
 	CheckBox *pin_bars_check = nullptr;
 	Vector<Button *> workspace_buttons;
@@ -224,6 +225,7 @@ class StudioEditorPlugin : public EditorPlugin {
 	void _advanced_pressed();
 	void _pin_bars_toggled(bool p_pressed);
 	void _reset_layout_pressed();
+	void _reset_layout_confirmed();
 	void _open_native_menu(const String &p_title);
 	void _show_native_menu(const String &p_title);
 	void _select_workspace(const String &p_name);

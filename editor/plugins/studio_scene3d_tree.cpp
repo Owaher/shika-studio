@@ -832,7 +832,7 @@ void StudioScene3DEditor::_popup_context_menu(const Vector2 &p_screen_position) 
 	context_menu->add_item(TTR("Rename..."), MENU_RENAME);
 	context_menu->set_item_disabled(-1, !can_rename);
 	context_menu->add_separator();
-	context_menu->add_item(TTR("Focus Camera on Object (F)"), MENU_FOCUS);
+	context_menu->add_item(TTR("Focus Camera on Object (G)"), MENU_FOCUS);
 	context_menu->set_item_disabled(-1, selection.is_empty() && !folder);
 	context_menu->add_item(TTR("Snap to Floor (End)"), MENU_SNAP);
 	context_menu->set_item_disabled(-1, !has_object);

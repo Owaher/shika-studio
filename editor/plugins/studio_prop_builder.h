@@ -75,6 +75,24 @@ void apply_sprite_opacity(Sprite3D *p_sprite, real_t p_opacity);
 // collision lines are left alone.
 void apply_opacity(Node *p_root, real_t p_opacity);
 
+// 3D model props (see STUDIO_SPEC.md, "3D model props"). A prop with a "model_path" (res://...glb or .gltf)
+// builds that PackedScene instead of parts: {model_path, base_scale [x, y, z], pivot_preset, has_collision,
+// collision_mode "auto" | "custom", collision_size, collision_offset, tint, opacity, model_aabb}. "parts" stays
+// an empty array so every reader that expects a prop keeps working. prop_bounds() of a model prop is the
+// model's AABB times base_scale, so pivot_point(), bounds_by_id() and the walk solids need no special case.
+bool is_model_prop(const Dictionary &p_prop);
+// The unscaled AABB of the meshes of p_model_path (cached per file and modified time); p_fallback is the
+// prop's stored "model_aabb", used when the file can't be loaded. Empty when neither is usable.
+AABB model_bounds(const String &p_model_path, const Dictionary &p_fallback = Dictionary());
+// The model's collision box in the prop's pivoted space (before the object's transform): the scaled model
+// bounds in "auto" mode, collision_size centred on collision_offset in "custom" mode.
+AABB model_collision_box(const Dictionary &p_prop);
+// A new model prop (normalized) for p_model_path, measured now: bottom_center pivot, scale 1, auto collision.
+Dictionary make_model_prop(const String &p_id, const String &p_name, const String &p_model_path);
+// Multiplies p_tint into every mesh material under p_root (on copies; white changes nothing).
+void apply_tint(Node *p_root, const Color &p_tint);
+void clear_model_cache();
+
 // Geometry in the prop's authoring space (parts as stored, before the pivot).
 Transform3D part_transform(const Dictionary &p_part); // Position and rotation only.
 Vector3 part_size(const Dictionary &p_part); // Quads are 0.02 thick; round shapes have z == x.

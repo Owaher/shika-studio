@@ -78,6 +78,7 @@ enum ItemClass {
 	CLS_CAMERA,
 	CLS_CROWD, // Phase 2.
 	CLS_TILE,
+	CLS_MEDIA_SPRITE, // Only a field bit: a sprite_2d with media_type "sprite" (never returned by _selected_class).
 };
 #define CLS_BIT(c) (1 << (c))
 static constexpr int MASK_SPRITES = CLS_BIT(CLS_SPRITE) | CLS_BIT(CLS_NPC) | CLS_BIT(CLS_SPAWN);
@@ -161,9 +162,13 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 3, "density", TTRC("Density"), 2, 0, 20, 1, "", CLS_BIT(CLS_CROWD) },
 	{ 3, "behavior", TTRC("Behavior"), 5, 0, 0, 0, "pass_through:Pass Through,stroll_pause:Stroll & Pause", CLS_BIT(CLS_CROWD) },
 	{ 3, "interact_radius", TTRC("Interact Radius (m)"), 1, 0.1, 20, 0.1, "", CLS_BIT(CLS_NPC) },
+	{ 3, "media_hframes", TTRC("Sheet Columns (hframes)"), 2, 1, 256, 1, "", CLS_BIT(CLS_MEDIA_SPRITE) },
+	{ 3, "media_vframes", TTRC("Sheet Rows (vframes)"), 2, 1, 256, 1, "", CLS_BIT(CLS_MEDIA_SPRITE) },
+	{ 3, "media_frames", TTRC("Frames (e.g. 0-3, 6)"), 0, 0, 0, 0, "", CLS_BIT(CLS_MEDIA_SPRITE) },
+	{ 3, "media_fps", TTRC("Speed (FPS)"), 2, 1, 60, 1, "", CLS_BIT(CLS_MEDIA_SPRITE) },
+	{ 3, "media_loop", TTRC("Loop"), 3, 0, 0, 0, "", CLS_BIT(CLS_MEDIA_SPRITE) },
 	{ 3, "billboard_mode", TTRC("Billboard"), 5, 0, 0, 0, "disabled:Disabled,fixed_y:Fixed Y,enabled:Billboard", MASK_SPRITES },
 	{ 3, "filter_nearest", TTRC("Nearest Filter"), 3, 0, 0, 0, "", MASK_SPRITES },
-	{ 3, "pixel_size", TTRC("Pixel Size (m)"), 1, 0.001, 1, 0.001, "", MASK_SPRITES },
 	{ 3, "trigger_type", TTRC("Trigger Type"), 5, 0, 0, 0, "event:Event,exit:Exit,area:Area", CLS_BIT(CLS_TRIGGER) },
 	{ 3, "activation", TTRC("Activation"), 5, 0, 0, 0, "touch:Touch,action:Action Key,autorun:Autorun (On Enter)", CLS_BIT(CLS_TRIGGER) },
 	{ 3, "once", TTRC("Once"), 3, 0, 0, 0, "", CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_NPC) },
@@ -706,7 +711,7 @@ AABB StudioScene3DEditor::_object_bounds(const Dictionary &p_object) const {
 	if (is_box_kind(String(p_object.get("kind", "")))) {
 		return object_local_bounds(p_object);
 	}
-	const String key = vformat("%s|%s|%s|%s|%s|%s|%d", String(p_object.get("kind", "")), String(p_object.get("prop_id", "")), String(p_object.get("texture_path", "")), String(p_object.get("pixel_size", "")), String(p_object.get("character_id", "")), uses_rpg_sheet(scene) ? "rpg" : "side", int64_t(p_object.get("prop", Variant()).hash()));
+	const String key = vformat("%s|%s|%s|%s|%s|%s|%d", String(p_object.get("kind", "")), String(p_object.get("prop_id", "")), String(p_object.get("texture_path", "")), vformat("%s/%s/%s", String(p_object.get("pixel_size", "")), String(p_object.get("media_hframes", "")), String(p_object.get("media_vframes", ""))), String(p_object.get("character_id", "")), uses_rpg_sheet(scene) ? "rpg" : "side", int64_t(p_object.get("prop", Variant()).hash()));
 	if (bounds_cache.has(key)) {
 		return bounds_cache[key];
 	}
@@ -753,6 +758,7 @@ void StudioScene3DEditor::_rebuild_world() {
 	Node3D *world = build(scene, options);
 	viewport->set_prop(world);
 	viewport->set_environment_override(make_environment(scene));
+	_apply_outline_visibility();
 	_update_selection_box();
 	_apply_camera_mode();
 	// The scene's starting weather, live in the viewport.
@@ -773,6 +779,53 @@ Vector3 StudioScene3DEditor::_weather_focus() const {
 		}
 	}
 	return StudioWeather3D::view_focus(viewport->get_camera_transform(), target);
+}
+
+static void _set_helpers_visible(Node *p_node, bool p_visible) {
+	if (Node3D *node = Object::cast_to<Node3D>(p_node)) {
+		if (node->has_meta(SNAME("studio_helper"))) {
+			node->set_visible(p_visible);
+			return; // Its children are only lines.
+		}
+	}
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		_set_helpers_visible(p_node->get_child(i), p_visible);
+	}
+}
+
+// Every editor helper outline is on only while the toggle is on and the viewport isn't fullscreen.
+void StudioScene3DEditor::_apply_outline_visibility() {
+	const bool show = outlines_enabled && !viewport_fullscreen;
+	if (selection_box) {
+		selection_box->set_visible(show);
+	}
+	if (viewport && viewport->get_prop()) {
+		_set_helpers_visible(viewport->get_prop(), show);
+	}
+}
+
+void StudioScene3DEditor::_set_outlines_enabled(bool p_enabled) {
+	outlines_enabled = p_enabled;
+	_apply_outline_visibility();
+	_set_status(outlines_enabled ? TTR("Outlines on (` toggles).") : TTR("Outlines off (` toggles)."));
+}
+
+// 3D Viewport Fullscreen: the viewport's dock window fills the Studio canvas. The user's own maximized state
+// and Outlines choice come back when it ends.
+void StudioScene3DEditor::_set_viewport_fullscreen(bool p_fullscreen) {
+	if (viewport_fullscreen == p_fullscreen) {
+		return;
+	}
+	viewport_fullscreen = p_fullscreen;
+	if (viewport_window) {
+		if (p_fullscreen) {
+			fullscreen_was_maximized = viewport_window->is_maximized();
+			viewport_window->set_maximized(true);
+		} else {
+			viewport_window->set_maximized(fullscreen_was_maximized);
+		}
+	}
+	_apply_outline_visibility();
 }
 
 // Outlines every selected item (the primary one brighter), in world space.
@@ -1169,21 +1222,27 @@ void StudioScene3DEditor::shortcut_input(const Ref<InputEvent> &p_event) {
 	} else if (code == Key::V) {
 		_set_gizmo_mode(StudioGizmo3D::MODE_SELECT);
 	} else if (code == Key::ESCAPE) {
-		if (tile_stamp_button->is_pressed()) {
+		if (viewport_fullscreen) {
+			_set_viewport_fullscreen(false);
+		} else if (tile_stamp_button->is_pressed()) {
 			tile_stamp_button->set_pressed(false); // Emits toggled.
 		} else if (gizmo.get_mode() == StudioGizmo3D::MODE_SELECT) {
 			_select(SEL_NONE, -1);
 		} else {
 			_set_gizmo_mode(StudioGizmo3D::MODE_SELECT);
 		}
-	} else if (code == Key::M) {
-		_set_gizmo_mode(StudioGizmo3D::MODE_MOVE);
-	} else if (code == Key::E) {
-		_set_gizmo_mode(StudioGizmo3D::MODE_SCALE);
+	} else if (code == Key::M || code == Key::E) {
+		_set_gizmo_mode(StudioGizmo3D::MODE_MOVE); // M stays as an alias; E is not seen while the right button flies.
 	} else if (code == Key::R) {
 		_set_gizmo_mode(StudioGizmo3D::MODE_ROTATE);
-	} else if (code == Key::F) {
+	} else if (code == Key::T) {
+		_set_gizmo_mode(StudioGizmo3D::MODE_SCALE);
+	} else if (code == Key::G) {
 		_frame_selection();
+	} else if (code == Key::F) {
+		_set_viewport_fullscreen(!viewport_fullscreen);
+	} else if (code == Key::QUOTELEFT) {
+		_set_outlines_enabled(!outlines_enabled);
 	} else if (code == Key::END) {
 		_snap_to_floor();
 	} else {
@@ -1334,7 +1393,12 @@ void StudioScene3DEditor::_add_object(const String &p_kind, const String &p_prop
 		}
 	}
 	_push_undo();
-	Dictionary object = default_object(p_kind);
+	// Sprite Media is a sprite_2d that carries the media_* keys.
+	Dictionary object = default_object(p_kind == "sprite_media" ? String("sprite_2d") : p_kind);
+	if (p_kind == "sprite_media") {
+		apply_sprite_media_defaults(object);
+		object["name"] = TTR("Sprite Media");
+	}
 	object["id"] = _unique_object_id();
 	if (!p_prop_id.is_empty()) {
 		object["prop_id"] = p_prop_id;
@@ -1451,7 +1515,16 @@ void StudioScene3DEditor::_prop_list_activated(int p_index) {
 void StudioScene3DEditor::_fill_add_items(PopupMenu *p_menu) {
 	p_menu->add_item(TTR("Add Prop..."), MENU_ADD_PROP);
 	p_menu->add_item(TTR("Add Inline Prop"), MENU_ADD_INLINE_PROP);
-	p_menu->add_item(TTR("Add Sprite (2D Cutout)"), MENU_ADD_SPRITE);
+	PopupMenu *media = Object::cast_to<PopupMenu>(p_menu->get_node_or_null(NodePath("Media")));
+	if (!media) {
+		media = memnew(PopupMenu);
+		media->set_name("Media");
+		media->add_item(TTR("Static Image (2D Cutout)"), MENU_ADD_SPRITE);
+		media->add_item(TTR("Sprite Media (Animated Sheet)"), MENU_ADD_SPRITE_MEDIA);
+		media->connect("id_pressed", callable_mp(this, &StudioScene3DEditor::_menu_id_pressed));
+		p_menu->add_child(media);
+	}
+	p_menu->add_submenu_node_item(TTR("Add Media"), media);
 	p_menu->add_item(TTR("Add NPC"), MENU_ADD_NPC);
 	p_menu->add_item(TTR("Add Player Spawn"), MENU_ADD_SPAWN);
 	PopupMenu *lights = Object::cast_to<PopupMenu>(p_menu->get_node_or_null(NodePath("Lights")));
@@ -1548,6 +1621,9 @@ void StudioScene3DEditor::_menu_id_pressed(int p_id) {
 			return;
 		case MENU_ADD_SPRITE:
 			_add_object("sprite_2d");
+			break;
+		case MENU_ADD_SPRITE_MEDIA:
+			_add_object("sprite_media");
 			break;
 		case MENU_ADD_NPC:
 			_add_object("npc");
@@ -2598,7 +2674,8 @@ void StudioScene3DEditor::_fill_fields() {
 		const StudioScene3DFieldRow &spec = FIELD_ROWS[i];
 		const FieldWidget &field = field_widgets[i];
 		const bool is_item = spec.target == T_ITEM;
-		const bool show = scene_open && (!is_item || (cls >= 0 && (spec.classes & CLS_BIT(cls))));
+		const bool media_field = (spec.classes & CLS_BIT(CLS_MEDIA_SPRITE)) != 0;
+		const bool show = scene_open && (!is_item || (cls >= 0 && (media_field ? (cls == CLS_SPRITE && is_sprite_media(_selected())) : (spec.classes & CLS_BIT(cls)) != 0)));
 		field.label->set_visible(show);
 		field.row->set_visible(show);
 		if (!show) {
@@ -3161,7 +3238,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	VBoxContainer *center = memnew(VBoxContainer);
 	center->set_h_size_flags(SIZE_EXPAND_FILL);
 	center->set_stretch_ratio(1.0);
-	dock_canvas->add_window("viewport", TTR("3D Viewport"), StudioUI::frame(center), Rect2(0.2, 0, 0.5, 1), Size2(300, 260));
+	viewport_window = dock_canvas->add_window("viewport", TTR("3D Viewport"), StudioUI::frame(center), Rect2(0.2, 0, 0.5, 1), Size2(300, 260));
 	HFlowContainer *toolbar = memnew(HFlowContainer);
 	center->add_child(toolbar);
 
@@ -3213,10 +3290,11 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	Ref<ButtonGroup> gizmo_group;
 	gizmo_group.instantiate();
 	// By StudioGizmo3D::Mode (Move, Scale, Rotate, Select); shown Select first.
-	const char *mode_labels[4] = { TTRC("Move (M)"), TTRC("Scale (E)"), TTRC("Rotate (R)"), TTRC("Select (V)") };
+	const char *mode_labels[4] = { TTRC("Move (E)"), TTRC("Scale (T)"), TTRC("Rotate (R)"), TTRC("Select (V)") };
+	const char *mode_tooltips[4] = { TTRC("Move: drag an axis handle. E (M also works)."), TTRC("Scale: drag an axis handle; hold Shift to scale X, Y and Z together, Alt to scale from the centre. T."), TTRC("Rotate: drag a ring. R."), TTRC("Select: click and box-select without a gizmo. V.") };
 	const int mode_order[4] = { StudioGizmo3D::MODE_SELECT, StudioGizmo3D::MODE_MOVE, StudioGizmo3D::MODE_SCALE, StudioGizmo3D::MODE_ROTATE };
 	for (const int i : mode_order) {
-		mode_buttons[i] = _tool_button(mode_labels[i], nullptr);
+		mode_buttons[i] = _tool_button(mode_labels[i], mode_tooltips[i]);
 		mode_buttons[i]->set_toggle_mode(true);
 		mode_buttons[i]->set_button_group(gizmo_group);
 		mode_buttons[i]->connect(SceneStringName(pressed), callable_mp(this, &StudioScene3DEditor::_set_gizmo_mode).bind(i));
@@ -3273,7 +3351,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	aspect->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT);
 	viewport = memnew(StudioPropViewport);
 	viewport->set_default_sun_enabled(false); // Scenes bring their own lights.
-	viewport->set_tooltip_text(TTRC("Click to select (Shift+click adds), drag on empty space to box-select. Hold the right button and use W A S D, Q / E and Shift to fly; right-click for the Add menu. F frames the selection."));
+	viewport->set_tooltip_text(TTRC("Click to select (Shift+click adds), drag on empty space to box-select. Hold the right button and use W A S D, Q / E and Shift to fly; right-click for the Add menu. G frames the selection, F toggles viewport fullscreen, ` toggles outlines."));
 	viewport->connect(SceneStringName(gui_input), callable_mp(this, &StudioScene3DEditor::_viewport_input));
 	viewport->set_context_menu_callback(callable_mp(this, &StudioScene3DEditor::_context_menu_requested));
 	aspect->add_child(viewport);
