@@ -181,7 +181,14 @@ class StudioKimyaTimelinePage : public VBoxContainer {
 	ColorRect *video_backdrop = nullptr; // Covers the 3D view in gaps and behind videos.
 	TextureRect *video_view = nullptr;
 	StudioKimyaTracks *tracks = nullptr;
-	StudioKimyaDock *dock = nullptr; // Preview, inspector and tracks can trade places.
+	StudioKimyaDock *dock = nullptr; // The sub-window workspace.
+	// F: the preview alone over the whole page.
+	bool fullscreen = false;
+	VBoxContainer *fullscreen_host = nullptr;
+	Node *viewer_home = nullptr;
+	Vector<Control *> fullscreen_hidden;
+	Callable fullscreen_callback; // (bool) The Studio hides or shows its own bars.
+	void _set_fullscreen(bool p_fullscreen);
 
 	void _load();
 	void _refresh_view(); // Project output, shot list, fields, media and preview.
@@ -258,6 +265,7 @@ public:
 	bool get_autosave(Dictionary &r_data) const; // The timeline when it has unsaved edits.
 	void reload_from_disk(); // An autosave was restored over the timeline file.
 	void reset_layout();
+	void set_fullscreen_callback(const Callable &p_callback) { fullscreen_callback = p_callback; }
 	// Files dropped from the OS. False when the position isn't on this page.
 	bool drop_files(const PackedStringArray &p_files, const Point2 &p_global);
 	// Extracts a video's audio and puts it where a shot shows that video.

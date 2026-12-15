@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/math/transform_3d.h"
+#include "core/math/vector2i.h"
 #include "core/string/ustring.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/vector.h"
@@ -52,15 +53,17 @@ inline constexpr int SCHEMA_VERSION = 1;
 inline constexpr int MAX_MERGE_INPUTS = 4;
 
 // Vocabulary.
-PackedStringArray get_node_types(); // asset, character, puppet, text3d, transform, merge, light, camera, overlays, video_plane, render.
+PackedStringArray get_node_types(); // asset, character, puppet, text3d, transform, merge, light, camera, overlays, video_plane, image_plane, image_overlay, render.
 String get_type_label(const String &p_type); // Translated.
 int get_input_count(const String &p_type); // 0, 1, or MAX_MERGE_INPUTS (merge).
 bool has_output(const String &p_type); // Every type but render.
-bool is_overlay_type(const String &p_type); // dialogue_box, balloon, subtitle: on-screen, no 3D transform.
+bool is_overlay_type(const String &p_type); // dialogue_box, balloon, subtitle, image_overlay: on-screen, no 3D transform.
 PackedStringArray get_modifier_types(); // shake, follow, look_at, path, expression, follower (Text3D glyphs).
 PackedStringArray get_interpolations(); // linear, smooth, stepped.
 // The fixed choices of a parameter or modifier field (light_type, billboard, asset_kind, ease, ...); empty when free.
 PackedStringArray get_param_choices(const String &p_key);
+// The pixel size of a texture file (res:// or absolute; imported or not). (0, 0) when it can't be read.
+Size2i get_image_size(const String &p_path);
 // Keyable: a number or vector / colour parameter that isn't structural (structural ones rebuild the scene).
 bool is_animatable_param(const String &p_param, const Variant &p_value);
 

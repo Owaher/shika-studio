@@ -523,7 +523,12 @@ int StudioKimyaProject::import_items(const String &p_dir, const Array &p_items, 
 	return imported;
 }
 
-String StudioKimyaProject::import_media(const String &p_file, String &r_error) {
+bool StudioKimyaProject::is_image_file(const String &p_file) {
+	const String extension = p_file.get_extension().to_lower();
+	return extension == "png" || extension == "jpg" || extension == "jpeg" || extension == "webp";
+}
+
+String StudioKimyaProject::import_media(const String &p_file, String &r_error, const String &p_subfolder) {
 	r_error = String();
 	const String source = p_file.replace_char('\\', '/');
 	const String local = ProjectSettings::get_singleton()->localize_path(source);
@@ -534,7 +539,7 @@ String StudioKimyaProject::import_media(const String &p_file, String &r_error) {
 		r_error = vformat(TTR("%s isn't a file."), source);
 		return String();
 	}
-	const String folder = String(IMPORTED_DIR).path_join("media");
+	const String folder = p_subfolder.is_empty() ? String(IMPORTED_DIR) : String(IMPORTED_DIR).path_join(p_subfolder);
 	DirAccess::make_dir_recursive_absolute(folder);
 	const String name = source.get_file();
 	String target = folder.path_join(name);

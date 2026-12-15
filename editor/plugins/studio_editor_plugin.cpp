@@ -67,6 +67,9 @@
 #include "editor/plugins/studio_ui_fx.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/box_container.h"
+#include "scene/gui/menu_button.h"
+#include "scene/gui/popup_menu.h"
+#include "scene/gui/separator.h"
 #include "scene/gui/button.h"
 #include "scene/gui/control.h"
 #include "scene/gui/dialogs.h"
@@ -758,12 +761,52 @@ static Error _write_json_if_missing(const String &p_path, const Dictionary &p_da
 	return OK;
 }
 
+// The Studio menu, at the top right.
+enum {
+	STUDIO_MENU_IMPORT,
+	STUDIO_MENU_PROBLEMS,
+	STUDIO_MENU_SFX,
+	STUDIO_MENU_GODOT_UI,
+	STUDIO_MENU_RESET_LAYOUT,
+};
+
+void StudioEditorPlugin::_studio_menu_pressed(int p_id) {
+	PopupMenu *menu = studio_menu_button->get_popup();
+	const int index = menu->get_item_index(p_id);
+	switch (p_id) {
+		case STUDIO_MENU_IMPORT: {
+			_import_from_project();
+		} break;
+		case STUDIO_MENU_PROBLEMS: {
+			_show_problems();
+		} break;
+		case STUDIO_MENU_SFX: {
+			menu->set_item_checked(index, !menu->is_item_checked(index));
+			_sfx_toggled(menu->is_item_checked(index));
+		} break;
+		case STUDIO_MENU_GODOT_UI: {
+			menu->set_item_checked(index, !menu->is_item_checked(index));
+			_godot_ui_toggled(menu->is_item_checked(index));
+		} break;
+		case STUDIO_MENU_RESET_LAYOUT: {
+			_reset_kimya_layout();
+		} break;
+	}
+}
+
+// A fullscreen preview takes the Studio's own two bars' room too.
+void StudioEditorPlugin::_kimya_fullscreen(bool p_fullscreen) {
+	nav_bar->set_visible(!p_fullscreen);
+	installment_bar->set_visible(!p_fullscreen);
+}
+
 // Problems: scans every installment file and lists what's broken; the count goes on the button.
 void StudioEditorPlugin::_show_problems() {
 	const int count = problem_checker->rescan();
 	const int errors = problem_checker->get_error_count();
-	problems_button->set_text(count == 0 ? TTR("Problems") : vformat(TTR("Problems (%d)"), count));
-	problems_button->add_theme_color_override(SceneStringName(font_color), errors > 0 ? Color(1.0, 0.45, 0.45) : (count > 0 ? Color(1.0, 0.85, 0.35) : Color(0.6, 0.9, 0.6)));
+	PopupMenu *menu = studio_menu_button->get_popup();
+	menu->set_item_text(menu->get_item_index(STUDIO_MENU_PROBLEMS), count == 0 ? TTR("Problems") : vformat(TTR("Problems (%d)"), count));
+	studio_menu_button->add_theme_color_override(SceneStringName(font_color), errors > 0 ? Color(1.0, 0.45, 0.45) : (count > 0 ? Color(1.0, 0.85, 0.35) : Color(0.6, 0.9, 0.6)));
 	problem_checker->popup_centered_clamped(Size2(880, 520) * EDSCALE, 0.8);
 }
 
@@ -971,7 +1014,7 @@ static void _find_editor_chrome(Node *p_node, const Node *p_skip, bool p_in_titl
 }
 
 void StudioEditorPlugin::_apply_studio_chrome() {
-	if (studio_active && !godot_ui_button->is_pressed()) {
+	if (studio_active && !godot_ui_on) {
 		Vector<Control *> chrome;
 		_find_editor_chrome(EditorNode::get_singleton(), main_vbox, false, chrome);
 		for (Control *control : chrome) {
@@ -995,11 +1038,12 @@ void StudioEditorPlugin::_apply_studio_docks() {
 		return;
 	}
 	// "Godot UI" off hides the side docks (distraction-free mode) and the four editor bars.
-	EditorNode::get_singleton()->set_distraction_free_mode(!godot_ui_button->is_pressed());
+	EditorNode::get_singleton()->set_distraction_free_mode(!godot_ui_on);
 	_apply_studio_chrome();
 }
 
 void StudioEditorPlugin::_godot_ui_toggled(bool p_pressed) {
+	godot_ui_on = p_pressed;
 	if (EditorSettings::get_singleton()) {
 		EditorSettings::get_singleton()->set_project_metadata("kimya_studio", "godot_ui", p_pressed);
 	}
@@ -1483,8 +1527,8 @@ StudioEditorPlugin::StudioEditorPlugin() {
 		EditorSettings::get_singleton()->add_property_hint(PropertyInfo(Variant::INT, SETTING_AUTOSAVE, PROPERTY_HINT_RANGE, "0,3600,1,suffix:s"));
 	}
 
-	// Top navigation bar: sub-tabs on the left, "Godot UI" toggle on the right.
-	HBoxContainer *nav_bar = memnew(HBoxContainer);
+	// Top navigation bar: sub-tabs, search, Save All and the Studio menu.
+	nav_bar = memnew(HBoxContainer);
 	main_vbox->add_child(nav_bar);
 
 	nav_tabs = memnew(TabBar);
@@ -1497,16 +1541,6 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	nav_bar->add_child(search);
 
 	// Save All: one button (and Ctrl+S) for every tab; tabs with unsaved edits show " *".
-	problems_button = memnew(Button);
-	problems_button->set_text(TTRC("Problems"));
-	problems_button->set_tooltip_text(TTRC("Check every scene, map, event, dialogue and data file for broken links and missing files."));
-	problems_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEditorPlugin::_show_problems));
-	nav_bar->add_child(problems_button);
-	Button *import_button = memnew(Button); // Kimya
-	import_button->set_text(TTRC("Import from Project..."));
-	import_button->set_tooltip_text(TTRC("Copy characters, 3D props and 3D sets from another Shika or Kimya project, with every file they use, into this one."));
-	import_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEditorPlugin::_import_from_project));
-	nav_bar->add_child(import_button);
 	import_dialog = memnew(StudioKimyaImportDialog);
 	import_dialog->set_imported_callback(callable_mp(this, &StudioEditorPlugin::_project_imported));
 	main_vbox->add_child(import_dialog);
@@ -1514,6 +1548,7 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	problem_checker->set_reveal_callback(callable_mp(this, &StudioEditorPlugin::_reveal_problem));
 	main_vbox->add_child(problem_checker);
 
+	nav_bar->add_child(memnew(VSeparator));
 	save_all_button = memnew(Button);
 	save_all_button->set_text(TTRC("Save All"));
 	save_all_button->set_tooltip_text(TTRC("Save every Studio tab with unsaved edits (Ctrl+S). Tabs marked * have unsaved edits."));
@@ -1521,31 +1556,29 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	nav_bar->add_child(save_all_button);
 	main_vbox->connect(SceneStringName(gui_input), callable_mp(this, &StudioEditorPlugin::_main_gui_input));
 
-	sfx_button = memnew(Button);
-	sfx_button->set_text(TTRC("SFX"));
-	sfx_button->set_toggle_mode(true);
-	sfx_button->set_pressed_no_signal(StudioUiFx::sfx_enabled());
-	sfx_button->set_tooltip_text(TTRC("Studio UI sounds (tab switch, popups, save, play). The volume and popup / panel animations are in Editor Settings > Studio > UI Fx."));
-	sfx_button->connect(SceneStringName(toggled), callable_mp(this, &StudioEditorPlugin::_sfx_toggled));
-	nav_bar->add_child(sfx_button);
-
-	// Kimya: one switch for all of Godot's chrome, at the top right.
-	godot_ui_button = memnew(Button);
-	godot_ui_button->set_text(TTRC("Godot UI"));
-	godot_ui_button->set_toggle_mode(true);
-	godot_ui_button->set_pressed_no_signal(EditorSettings::get_singleton() && bool(EditorSettings::get_singleton()->get_project_metadata("kimya_studio", "godot_ui", false)));
-	godot_ui_button->set_tooltip_text(TTRC("Show Godot's scene tabs, 2D / 3D / Script switcher, run buttons, bottom dock and side docks while in the Studio. Leaving the Studio always shows them."));
-	godot_ui_button->connect(SceneStringName(toggled), callable_mp(this, &StudioEditorPlugin::_godot_ui_toggled));
-	nav_bar->add_child(godot_ui_button);
-	Button *reset_layout = memnew(Button); // Kimya
-	reset_layout->set_text(TTRC("Reset Layout"));
-	reset_layout->set_tooltip_text(TTRC("Put the Nodes and Timeline panels back where they started."));
-	reset_layout->connect(SceneStringName(pressed), callable_mp(this, &StudioEditorPlugin::_reset_kimya_layout));
-	nav_bar->add_child(reset_layout);
+	nav_bar->add_child(memnew(VSeparator));
+	studio_menu_button = memnew(MenuButton);
+	studio_menu_button->set_text(TTRC("Studio"));
+	studio_menu_button->set_flat(false);
+	studio_menu_button->set_tooltip_text(TTRC("Import from Project, Problems, UI sounds, Godot UI and Reset Layout."));
+	PopupMenu *studio_menu = studio_menu_button->get_popup();
+	studio_menu->add_item(TTR("Import from Project..."), STUDIO_MENU_IMPORT);
+	studio_menu->add_item(TTR("Problems"), STUDIO_MENU_PROBLEMS);
+	studio_menu->add_separator();
+	studio_menu->add_check_item(TTR("SFX"), STUDIO_MENU_SFX);
+	studio_menu->set_item_checked(studio_menu->get_item_index(STUDIO_MENU_SFX), StudioUiFx::sfx_enabled());
+	studio_menu->add_check_item(TTR("Godot UI"), STUDIO_MENU_GODOT_UI);
+	godot_ui_on = EditorSettings::get_singleton() && bool(EditorSettings::get_singleton()->get_project_metadata("kimya_studio", "godot_ui", false));
+	studio_menu->set_item_checked(studio_menu->get_item_index(STUDIO_MENU_GODOT_UI), godot_ui_on);
+	studio_menu->add_separator();
+	studio_menu->add_item(TTR("Reset Layout"), STUDIO_MENU_RESET_LAYOUT);
+	studio_menu->set_item_tooltip(studio_menu->get_item_index(STUDIO_MENU_GODOT_UI), TTR("Show Godot's scene tabs, 2D / 3D / Script switcher, run buttons, bottom dock and side docks while in the Studio. Leaving the Studio always shows them."));
+	studio_menu->connect("id_pressed", callable_mp(this, &StudioEditorPlugin::_studio_menu_pressed));
+	nav_bar->add_child(studio_menu_button);
 
 	// Kimya: the project bar: the project, its output preset and size, or an ID box and "Initialize Kimya
 	// Project" ("Make Kimya Project" on a game project).
-	HBoxContainer *installment_bar = memnew(HBoxContainer);
+	installment_bar = memnew(HBoxContainer);
 	main_vbox->add_child(installment_bar);
 
 	installment_label = memnew(Label);
@@ -1570,6 +1603,7 @@ StudioEditorPlugin::StudioEditorPlugin() {
 
 	kimya_output_box = memnew(HBoxContainer);
 	installment_bar->add_child(kimya_output_box);
+	kimya_output_box->add_theme_constant_override("separation", 10 * EDSCALE);
 	Label *output_label = memnew(Label);
 	output_label->set_text(TTRC("Playback FPS:"));
 	kimya_output_box->add_child(output_label);
@@ -1734,6 +1768,8 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	nodes_page->set_timeline_callbacks(callable_mp(timeline_page, &StudioKimyaTimelinePage::get_data), callable_mp(timeline_page, &StudioKimyaTimelinePage::add_video_audio)); // Kimya
 	deliver_page->set_unsaved_callback(callable_mp(this, &StudioEditorPlugin::_kimya_has_unsaved)); // Kimya
 	nodes_page->set_import_callback(callable_mp(this, &StudioEditorPlugin::_import_from_project)); // Kimya
+	nodes_page->set_fullscreen_callback(callable_mp(this, &StudioEditorPlugin::_kimya_fullscreen)); // Kimya
+	timeline_page->set_fullscreen_callback(callable_mp(this, &StudioEditorPlugin::_kimya_fullscreen)); // Kimya
 	play_page->set_dirty_callback(refresh_titles);
 	_refresh_tab_titles();
 	// Show only page 0 (Nodes) at launch, matching the TabBar's initial current tab.

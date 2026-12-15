@@ -78,8 +78,11 @@ Array scan_project(const String &p_dir, String &r_error);
 // p_replace. One line per item (and per problem) goes into r_report. Returns how many were imported.
 int import_items(const String &p_dir, const Array &p_items, bool p_replace, PackedStringArray &r_report);
 // A file dropped from the OS, as a res:// path: files already in the project are used in place, others are copied
-// to res://assets/imported/media (an identical copy is reused). "" with r_error when it can't be copied.
-String import_media(const String &p_file, String &r_error);
+// to res://assets/imported/<p_subfolder> (an identical copy is reused). "" with r_error when it can't be copied.
+// Videos and audio use "media"; images (ImagePlane, ImageOverlay) pass "" for res://assets/imported itself.
+String import_media(const String &p_file, String &r_error, const String &p_subfolder = "media");
+// Whether the file is a picture Nodes takes for ImagePlane / ImageOverlay: png, jpg, jpeg or webp.
+bool is_image_file(const String &p_file);
 
 // Autosave (see KIMYA_SPEC.md, "Autosave"): copies of unsaved files with a manifest.json, in a folder the editor
 // doesn't scan.

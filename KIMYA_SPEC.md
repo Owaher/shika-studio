@@ -127,6 +127,8 @@ Outputs: game cutscenes `.ogv` (Theora + Vorbis), 1920x1080, 12 fps; music video
 | `light` | 0 | `light_type` (`directional` / `omni` / `spot`), `preset`, `color`, `energy`, `range`, `spot_angle`, `shadow`, `position`, `rotation_deg` | A `Light3D`. Picking a lighting preset copies its sun into the params; the preset's environment is used by the viewer |
 | `camera` | 0 | `position`, `rotation_deg`, `fov`, `moves` | A `Camera3D`. `moves` = `[{start, duration, ease, position, rotation_deg, fov}]`: each started move blends from the shot so far (`StudioCameraDirector::interpolate` / `apply_ease`), evaluated statelessly |
 | `video_plane` | 0 | see Phase 5, VideoPlane | A video on a quad |
+| `image_plane` | 0 | see ImagePlane and ImageOverlay | A picture on a quad |
+| `image_overlay` | 0 | see ImagePlane and ImageOverlay | A flat picture in the frame |
 | `render` | 1 | | The output: its upstream tree is the shot's scene. The first Camera upstream is the render camera |
 
 ### Modifiers (`modifiers`, applied in order)
@@ -145,12 +147,9 @@ Outputs: game cutscenes `.ogv` (Theora + Vorbis), 1920x1080, 12 fps; music video
 
 **Layout** (viewport first):
 
-- Toolbar: Shot (res://shots), **+ New Shot** (a Camera and a Sun into a Merge into a Render), **Save Shot** (also Save All / Ctrl+S; the tab shows `*`), **Duration (s)**, **+ Add Node** (a new source joins the first free Merge input), Move / Rotate / Scale, **Auto Key**. Switching shots with unsaved edits asks for Save All first.
-- Upper split (about 65% of the height):
-  - Left (about 70% of the width): the live viewer at the output's aspect ratio, with the **Camera View / Free Roam** button.
-  - Right (about 30%): the **Stage Outliner** (the shot's Camera, Lights, Assets / Props, Characters, Puppets, Text3D and Overlays; click selects, right-click opens the node menu) over the inspector (name, Animate on Ns, parameters with a key button each, Camera Moves, the modifier stack).
-  - Under them, the timeline (below).
-- Lower panel, full width (about 35%): the curve drawer (when **Curves** is on) over the node graph. **Hide Graph / Show Graph** collapses the graph. Node title bars are coloured by type.
+- Toolbar: Shot (res://shots), **+ New Shot** (a Camera and a Sun into a Merge into a Render), **Duration (s)**, **+ Add Node** (a new source joins the first free Merge input; **Lights** has Directional, Omni and Spot), **Import...**, **Auto Key**. Save with Save All / Ctrl+S (the tab shows `*`); gizmo modes are the V / M / R / E keys. Switching shots with unsaved edits asks for Save All first.
+- The panels are sub-windows (see "Panels and layout"). Default: left 72% holds the Viewer (44% of the height), the Timeline / Tracks strip (20%) and the Node Graph (36%); right 28% holds the Stage Outliner (28%) over the Node Inspector. Curves starts hidden and opens floating over the graph's right half.
+- The Viewer shows the output's aspect, with the **Camera View / Free Roam** button. Node title bars are coloured by type.
 
 **Camera preview**
 
@@ -162,7 +161,7 @@ Outputs: game cutscenes `.ogv` (Theora + Vorbis), 1920x1080, 12 fps; music video
 
 **Timeline**
 
-- Play / Pause (loops), Stop, the frame / seconds / fps readout, **Tracks**, **Curves**, **Hide Graph**. The shown time is always a whole frame at the project fps.
+- Header row: Play / Pause (loops), Stop, the frame / seconds / fps readout, **+Pos +Rot +Scl +All** (key the selection here), **<Key Key>** (previous / next key), **Auto** (Auto Key), **Tracks**, **Curves**, **Hide Graph**. The shown time is always a whole frame at the project fps.
 - Ruler with frame ticks, frame numbers and one grid line per second; drag to move the playhead.
 - The selected node's row shows one diamond per key time (all its parameters together). Click selects and jumps there, drag retimes (snapped to frames; it can't land on another key of the same parameter), right-click or Delete / Backspace removes.
 - **Tracks**: one row per node with keys, enabled modifiers or camera moves (4 shown, the wheel scrolls). Keys are diamonds; modifiers and camera moves are bars over their time span (Path and moves: start to end; the others: the whole shot). The tooltip lists key times. Click a row to select its node.
@@ -172,6 +171,8 @@ Outputs: game cutscenes `.ogv` (Theora + Vorbis), 1920x1080, 12 fps; music video
 | Keys | Action |
 |---|---|
 | Tab | Camera View / Free Roam |
+| F | Fullscreen Scene Preview (also on Timeline); F or Esc leaves |
+| G | Frame the selection |
 | Delete, Backspace | Delete the selected nodes and their wires (on the timeline or curve editor: the selected key) |
 | Ctrl+D | Duplicate |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / Cut / Paste |
@@ -185,21 +186,26 @@ Outputs: game cutscenes `.ogv` (Theora + Vorbis), 1920x1080, 12 fps; music video
 **Editing values**
 
 - Editing a keyable value keys it at the current time when Auto Key is on or the value already has keys; otherwise it sets the static value. The gizmo writes the selected node's `position` / `rotation_deg` / `scale` the same way (position converted into its parent's space).
-- Curves: pick a parameter and component; click a key to select it and jump there, drag it (snapped to frames; it can't land on another key), set its time and interpolation, or delete it. Click elsewhere to move the playhead.
+- Curves: pick a parameter and component.
+  - Click a key to select it and jump there; **Shift** click adds or removes it. Drag on empty space draws a selection box (Shift adds); a click there moves the playhead.
+  - Dragging a selected key moves every selected key by the same time (snapped to frames) and value. The move is refused in time if any would land on an unselected key or leave the shot. Delete / Backspace removes all selected keys in one undo step.
+  - Wheel zooms time around the cursor, Shift or Ctrl + wheel zooms values, middle-drag pans. The view resets when the node or parameter changes.
+  - The time, interpolation and handle controls act on the primary (last clicked) key; typing a time moves only that key.
 - In debug builds the Studio runs `StudioKimyaGraph::self_test()` at start and prints any failure.
 
 ## Phase 5
 
 ### Godot UI toggle
 
-- **Godot UI** (top right of the Studio bar) replaces Godot Advanced. Off (the default) while the Studio is shown: the scene tab strip, the 2D / 3D / Script / Game / Asset Store / Studio switcher, the run / play / movie buttons and the bottom dock (Output, Debugger, Audio, Animation, Shader Editor) are hidden, and so are the side docks (distraction-free mode). On: all of them show.
+- **Godot UI** (in the **Studio** menu, top right) replaces Godot Advanced. Off (the default) while the Studio is shown: the scene tab strip, the 2D / 3D / Script / Game / Asset Store / Studio switcher, the run / play / movie buttons and the bottom dock (Output, Debugger, Audio, Animation, Shader Editor) are hidden, and so are the side docks (distraction-free mode). On: all of them show.
 - Saved in EditorSettings project metadata, `kimya_studio` / `godot_ui`.
 - Leaving the Studio always shows the bars again. Hidden buttons don't take their shortcuts (F5, Ctrl+F1..), so use the toggle first.
 - The bars are found by class in the editor's node tree (`EditorSceneTabs`, `EditorRunBar`, `EditorBottomPanel`, and the main screen buttons' parent in `EditorTitleBar`); no editor file is changed.
 
 ### Layout
 
-- Every split on every Studio page keeps its dragged offset in EditorSettings project metadata, section `kimya_layout`, key `<page>_split_<n>` (`nodes`, `timeline`, `sets`, `characters`, `assets`, ...; `n` is the split's order on the page), restored when the project opens. Adding a split to a page renumbers the ones after it.
+- Nodes and Timeline use sub-windows instead of splits (see "Panels and layout").
+- Every split on every other Studio page keeps its dragged offset in EditorSettings project metadata, section `kimya_layout`, key `<page>_split_<n>` (`nodes`, `timeline`, `sets`, `characters`, `assets`, ...; `n` is the split's order on the page), restored when the project opens. Adding a split to a page renumbers the ones after it.
 - Splits' panels are clipped, with size floors capped at 140 x 80; each page scrolls when the window is smaller than its content; the Nodes and Timeline toolbars wrap. Deliver's settings / history split is kept the same way (Phase 7).
 
 ### VideoPlane
@@ -216,7 +222,7 @@ Node type `video_plane` (0 inputs, one output): a video on a quad, wired into Me
 | `width_m` | 4 | Quad width; the height follows the video |
 | `opacity` | 1 | |
 | `billboard` | `disabled` | `disabled`, `enabled`, `fixed_y` |
-| `shaded` | false | Off shows the video's own colours |
+| `shaded` | true | **Affected by Lights & Shadows**: on, scene lights fall on the plane and it casts and receives shadows; off, the video shows its own colours and casts none. Shots saved before this keep their stored `false` |
 | `chroma_key`, `chroma_color`, `chroma_threshold` | false, green, 0.4 | Keys a colour out |
 | `position`, `rotation_deg`, `scale` | (0, 1.5, 0), 0, 1 | As other objects |
 
@@ -269,13 +275,13 @@ Schema 1 and the single clip row described here were replaced in Phase 8B (see "
 
 ### VideoPlane inspector and trim dialog
 
-- Inspector: **Choose Video...**, **Trim and Configure Video...**, a start / end / length summary, then **Timing and Playback** (speed, loop), **3D Plane and Framing** (width, billboard, position, rotation, scale) and **Appearance** (opacity, unshaded, chroma key). The file format is unchanged; Unshaded is `shaded` inverted.
+- Inspector: **Choose Video...**, **Trim and Configure Video...**, a start / end / length summary, then **Timing and Playback** (speed, loop), **3D Plane and Framing** (width, billboard, position, rotation, scale) and **Appearance** (opacity, Affected by Lights & Shadows, chroma key). The file format is unchanged.
 - Dialog: preview with Play / Pause and a scrubber; a bar of the whole video with a draggable **Start Marker** (`in_offset_sec`) and the shaded **Shot Span**, `(duration - start_time_sec) * speed`; then every setting in the same groups (billboard: Off, Y-Axis, Full). Edits apply at once and undo like inspector edits.
 
 ### Picking and tool keys (Nodes)
 
 - A click without a drag, off the gizmo, selects the nearest object by its bounds: asset, character, puppet, Text3D, VideoPlane, light, and in Free Roam camera. Overlays and Transform / Merge aren't pickable.
-- **Select** (V or Esc, no gizmo), **Move** (M), **Rotate** (R), **Scale** (E), **F** frames the selection in Free Roam. Ignored while typing and while the right button flies.
+- **Select** (V or Esc, no gizmo), **Move** (M), **Rotate** (R), **Scale** (E), **G** frames the selection in Free Roam; **F** is the fullscreen preview. Ignored while typing and while the right button flies.
 
 ### Nodes layout
 
@@ -302,7 +308,7 @@ Schema 1 and the single clip row described here were replaced in Phase 8B (see "
 
 ### Import from Project
 
-- **Import from Project...** in the Studio bar (every tab) and **Import...** on the Nodes toolbar. Pick another project's folder (it must hold `project.godot` and not be this project).
+- **Import from Project...** in the Studio menu (every tab) and **Import...** on the Nodes toolbar. Pick another project's folder (it must hold `project.godot` and not be this project).
 - The list shows its Characters (`data/characters.json`), 3D Props (`props/*.json` that are props, `props/**/*.glb`) and 3D Sets (`scenes/*.json`), with a filter. Ticking a set ticks the props and characters it names (`prop_id`, `character_id`); ones missing from that project are listed.
 - Import: props go to `res://props/<id>.json` (a `.glb` keeps its path under `props/`, with the files beside it of the same name), sets to `res://scenes/<id>.json`, characters are merged into `res://data/characters.json`. Every `res://` string in them that is a file of the other project is copied to `res://assets/imported/<project folder>/<its path>` and rewritten. `uid://` references are counted and left. IDs this project already has are skipped unless **Replace existing** is ticked. A report lists what happened; the file system is rescanned.
 - Code: `StudioKimyaProject::scan_project` / `import_items` (`studio_kimya_project.{h,cpp}`), `studio_kimya_import_dialog.{h,cpp}`.
@@ -376,7 +382,7 @@ The project bar's "Output:" label is now **Playback FPS:**, with a 1 to 120 box 
 - Double-clicking a shot clip opens it in Nodes. There, playback plays the audible audio tracks over that clip's window, in step with the playhead (the opened clip, else the shot's first).
 
 ### Drag-and-drop and audio extraction
-- While Studio is shown, OS files dropped on the Timeline become clips at that track and time (video, audio); on Nodes they become a VideoPlane (video) or Asset (`.glb`, image) node. Files from outside are copied to `res://assets/imported/media/`. Drops elsewhere reach the editor's usual import.
+- While Studio is shown, OS files dropped on the Timeline become clips at that track and time (video, audio); on Nodes they become a VideoPlane (video), ImagePlane (image) or Asset (`.glb`) node. Files from outside are copied to `res://assets/imported/media/`. Drops elsewhere reach the editor's usual import.
 - An Asset node's `source` may now be a `.png`, `.jpg` or `.webp`: a Sprite3D 2 m tall.
 - **Extract Audio** (video clip) and **Add Audio to Timeline** (VideoPlane inspector) write `res://assets/audio/<name>_<hash>.wav` with FFmpeg (the editor waits) and put it on an audio track with room.
 
@@ -386,30 +392,37 @@ The full timeline renders up to the last video-track clip: gaps black, video cli
 ## Phase 8C
 
 ### Panels and layout
-`studio_kimya_dock.{h,cpp}` (`StudioKimyaDock`). Nodes panels: `viewport`, `outliner`, `inspector`, `curves`, `graph` in slots `center`, `side_top`, `side_bottom`, `lower_a`, `lower_b`. Timeline panels: `preview`, `inspector`, `tracks` in slots `top_left`, `top_right`, `bottom`. The Nodes keyframe strip and the toolbars stay fixed; the track headers and lanes are bordered separately but move as one panel.
+`studio_kimya_dock.{h,cpp}` (`StudioKimyaDock`, a canvas of `StudioKimyaWindow`s). Nodes windows: `viewport`, `timeline`, `graph`, `outliner`, `inspector`, `curves`. Timeline windows: `preview`, `inspector`, `tracks`. The toolbars stay fixed above.
 
-- Every slot has a border; the one last clicked or focused has a 2 px blue one.
-- Drag a tab onto another panel's body to swap, or onto its header to stack. Empty slots collapse and show again while dragging.
-- **Curves** and **Hide Graph** hide or show those panels. **Reset Layout** (top bar) restores both pages' panels; divider positions stay in the editor's project metadata.
+- Each window has a header (drag to move, double-click to maximize), a shade button, a maximize / restore button and 8 resize handles. Clicking raises it; the focused one has a 2 px blue border.
+- A dragged or resized edge within 12 px of another window's edge (side by side or about to be) or of the workspace edge snaps to it, with a guide line. Windows may still overlap when moved past that range; resizing one never moves another.
+- **Curves** and **Hide Graph** hide or show those windows. **Reset Layout** (Studio menu) restores both pages.
 
-`res://data/kimya_layout.json`, written on every change:
+`res://data/kimya_layout.json`, written when a drag ends and on every toggle. `rect` is `[x, y, width, height]` as fractions of the workspace; windows are listed bottom to top. Schema 1 (the split-and-tab dock) is ignored.
 
 ```json
 {
-	"schema_version": 1,
+	"schema_version": 2,
 	"pages": {
 		"nodes": {
-			"slots": { "center": { "tabs": ["viewport"], "active": "viewport" }, "side_top": { "tabs": ["outliner"], "active": "outliner" } },
-			"hidden": ["curves"]
+			"windows": [ { "id": "viewport", "rect": [0, 0, 0.72, 0.44], "collapsed": false, "maximized": false, "hidden": false } ]
 		}
 	}
 }
 ```
 
-Panels or slots the file leaves out go to their default places.
+### Studio menu and fullscreen
+- Top bar: tabs, Search, **Save All**, and the **Studio** menu (Import from Project..., Problems with its count, SFX, Godot UI, Reset Layout).
+- **F** on Nodes or Timeline shows only the preview, hiding both Studio bars, every panel, the grid, gizmo and overlays; **F** or **Esc** restores. Ignored while typing, while the right button flies and in a dialog. Space and Tab still work; nothing can be edited.
+- Releasing the right button after looking around puts the cursor back where the look started.
 
 ### Viewer margin HUD (Nodes)
-In the margins beside the output frame: left Select, Move, Rotate, Scale, Frame, Camera View; right key position / rotation / scale / all, previous and next key, Auto Key. A side hides when its margin is narrower than its buttons. Subtitles and balloons stay inside the frame.
+In the margins beside the output frame: left Cam / Free Roam, Frame (G), Full (F), Grid, Snap (gizmo steps of 0.25 m and 15 degrees instead of 0.05 m and 5); right the selection's name, gizmo mode, position, rotation and scale. A side hides when its margin is narrower than its contents. Subtitles and balloons stay inside the frame.
+
+### Lights
+- A `light` node's `light_type` is `directional`, `omni` or `spot`; + Add Node > Lights presets it.
+- `god_ray` (false) and `ray_opacity` (0.25, keyable) apply to omni and spot: the shared volumetric rays of `StudioGodRays`, which turn shadows on. Omni and spot lights are built by `StudioPropBuilder::make_light`. Rays are not clipped by the floor or solids on the CPU; the shader fades them where they meet geometry.
+- The viewport draws every light in Free Roam (only the selected one in Camera View): parallel arrows for directional, a cone for spot (`spot_angle` is half the cone), three range circles for omni. They follow animation.
 
 ### Autosave
 Editor Settings > Kimya > Autosave Interval (`kimya/autosave_interval_sec`, default 60, 0 off). Unsaved shot and timeline edits are copied into `res://data/.autosave/` (skipped while the left mouse button is down). Save All clears it.
@@ -429,6 +442,57 @@ The first time Studio is shown, snapshots newer than their source files bring up
 ### VideoPlane sizing and framing
 - **Match Video Resolution** (inspector, trim dialog): width = video pixels / 1000 (1920 px = 1.92 m) and an uneven scale is made even. The height always follows the video's shape.
 - **Frame Camera in Front of Video** (outliner, graph and viewer right-click on a selected VideoPlane): the shot's camera is put square to the plane, at the distance where the video fills the frame (another aspect is cropped). Position and rotation are written under the Auto Key rules; camera moves can override them.
+
+## ImagePlane and ImageOverlay
+
+### ImagePlane
+
+Node type `image_plane` (0 inputs, one output): a picture on a quad in the 3D scene, wired into Merge or Transform like a VideoPlane. In `+ Add Node > Media`.
+
+| Param | Default | Meaning |
+|---|---|---|
+| `texture_path` | `""` | A `res://` `.png`, `.jpg`, `.jpeg` or `.webp`. **Browse...** copies a file from outside the project into `res://assets/imported/` |
+| `width_m`, `height_m` | 4, 2.25 | Quad size in metres (keyable). **Match Image Resolution** sets them to pixels / 1000 (1920 x 1080 = 1.92 x 1.08 m), keeping the image's shape, and evens an uneven scale |
+| `pivot` | `center` | `center`, or `bottom_center` (the plane stands on its origin) |
+| `billboard_mode` | `disabled` | `disabled`, `fixed_y`, `enabled` |
+| `double_sided` | true | Off culls the back |
+| `shaded` | true | **Affected by Lights & Shadows**: on, lights fall on it; off, unshaded and no shadow |
+| `alpha_cut` | `blend` | `blend`, or `discard` (alpha scissor at 0.5: a lit cut-out casts and receives shadows; a blended plane casts none) |
+| `filter_nearest` | false | Nearest-neighbour sampling |
+| `flip_h`, `flip_v` | false | Mirror the picture |
+| `opacity` | 1 | 0..1, keyable |
+| `tint` | `[1,1,1,1]` | Colour multiplied into the picture, keyable |
+| `emission_color` | `[1,1,1,1]` | Keyable; the picture's own colours are multiplied by it |
+| `emission_energy` | 0 | 0..8, keyable; 0 turns emission off |
+| `position`, `rotation_deg`, `scale` | (0, 1.5, 0), 0, 1 | As other objects |
+
+- Keyable parameters have a diamond toggle and Curves support, and follow the usual Auto Key rules. Texture, pivot, billboard, double-sided, shaded, alpha cut, nearest filter and flips rebuild the plane.
+- The viewport picks it by its bounds and the Move / Rotate / Scale gizmos work on it. **Frame Camera in Front of Image** (outliner, graph and viewer right-click on a selected ImagePlane) puts the shot's camera square to the plane, at the distance where the image fills the frame (another aspect is cropped), under the same Auto Key rules as the VideoPlane's.
+- Code: `studio_kimya_graph.cpp` (`_build_image_plane`, `_apply_image_plane`), `studio_kimya_nodes_page.cpp` (`_build_image_inspector`, `_match_image_resolution`, `_frame_camera_on_plane`).
+
+### ImageOverlay
+
+Node type `image_overlay` (0 inputs, one output): a flat picture drawn inside the 16:9 frame, over the 3D scene. It ignores the 3D camera and the scene's lights, and is drawn the same in the Nodes viewer (inside the output frame) and in Deliver's offscreen render. In `+ Add Node > Overlays`. It is an overlay type: no `position`, no gizmo, not pickable.
+
+| Param | Default | Meaning |
+|---|---|---|
+| `texture_path` | `""` | As ImagePlane |
+| `fit_mode` | `contain` | `contain` (whole picture, bars), `cover` (fills, crops), `stretch` (fills the frame, ignoring shape), `pixel_size` (1 image pixel = 1 pixel of a 1080-line frame, scaled with the output) |
+| `offset_px` | `[0, 0]` | Shift from the frame's centre, in pixels of a 1080-line frame |
+| `scale` | `[1, 1]` | Per-axis, about the picture's centre (negative flips) |
+| `rotation_deg` | 0 | About the picture's centre |
+| `filter_nearest` | false | Nearest-neighbour sampling |
+| `z_order` | 0 | The CanvasLayer's layer; text overlays use layers 1 to 3, so 0 sits under them |
+| `opacity` | 1 | 0..1, keyable |
+| `tint` | `[1,1,1,1]` | Keyable |
+
+- Numeric parameters (offset, scale, rotation, z order) are keyable too; `texture_path`, `fit_mode` and `filter_nearest` rebuild.
+- Code: `studio_kimya_graph.cpp` (`_build_image_overlay`, `_apply_image_overlay`). Deliver needed no change: it builds the shot through the same graph, and with no `kimya_frame` meta the frame is the render's viewport.
+
+### Dropping images on Nodes
+
+- `.png`, `.jpg`, `.jpeg` or `.webp` dropped on the Nodes viewport or graph are copied to `res://assets/imported/` (a file already in the project is used in place, an identical copy is reused), become an ImagePlane sized to the picture's shape (longest side 4 m), and join the first open Merge input. Videos still make a VideoPlane (`res://assets/imported/media/`) and `.glb` an Asset node. An Asset node's `source` may still be an image.
+- Code: `StudioKimyaNodesPage::drop_files`, `StudioKimyaProject::import_media` (new `p_subfolder` argument) and `is_image_file`.
 
 ## Branch rules
 

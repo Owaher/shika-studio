@@ -42,6 +42,7 @@ void StudioPropViewport::_look(real_t p_yaw_delta, real_t p_pitch_delta) {
 
 void StudioPropViewport::_start_fly() {
 	fly_active = true;
+	fly_restore_position = get_viewport()->get_mouse_position();
 	Input::get_singleton()->set_mouse_mode(InputClassEnums::MOUSE_MODE_CAPTURED);
 	set_process(true);
 }
@@ -53,6 +54,7 @@ void StudioPropViewport::_stop_fly() {
 	}
 	fly_active = false;
 	Input::get_singleton()->set_mouse_mode(InputClassEnums::MOUSE_MODE_VISIBLE);
+	get_viewport()->warp_mouse(fly_restore_position); // Releasing the capture leaves it elsewhere.
 	set_process(false);
 }
 

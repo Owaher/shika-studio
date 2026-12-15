@@ -1629,6 +1629,22 @@ void StudioKimyaTimelinePage::input(const Ref<InputEvent> &p_event) {
 		}
 		return;
 	}
+	if (key->get_keycode() == Key::F && !key->is_command_or_control_pressed() && !key->is_shift_pressed() && !key->is_meta_pressed()) {
+		if (StudioUI::space_plays(this)) { // Not while typing or in a dialog.
+			get_viewport()->set_input_as_handled();
+			if (!key->is_echo()) {
+				_set_fullscreen(!fullscreen);
+			}
+		}
+		return;
+	}
+	if (fullscreen) {
+		if (key->get_keycode() == Key::ESCAPE) {
+			get_viewport()->set_input_as_handled();
+			_set_fullscreen(false);
+		}
+		return; // Nothing is edited while only the picture shows.
+	}
 	Control *focus = get_viewport()->gui_get_focus_owner();
 	if (Object::cast_to<LineEdit>(focus) || Object::cast_to<TextEdit>(focus) || Object::cast_to<SpinBox>(focus) || (focus && focus != this && !is_ancestor_of(focus))) {
 		return;
@@ -1671,11 +1687,48 @@ void StudioKimyaTimelinePage::input(const Ref<InputEvent> &p_event) {
 	}
 }
 
+// Moves the preview out of its window into a host that fills the page, and hides everything else.
+void StudioKimyaTimelinePage::_set_fullscreen(bool p_fullscreen) {
+	if (fullscreen == p_fullscreen) {
+		return;
+	}
+	fullscreen = p_fullscreen;
+	if (fullscreen) {
+		fullscreen_hidden.clear();
+		for (int i = 0; i < get_child_count(); i++) {
+			Control *child = Object::cast_to<Control>(get_child(i));
+			if (child && child != fullscreen_host && child->is_visible()) {
+				child->hide();
+				fullscreen_hidden.push_back(child);
+			}
+		}
+		viewer_home = viewer_frame->get_parent();
+		viewer_home->remove_child(viewer_frame);
+		fullscreen_host->add_child(viewer_frame);
+		fullscreen_host->show();
+	} else {
+		fullscreen_host->hide();
+		fullscreen_host->remove_child(viewer_frame);
+		viewer_home->add_child(viewer_frame);
+		Object::cast_to<Control>(viewer_frame)->set_anchors_and_offsets_preset(PRESET_FULL_RECT);
+		for (Control *child : fullscreen_hidden) {
+			child->show();
+		}
+		fullscreen_hidden.clear();
+	}
+	if (fullscreen_callback.is_valid()) {
+		fullscreen_callback.call(fullscreen);
+	}
+}
+
 void StudioKimyaTimelinePage::_notification(int p_what) {
 	if (p_what == NOTIFICATION_VISIBILITY_CHANGED) {
 		if (is_visible_in_tree()) {
 			_refresh_view();
 		} else {
+			if (fullscreen) {
+				callable_mp(this, &StudioKimyaTimelinePage::_set_fullscreen).call_deferred(false);
+			}
 			if (playing) {
 				_play_pressed(); // Pause, so the audio doesn't play on behind another tab.
 			}
@@ -1767,23 +1820,19 @@ StudioKimyaTimelinePage::StudioKimyaTimelinePage() {
 	status_label->add_theme_color_override(SceneStringName(font_color), Color(1.0, 0.8, 0.45));
 	add_child(status_label);
 
-	// Preview and settings on top, the tracks across the bottom.
+	// Preview and settings on top, the tracks across the bottom: free sub-windows.
 	dock = memnew(StudioKimyaDock);
 	dock->setup("timeline", Callable());
 	add_child(dock);
-	VSplitContainer *main_split = memnew(VSplitContainer);
-	main_split->set_v_size_flags(SIZE_EXPAND_FILL);
-	add_child(main_split);
-	HSplitContainer *upper = memnew(HSplitContainer);
-	upper->set_v_size_flags(SIZE_EXPAND_FILL);
-	upper->set_stretch_ratio(0.6);
-	main_split->add_child(upper);
+	fullscreen_host = memnew(VBoxContainer);
+	fullscreen_host->set_v_size_flags(SIZE_EXPAND_FILL);
+	fullscreen_host->hide();
+	add_child(fullscreen_host);
 
 	viewer_frame = memnew(AspectRatioContainer);
 	viewer_frame->set_ratio(16.0 / 9.0);
-	dock->add_slot("top_left", upper)->set_stretch_ratio(0.75);
-	dock->add_slot("top_right", upper)->set_stretch_ratio(0.25);
-	dock->add_slot("bottom", main_split)->set_stretch_ratio(0.4);
+	viewer_frame->set_h_size_flags(SIZE_EXPAND_FILL);
+	viewer_frame->set_v_size_flags(SIZE_EXPAND_FILL);
 	viewport = memnew(StudioPropViewport);
 	viewport->set_h_size_flags(SIZE_EXPAND_FILL);
 	viewport->set_v_size_flags(SIZE_EXPAND_FILL);
@@ -1829,10 +1878,9 @@ StudioKimyaTimelinePage::StudioKimyaTimelinePage() {
 
 	tracks = memnew(StudioKimyaTracks);
 	tracks->set_callbacks(callable_mp(this, &StudioKimyaTimelinePage::_scrub), callable_mp(this, &StudioKimyaTimelinePage::_tracks_changed), callable_mp(this, &StudioKimyaTimelinePage::_open_clip), callable_mp(this, &StudioKimyaTimelinePage::_show_menu), callable_mp(this, &StudioKimyaTimelinePage::_clip_resized), callable_mp(this, &StudioKimyaTimelinePage::_ask_rename));
-	dock->add_group(upper);
-	dock->add_panel("preview", TTR("Preview"), viewer_frame, "top_left");
-	dock->add_panel("inspector", TTR("Clip / Track Inspector"), side_scroll, "top_right");
-	dock->add_panel("tracks", TTR("Tracks"), tracks, "bottom");
+	dock->add_panel("preview", TTR("Preview"), viewer_frame, Rect2(0, 0, 0.74, 0.6));
+	dock->add_panel("inspector", TTR("Clip / Track Inspector"), side_scroll, Rect2(0.74, 0, 0.26, 0.6));
+	dock->add_panel("tracks", TTR("Tracks"), tracks, Rect2(0, 0.6, 1, 0.4));
 	dock->load();
 
 	mixer = memnew(StudioKimyaMixer);

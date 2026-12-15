@@ -181,7 +181,7 @@ class StudioKimyaVideoTrimDialog : public AcceptDialog {
 	SpinBox *width_spin = nullptr;
 	OptionButton *billboard_option = nullptr;
 	SpinBox *opacity_spin = nullptr;
-	CheckBox *unshaded_check = nullptr;
+	CheckBox *lit_check = nullptr;
 
 	double _length() const;
 	double _span() const;
@@ -194,7 +194,7 @@ class StudioKimyaVideoTrimDialog : public AcceptDialog {
 	void _marker_dragged(double p_in_offset);
 	void _number_changed(double p_value, const String &p_param);
 	void _loop_toggled(bool p_pressed);
-	void _unshaded_toggled(bool p_pressed);
+	void _lit_toggled(bool p_pressed);
 	void _billboard_selected(int p_index);
 
 protected:

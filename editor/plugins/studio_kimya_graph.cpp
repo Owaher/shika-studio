@@ -40,6 +40,7 @@
 #include "core/math/math_funcs.h"
 #include "core/templates/hash_set.h"
 #include "editor/plugins/studio_camera_director.h"
+#include "editor/plugins/studio_god_rays.h"
 #include "editor/plugins/studio_kimya_puppet.h"
 #include "editor/plugins/studio_kimya_text.h"
 #include "editor/plugins/studio_kimya_video.h"
@@ -52,10 +53,16 @@
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/node_3d.h"
 #include "scene/3d/sprite_3d.h"
+#include "scene/gui/control.h"
+#include "scene/gui/texture_rect.h"
+#include "scene/main/canvas_layer.h"
+#include "scene/main/viewport.h"
+#include "scene/resources/3d/primitive_meshes.h"
+#include "scene/resources/material.h"
 #include "scene/resources/image_texture.h"
 
-static constexpr const char *NODE_TYPES[] = { "asset", "character", "puppet", "text3d", "transform", "merge", "light", "camera", "dialogue_box", "balloon", "subtitle", "video_plane", "render" };
-static constexpr const char *NODE_LABELS[] = { TTRC("Asset"), TTRC("Character"), TTRC("Puppet"), TTRC("Text3D"), TTRC("Transform"), TTRC("Merge"), TTRC("Light"), TTRC("Camera"), TTRC("Dialogue Box"), TTRC("Balloon"), TTRC("Subtitle"), TTRC("Video Plane"), TTRC("Render") };
+static constexpr const char *NODE_TYPES[] = { "asset", "character", "puppet", "text3d", "transform", "merge", "light", "camera", "dialogue_box", "balloon", "subtitle", "video_plane", "image_plane", "image_overlay", "render" };
+static constexpr const char *NODE_LABELS[] = { TTRC("Asset"), TTRC("Character"), TTRC("Puppet"), TTRC("Text3D"), TTRC("Transform"), TTRC("Merge"), TTRC("Light"), TTRC("Camera"), TTRC("Dialogue Box"), TTRC("Balloon"), TTRC("Subtitle"), TTRC("Video Plane"), TTRC("Image Plane"), TTRC("Image Overlay"), TTRC("Render") };
 static constexpr const char *MODIFIER_TYPES[] = { "shake", "follow", "look_at", "path", "expression", "follower" };
 static constexpr const char *INTERPOLATIONS[] = { "linear", "smooth", "stepped" };
 // Numbers that pick what is built, so they rebuild the scene instead of being keyed.
@@ -163,7 +170,7 @@ int StudioKimyaGraph::get_input_count(const String &p_type) {
 }
 
 bool StudioKimyaGraph::is_overlay_type(const String &p_type) {
-	return p_type == "dialogue_box" || p_type == "balloon" || p_type == "subtitle";
+	return p_type == "dialogue_box" || p_type == "balloon" || p_type == "subtitle" || p_type == "image_overlay";
 }
 
 bool StudioKimyaGraph::has_output(const String &p_type) {
@@ -211,6 +218,12 @@ PackedStringArray StudioKimyaGraph::get_param_choices(const String &p_key) {
 		return PackedStringArray({ "screen", "target" });
 	} else if (p_key == "box_position") {
 		return PackedStringArray({ "bottom", "top" });
+	} else if (p_key == "billboard_mode") {
+		return PackedStringArray({ "disabled", "fixed_y", "enabled" });
+	} else if (p_key == "alpha_cut") {
+		return PackedStringArray({ "blend", "discard" });
+	} else if (p_key == "fit_mode") {
+		return PackedStringArray({ "contain", "cover", "stretch", "pixel_size" });
 	}
 	return PackedStringArray();
 }
@@ -262,6 +275,8 @@ Dictionary StudioKimyaGraph::default_node(const String &p_type, const String &p_
 		params["range"] = 10.0;
 		params["spot_angle"] = 45.0;
 		params["shadow"] = true;
+		params["god_ray"] = false; // Omni and Spot: volumetric rays (StudioGodRays), which turn shadows on.
+		params["ray_opacity"] = 0.25;
 	} else if (p_type == "camera") {
 		params["fov"] = 40.0;
 		params["moves"] = Array(); // Camera director moves: [{start, duration, ease, position, rotation_deg, fov}].
@@ -340,17 +355,47 @@ Dictionary StudioKimyaGraph::default_node(const String &p_type, const String &p_
 		params["width_m"] = 4.0; // The height follows the video's aspect.
 		params["opacity"] = 1.0;
 		params["billboard"] = "disabled";
-		params["shaded"] = false;
+		params["shaded"] = true; // Lit by the scene and casting shadows; older shots keep their saved false.
 		params["chroma_key"] = false;
 		Array green = _vec(0, 1, 0);
 		green.push_back(1.0);
 		params["chroma_color"] = green;
 		params["chroma_threshold"] = 0.4;
+	} else if (p_type == "image_plane") {
+		params["texture_path"] = ""; // A res:// image (png, jpg, webp).
+		params["width_m"] = 4.0; // Match Image Resolution sets both from the image's pixels (1000 px = 1 m).
+		params["height_m"] = 2.25;
+		params["pivot"] = "center"; // center, bottom_center (the plane stands on its origin).
+		params["billboard_mode"] = "disabled";
+		params["double_sided"] = true;
+		params["shaded"] = true; // Affected by Lights & Shadows.
+		params["alpha_cut"] = "blend"; // discard: alpha scissor, so cut-outs cast shadows.
+		params["filter_nearest"] = false;
+		params["flip_h"] = false;
+		params["flip_v"] = false;
+		params["opacity"] = 1.0;
+		Array white = _vec(1, 1, 1);
+		white.push_back(1.0);
+		params["tint"] = white;
+		params["emission_color"] = white.duplicate();
+		params["emission_energy"] = 0.0; // 0..8.
+	} else if (p_type == "image_overlay") {
+		params["texture_path"] = "";
+		params["fit_mode"] = "contain"; // contain, cover, stretch, pixel_size (1 image px = 1 px of a 1080-line frame).
+		params["offset_px"] = _pair(0, 0); // From the frame's centre, in pixels of a 1080-line frame.
+		params["scale"] = _pair(1, 1);
+		params["rotation_deg"] = 0.0;
+		params["filter_nearest"] = false;
+		params["z_order"] = 0; // CanvasLayer order; text overlays sit on layers 1 to 3.
+		params["opacity"] = 1.0;
+		Array white = _vec(1, 1, 1);
+		white.push_back(1.0);
+		params["tint"] = white;
 	}
 	if (p_type != "merge" && p_type != "render" && !is_overlay_type(p_type)) {
 		const bool is_light = p_type == "light";
 		const bool is_camera = p_type == "camera";
-		params["position"] = is_light ? _vec(0, 4, 0) : (is_camera ? _vec(0, 1.5, 6) : (p_type == "video_plane" ? _vec(0, 1.5, 0) : _vec(0, 0, 0)));
+		params["position"] = is_light ? _vec(0, 4, 0) : (is_camera ? _vec(0, 1.5, 6) : ((p_type == "video_plane" || p_type == "image_plane") ? _vec(0, 1.5, 0) : _vec(0, 0, 0)));
 		// A new camera looks at the origin: pitched down by atan(1.5 / 6).
 		params["rotation_deg"] = is_light ? _vec(-50, -30, 0) : (is_camera ? _vec(-14.036243, 0, 0) : _vec(0, 0, 0));
 		if (!is_light && !is_camera) {
@@ -1550,6 +1595,185 @@ static Dictionary _read_json(const String &p_path) {
 	return json->get_data();
 }
 
+// ---------------------------------------------------------------------------------------------
+// ImagePlane and ImageOverlay (see KIMYA_SPEC.md, "ImagePlane and ImageOverlay").
+
+// A picture as a texture: imported when the editor knows it, else read from the file.
+static Ref<Texture2D> _load_image_texture(const String &p_path) {
+	Ref<Texture2D> texture;
+	if (p_path.is_empty()) {
+		return texture;
+	}
+	if (p_path.begins_with("res://") && ResourceLoader::exists(p_path, "Texture2D")) {
+		texture = ResourceLoader::load(p_path, "Texture2D");
+	}
+	if (texture.is_null()) { // Not imported yet, or outside the project.
+		Ref<Image> image;
+		image.instantiate();
+		if (image->load(ProjectSettings::get_singleton()->globalize_path(p_path)) == OK && !image->is_empty()) {
+			texture = ImageTexture::create_from_image(image);
+		}
+	}
+	return (texture.is_valid() && texture->get_width() > 0 && texture->get_height() > 0) ? texture : Ref<Texture2D>();
+}
+
+Size2i StudioKimyaGraph::get_image_size(const String &p_path) {
+	const Ref<Texture2D> texture = _load_image_texture(p_path);
+	return texture.is_valid() ? Size2i(texture->get_width(), texture->get_height()) : Size2i();
+}
+
+static BaseMaterial3D::BillboardMode _billboard_of(const String &p_mode) {
+	return p_mode == "enabled" ? BaseMaterial3D::BILLBOARD_ENABLED : (p_mode == "fixed_y" ? BaseMaterial3D::BILLBOARD_FIXED_Y : BaseMaterial3D::BILLBOARD_DISABLED);
+}
+
+// The picture's quad. Everything structural is set here; the keyed values (opacity, tint, emission, size) are
+// applied each frame by _apply_image_plane().
+static MeshInstance3D *_build_image_plane(const Dictionary &p_params, const Ref<Texture2D> &p_texture) {
+	MeshInstance3D *plane = memnew(MeshInstance3D);
+	plane->set_name("Image");
+	Ref<QuadMesh> quad;
+	quad.instantiate();
+	quad->set_size(Size2(MAX(double(p_params.get("width_m", 4.0)), 0.001), MAX(double(p_params.get("height_m", 2.25)), 0.001)));
+	plane->set_mesh(quad);
+	const bool shaded = p_params.get("shaded", true);
+	const bool discard = String(p_params.get("alpha_cut", "blend")) == "discard";
+	Ref<StandardMaterial3D> material;
+	material.instantiate();
+	material->set_shading_mode(shaded ? BaseMaterial3D::SHADING_MODE_PER_PIXEL : BaseMaterial3D::SHADING_MODE_UNSHADED);
+	material->set_cull_mode(bool(p_params.get("double_sided", true)) ? BaseMaterial3D::CULL_DISABLED : BaseMaterial3D::CULL_BACK);
+	material->set_billboard_mode(_billboard_of(p_params.get("billboard_mode", "disabled")));
+	material->set_flag(BaseMaterial3D::FLAG_BILLBOARD_KEEP_SCALE, true);
+	material->set_texture_filter(bool(p_params.get("filter_nearest", false)) ? BaseMaterial3D::TEXTURE_FILTER_NEAREST : BaseMaterial3D::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS);
+	if (discard) {
+		material->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA_SCISSOR);
+		material->set_alpha_scissor_threshold(0.5);
+	} else {
+		material->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+	}
+	material->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, p_texture);
+	material->set_texture(BaseMaterial3D::TEXTURE_EMISSION, p_texture);
+	// Flipping is a mirrored UV window.
+	const bool flip_h = p_params.get("flip_h", false);
+	const bool flip_v = p_params.get("flip_v", false);
+	material->set_uv1_scale(Vector3(flip_h ? -1 : 1, flip_v ? -1 : 1, 1));
+	material->set_uv1_offset(Vector3(flip_h ? 1 : 0, flip_v ? 1 : 0, 0));
+	plane->set_material_override(material);
+	// Unshaded pictures are flat: no shadow. A lit one casts a shadow only when it is cut out (alpha scissor); a
+	// blended one would shadow its whole rectangle.
+	plane->set_cast_shadows_setting((shaded && discard) ? GeometryInstance3D::SHADOW_CASTING_SETTING_DOUBLE_SIDED : GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+	plane->set_visible(p_texture.is_valid());
+	return plane;
+}
+
+static void _apply_image_plane(Node3D *p_holder, const Dictionary &p_shot, const Dictionary &p_node, double p_time, double p_fps) {
+	MeshInstance3D *plane = Object::cast_to<MeshInstance3D>(p_holder->get_node_or_null(NodePath("Image")));
+	if (!plane) {
+		return;
+	}
+	const Ref<QuadMesh> quad = plane->get_mesh();
+	const Ref<StandardMaterial3D> material = plane->get_material_override();
+	if (quad.is_null() || material.is_null()) {
+		return;
+	}
+	const Dictionary params = _params(p_node);
+	const auto number = [&](const char *p_name) {
+		return double(StudioKimyaGraph::evaluate(p_shot, p_node, p_name, p_time, p_fps));
+	};
+	const double width = MAX(number("width_m"), 0.001);
+	const double height = MAX(number("height_m"), 0.001);
+	if (!quad->get_size().is_equal_approx(Size2(width, height))) {
+		quad->set_size(Size2(width, height));
+	}
+	const Vector3 center = String(params.get("pivot", "center")) == "bottom_center" ? Vector3(0, height * 0.5, 0) : Vector3();
+	if (!quad->get_center_offset().is_equal_approx(center)) {
+		quad->set_center_offset(center);
+	}
+	Color tint = _to_color(StudioKimyaGraph::evaluate(p_shot, p_node, "tint", p_time, p_fps), Color(1, 1, 1));
+	tint.a *= CLAMP(number("opacity"), 0.0, 1.0);
+	material->set_albedo(tint);
+	const double energy = CLAMP(number("emission_energy"), 0.0, 8.0);
+	material->set_feature(BaseMaterial3D::FEATURE_EMISSION, energy > 0.0);
+	material->set_emission(_to_color(StudioKimyaGraph::evaluate(p_shot, p_node, "emission_color", p_time, p_fps), Color(1, 1, 1)));
+	material->set_emission_energy_multiplier(energy);
+}
+
+// A flat picture in the frame: Overlay (CanvasLayer) / Root (the frame's rectangle) / Image.
+static Node *_build_image_overlay(const Dictionary &p_params, const Ref<Texture2D> &p_texture) {
+	CanvasLayer *layer = memnew(CanvasLayer);
+	layer->set_name("Overlay");
+	layer->set_layer(int(p_params.get("z_order", 0)));
+	Control *root = memnew(Control);
+	root->set_name("Root");
+	root->set_mouse_filter(Control::MOUSE_FILTER_IGNORE);
+	layer->add_child(root);
+	TextureRect *image = memnew(TextureRect);
+	image->set_name("Image");
+	image->set_mouse_filter(Control::MOUSE_FILTER_IGNORE);
+	image->set_expand_mode(TextureRect::EXPAND_IGNORE_SIZE);
+	image->set_stretch_mode(TextureRect::STRETCH_SCALE);
+	image->set_texture(p_texture);
+	image->set_visible(p_texture.is_valid());
+	root->add_child(image);
+	return layer;
+}
+
+static constexpr double IMAGE_OVERLAY_DESIGN_HEIGHT = 1080.0; // pixel_size and offset_px count pixels of a 1080-line frame.
+
+static void _apply_image_overlay(Node3D *p_holder, const Dictionary &p_shot, const Dictionary &p_node, double p_time, double p_fps) {
+	CanvasLayer *layer = Object::cast_to<CanvasLayer>(p_holder->get_node_or_null(NodePath("Overlay")));
+	Control *root = Object::cast_to<Control>(p_holder->get_node_or_null(NodePath("Overlay/Root")));
+	TextureRect *image = Object::cast_to<TextureRect>(p_holder->get_node_or_null(NodePath("Overlay/Root/Image")));
+	const Viewport *viewport = p_holder->get_viewport();
+	if (!layer || !root || !image || !viewport) {
+		return;
+	}
+	const Dictionary params = _params(p_node);
+	const auto number = [&](const char *p_name) {
+		return double(StudioKimyaGraph::evaluate(p_shot, p_node, p_name, p_time, p_fps));
+	};
+	layer->set_layer(int(Math::round(number("z_order"))));
+	// A viewer wider or taller than the output marks the output's rectangle ("kimya_frame"); a render doesn't.
+	Rect2 frame(Point2(), viewport->get_visible_rect().size);
+	if (viewport->has_meta("kimya_frame")) {
+		frame = viewport->get_meta("kimya_frame");
+		root->set_clip_contents(true);
+	}
+	root->set_position(frame.position);
+	root->set_size(frame.size);
+	const Ref<Texture2D> texture = image->get_texture();
+	if (texture.is_null() || texture->get_width() <= 0 || texture->get_height() <= 0) {
+		image->set_visible(false);
+		return;
+	}
+	image->set_visible(true);
+	const Vector2 pixels(texture->get_width(), texture->get_height());
+	const double k = MAX(double(frame.size.y), 1.0) / IMAGE_OVERLAY_DESIGN_HEIGHT;
+	const String fit = params.get("fit_mode", "contain");
+	Vector2 size = frame.size;
+	if (fit == "contain") {
+		size = pixels * MIN(frame.size.x / pixels.x, frame.size.y / pixels.y);
+	} else if (fit == "cover") {
+		size = pixels * MAX(frame.size.x / pixels.x, frame.size.y / pixels.y);
+	} else if (fit == "pixel_size") {
+		size = pixels * k;
+	}
+	Vector<double> offset;
+	Vector<double> scale;
+	_comps(StudioKimyaGraph::evaluate(p_shot, p_node, "offset_px", p_time, p_fps), offset);
+	_comps(StudioKimyaGraph::evaluate(p_shot, p_node, "scale", p_time, p_fps), scale);
+	const Vector2 shift = offset.size() >= 2 ? Vector2(offset[0], offset[1]) * k : Vector2();
+	const Vector2 factor = scale.size() >= 2 ? Vector2(scale[0], scale[1]) : Vector2(1, 1);
+	image->set_size(size);
+	image->set_pivot_offset(size * 0.5);
+	image->set_position(frame.size * 0.5 - size * 0.5 + shift);
+	image->set_scale(factor);
+	image->set_rotation(Math::deg_to_rad(number("rotation_deg")));
+	image->set_texture_filter(bool(params.get("filter_nearest", false)) ? CanvasItem::TEXTURE_FILTER_NEAREST : CanvasItem::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS);
+	Color tint = _to_color(StudioKimyaGraph::evaluate(p_shot, p_node, "tint", p_time, p_fps), Color(1, 1, 1));
+	tint.a *= CLAMP(number("opacity"), 0.0, 1.0);
+	image->set_modulate(tint);
+}
+
 static Node3D *_build_asset(const Dictionary &p_node, StudioKimyaGraph::Build &r_build) {
 	const Dictionary params = _params(p_node);
 	const String name = p_node.get("name", String());
@@ -1669,9 +1893,25 @@ static Node3D *_build_node(const Dictionary &p_shot, const String &p_id, StudioK
 		holder->add_child(sprite);
 	} else if (type == "light") {
 		const String light_type = params.get("light_type", "directional");
-		Light3D *light = light_type == "omni" ? static_cast<Light3D *>(memnew(OmniLight3D)) : (light_type == "spot" ? static_cast<Light3D *>(memnew(SpotLight3D)) : static_cast<Light3D *>(memnew(DirectionalLight3D)));
+		Light3D *light = nullptr;
+		if (light_type == "omni" || light_type == "spot") {
+			// The prop builder's light, so shadows and god rays are set up as for props and scenes.
+			Dictionary data;
+			data["name"] = "Light";
+			data["type"] = light_type;
+			data["color"] = "#" + _to_color(params.get("color", Variant()), Color(1, 1, 1)).to_html(false);
+			data["energy"] = params.get("energy", 1.0);
+			data["range"] = params.get("range", 10.0);
+			data["spot_angle"] = params.get("spot_angle", 45.0);
+			data["shadow_enabled"] = params.get("shadow", true);
+			data["god_ray"] = params.get("god_ray", false);
+			data["ray_opacity"] = params.get("ray_opacity", 0.25);
+			light = StudioPropBuilder::make_light(data);
+		} else {
+			light = memnew(DirectionalLight3D);
+			light->set_shadow(params.get("shadow", true));
+		}
 		light->set_name("Light");
-		light->set_shadow(params.get("shadow", true));
 		holder->add_child(light);
 		const String preset_id = params.get("preset", String());
 		const Dictionary preset = preset_id.is_empty() ? Dictionary() : StudioLightingPresets::find(preset_id);
@@ -1717,6 +1957,15 @@ static Node3D *_build_node(const Dictionary &p_shot, const String &p_id, StudioK
 		}
 		if (!problem.is_empty()) {
 			r_build.problems.push_back(vformat("%s: %s", String(node.get("name", p_id)), problem));
+		}
+	} else if (type == "image_plane" || type == "image_overlay") {
+		const String path = params.get("texture_path", String());
+		const Ref<Texture2D> texture = _load_image_texture(path);
+		holder->add_child(type == "image_plane" ? static_cast<Node *>(_build_image_plane(params, texture)) : _build_image_overlay(params, texture));
+		if (path.is_empty()) {
+			r_build.problems.push_back(vformat(TTR("%s: no image chosen."), String(node.get("name", p_id))));
+		} else if (texture.is_null()) {
+			r_build.problems.push_back(vformat(TTR("%s: %s can't be loaded."), String(node.get("name", p_id)), path));
 		}
 	} else if (StudioKimyaGraph::is_overlay_type(type)) {
 		holder->add_child(StudioKimyaText::build_overlay(type)); // A CanvasLayer: drawn into the viewer's own viewport.
@@ -1811,6 +2060,27 @@ static void _apply_character(Node3D *p_holder, const Dictionary &p_shot, const D
 	sprite->set_position(Vector3(0, region.size.y * pixel * 0.5, 0)); // Feet at the node's origin.
 }
 
+// Keeps a light's god ray in step with its animated colour, opacity, range and angle.
+static void _apply_rays(Light3D *p_light, const Dictionary &p_shot, const Dictionary &p_node, double p_time, double p_fps) {
+	if (Object::cast_to<DirectionalLight3D>(p_light) || !Dictionary(p_node["params"]).get("god_ray", false).booleanize()) {
+		return;
+	}
+	StudioGodRays::set_ray(p_light, true, CLAMP(double(StudioKimyaGraph::evaluate(p_shot, p_node, "ray_opacity", p_time, p_fps)), 0.0, 1.0));
+	StudioGodRays::set_color(p_light, p_light->get_color());
+	MeshInstance3D *ray = StudioGodRays::find(p_light);
+	if (!ray) {
+		return;
+	}
+	const double range = p_light->get_param(Light3D::PARAM_RANGE);
+	const double angle = p_light->get_param(Light3D::PARAM_SPOT_ANGLE);
+	if (!Math::is_equal_approx(double(ray->get_meta(SNAME("ray_range"), 0.0)), range) || !Math::is_equal_approx(double(ray->get_meta(SNAME("ray_angle"), 0.0)), angle)) {
+		// set_ray() keeps the old shape, so the mesh is rebuilt here (unclipped; the shader fades it at surfaces).
+		ray->set_meta(SNAME("ray_range"), range);
+		ray->set_meta(SNAME("ray_angle"), angle);
+		StudioGodRays::apply_occlusion(p_light, Vector<StudioScene3D::WalkSolid>());
+	}
+}
+
 // The frame is a function of the shot time alone, so any frame can be shown on its own.
 static void _apply_video(Node3D *p_holder, const Dictionary &p_shot, const Dictionary &p_node, double p_time, double p_fps) {
 	StudioKimyaVideoPlane *plane = Object::cast_to<StudioKimyaVideoPlane>(p_holder->get_node_or_null(NodePath("Video")));
@@ -1879,6 +2149,12 @@ void StudioKimyaGraph::apply(const Dictionary &p_shot, const Build &p_build, dou
 		if (type == "merge" || type == "render") {
 			continue;
 		}
+		if (type == "image_overlay") { // Flat in the frame: no 3D transform.
+			for (Node3D *holder : E.value) {
+				_apply_image_overlay(holder, p_shot, node, p_time, p_fps);
+			}
+			continue;
+		}
 		const Vector3 position = _eval_vec3(p_shot, node, "position", p_time, p_fps, 0, Vector3());
 		const Vector3 rotation = _eval_vec3(p_shot, node, "rotation_deg", p_time, p_fps, 0, Vector3());
 		Vector3 scale = _eval_vec3(p_shot, node, "scale", p_time, p_fps, 0, Vector3(1, 1, 1));
@@ -1913,11 +2189,14 @@ void StudioKimyaGraph::apply(const Dictionary &p_shot, const Build &p_build, dou
 					if (Object::cast_to<SpotLight3D>(light)) {
 						light->set_param(Light3D::PARAM_SPOT_ANGLE, CLAMP(double(evaluate(p_shot, node, "spot_angle", p_time, p_fps)), 0.1, 179.0));
 					}
+					_apply_rays(light, p_shot, node, p_time, p_fps);
 				}
 			} else if (type == "character") {
 				_apply_character(holder, p_shot, node, p_time, p_fps);
 			} else if (type == "video_plane") {
 				_apply_video(holder, p_shot, node, p_time, p_fps);
+			} else if (type == "image_plane") {
+				_apply_image_plane(holder, p_shot, node, p_time, p_fps);
 			} else if (type == "puppet") {
 				StudioKimyaPuppet::apply(holder, p_shot, node, p_time, p_fps);
 			} else if (type == "text3d") {
@@ -2026,6 +2305,20 @@ String StudioKimyaGraph::self_test() {
 	Dictionary second_key = Array(Dictionary(actor["keyframes"])[ANIMATION_PARAM])[1];
 	second_key["restart_frame"] = false;
 	check(animation_at(actor, 2.5, 24, elapsed) == "attack" && close_to(elapsed, 1.5), "without a restart the frames run on");
+
+	// ImagePlane and ImageOverlay defaults and keyable parameters.
+	{
+		const Dictionary plane = default_node("image_plane", "image_plane_1");
+		const Dictionary plane_params = plane["params"];
+		check(String(plane_params.get("pivot", "")) == "center" && String(plane_params.get("billboard_mode", "")) == "disabled" && bool(plane_params.get("double_sided", false)) && bool(plane_params.get("shaded", false)), "image plane defaults");
+		check(String(plane_params.get("alpha_cut", "")) == "blend" && !bool(plane_params.get("filter_nearest", true)) && close_to(double(plane_params.get("emission_energy", 1.0)), 0.0), "image plane material defaults");
+		check(is_animatable_param("opacity", plane_params["opacity"]) && is_animatable_param("tint", plane_params["tint"]) && is_animatable_param("emission_color", plane_params["emission_color"]) && is_animatable_param("emission_energy", plane_params["emission_energy"]), "image plane keyable parameters");
+		check(!is_animatable_param("texture_path", plane_params["texture_path"]) && !is_animatable_param("flip_h", plane_params["flip_h"]), "image plane structural parameters");
+		const Dictionary overlay = default_node("image_overlay", "image_overlay_1");
+		const Dictionary overlay_params = overlay["params"];
+		check(String(overlay_params.get("fit_mode", "")) == "contain" && Array(overlay_params["scale"]).size() == 2 && is_overlay_type("image_overlay") && !overlay_params.has("position"), "image overlay defaults");
+		check(get_input_count("image_plane") == 0 && has_output("image_overlay"), "image nodes are sources");
+	}
 
 	const String text_failures = StudioKimyaText::self_test();
 	if (!text_failures.is_empty()) {

@@ -121,8 +121,10 @@ public:
 };
 
 // The Nodes page's curve editor: the selected parameter's keys over the shot, one line per component.
-// Click a key to select it and drag it (time and value); click elsewhere to move the playhead. The selected key
-// shows its Bezier handles: drag a tip to shape the curve (Shift moves that side alone).
+// Click a key to select it (Shift adds or removes it) and drag it: every selected key moves with it. Drag on empty
+// space for a selection box; click there to move the playhead. The primary selected key shows its Bezier handles:
+// drag a tip to shape the curve (Shift moves that side alone). The wheel zooms time around the cursor, Shift or
+// Ctrl + wheel zooms values, middle-drag pans.
 class StudioKimyaCurveView : public Control {
 	GDCLASS(StudioKimyaCurveView, Control);
 
@@ -136,6 +138,19 @@ class StudioKimyaCurveView : public Control {
 	int handle_drag = 0; // -1 the selected key's in handle, 1 its out handle, 0 none.
 	double value_min = 0.0;
 	double value_max = 1.0;
+	// Selection, by key time so it survives the keys being re-sorted. `selected` is the primary one.
+	Vector<double> picked;
+	bool box_pressed = false;
+	bool box_dragging = false;
+	bool box_add = false;
+	Point2 box_from;
+	Point2 box_to;
+	// The view; both follow the curve until the user zooms or pans.
+	String identity; // Node and parameter: another one resets the view.
+	bool time_zoomed = false;
+	bool value_zoomed = false;
+	double view_from = 0.0;
+	double view_to = 1.0;
 	Callable select_callback; // (index)
 	Callable seek_callback; // (seconds)
 	Callable move_callback; // (index, seconds, component, value)
@@ -144,6 +159,15 @@ class StudioKimyaCurveView : public Control {
 	void _update_range();
 	bool _is_text() const; // Animation keys: names on one line instead of curves.
 	Vector2 _point(double p_time, double p_value) const;
+	double _from() const { return time_zoomed ? view_from : 0.0; }
+	double _to() const { return time_zoomed ? view_to : duration; }
+	double _time_at(real_t p_x) const;
+	double _value_at(real_t p_y) const;
+	double _key_time(int p_key) const;
+	bool _is_picked(double p_time) const;
+	int _find_key_at(const Point2 &p_position, int &r_component) const;
+	void _zoom(const Point2 &p_position, double p_factor, bool p_values);
+	void _finish_box();
 	double _key_component(int p_key, int p_component) const;
 	int _component_count() const;
 	bool _tip(int p_component, bool p_out, double &r_time, double &r_value) const; // The selected key's handle tip.
@@ -153,7 +177,9 @@ protected:
 
 public:
 	virtual void gui_input(const Ref<InputEvent> &p_event) override;
-	void set_curve(const Array &p_keys, double p_duration, double p_time, int p_selected, int p_component);
+	void set_curve(const Array &p_keys, double p_duration, double p_time, int p_selected, int p_component, const String &p_identity = String());
+	Vector<double> get_selected_times() const { return picked; }
+	void set_selected_times(const Vector<double> &p_times) { picked = p_times; }
 	void set_callbacks(const Callable &p_select, const Callable &p_seek, const Callable &p_move, const Callable &p_handle);
 
 	StudioKimyaCurveView();
@@ -201,10 +227,9 @@ class StudioKimyaNodesPage : public VBoxContainer, public StudioGizmo3D::Host {
 
 	// Toolbar.
 	OptionButton *shot_option = nullptr;
-	Button *save_button = nullptr;
 	SpinBox *duration_spin = nullptr;
 	MenuButton *add_node_button = nullptr;
-	Button *mode_buttons[4] = {}; // Select, Move, Rotate, Scale.
+	int tool_mode = 1; // Select, Move, Rotate, Scale: the V / M / R / E keys.
 	Button *auto_key_button = nullptr;
 	Button *camera_view_button = nullptr;
 	Button *play_button = nullptr;
@@ -248,7 +273,6 @@ class StudioKimyaNodesPage : public VBoxContainer, public StudioGizmo3D::Host {
 	void _load_shot(const String &p_path);
 	void _new_shot();
 	bool _save_shot(String &r_summary);
-	void _save_pressed();
 	void _set_dirty();
 	void _duration_changed(double p_value);
 
@@ -358,16 +382,33 @@ class StudioKimyaNodesPage : public VBoxContainer, public StudioGizmo3D::Host {
 	void _add_video_audio_pressed();
 	// Kimya Phase 8C.
 	void _match_video_resolution();
-	void _frame_camera_on_video();
+	void _frame_camera_on_plane(); // A VideoPlane or an ImagePlane.
+	// ImagePlane and ImageOverlay: the texture file, the grouped inspector and Match Image Resolution.
+	EditorFileDialog *image_dialog = nullptr;
+	void _choose_image_pressed();
+	void _image_chosen(const String &p_path);
+	void _build_image_inspector(const Dictionary &p_node);
+	void _match_image_resolution();
 	void _viewport_context_menu(const Vector2 &p_position);
-	StudioKimyaDock *dock = nullptr; // The rearrangeable panels.
+	StudioKimyaDock *dock = nullptr; // The sub-window workspace.
 	void _layout_changed();
-	// Tool palettes in the viewer's margins, left and right of the output frame.
+	// In the viewer's margins: view toggles left of the output frame, the selection's transform right of it.
 	Control *hud_left = nullptr;
 	Control *hud_right = nullptr;
-	Button *hud_modes[4] = {};
 	Button *hud_camera = nullptr;
-	Button *hud_auto_key = nullptr;
+	Button *hud_grid = nullptr;
+	Button *hud_snap = nullptr;
+	Label *hud_status = nullptr;
+	Button *track_auto_key = nullptr; // Auto Key again, on the Tracks header.
+	void _grid_toggled(bool p_pressed);
+	// F: the viewer alone over the whole page.
+	bool fullscreen = false;
+	VBoxContainer *fullscreen_host = nullptr;
+	Node *viewer_home = nullptr;
+	Vector<Control *> fullscreen_hidden;
+	Callable fullscreen_callback; // (bool) The Studio hides or shows its own bars.
+	void _set_fullscreen(bool p_fullscreen);
+	void _toggle_fullscreen();
 	void _build_hud();
 	void _layout_hud();
 	void _sync_hud();
@@ -375,7 +416,7 @@ class StudioKimyaNodesPage : public VBoxContainer, public StudioGizmo3D::Host {
 	void _hud_auto_key_pressed();
 	void _hud_key(const String &p_param); // "" keys position, rotation and scale.
 	void _hud_step_key(int p_direction);
-	void _unshaded_toggled(bool p_pressed);
+	void _lit_toggled(bool p_pressed);
 	void _open_video_trim();
 	void _video_edited(const String &p_param, const Variant &p_value);
 	void _update_video_progress();
@@ -438,6 +479,7 @@ public:
 	bool get_autosave(String &r_path, Dictionary &r_data) const;
 	void reload_from_disk(const String &p_path); // An autosave was restored over p_path.
 	void reset_layout();
+	void set_fullscreen_callback(const Callable &p_callback) { fullscreen_callback = p_callback; }
 	// Files dropped from the OS. False when the position isn't on this page.
 	bool drop_files(const PackedStringArray &p_files, const Point2 &p_global);
 	void set_import_callback(const Callable &p_callback) { import_callback = p_callback; } // Import from Project.

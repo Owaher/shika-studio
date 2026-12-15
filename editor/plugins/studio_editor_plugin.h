@@ -34,6 +34,8 @@
 #include "scene/gui/box_container.h"
 
 class Button;
+class HBoxContainer;
+class MenuButton;
 class ConfirmationDialog;
 class Timer;
 class Control;
@@ -176,12 +178,13 @@ class StudioEditorPlugin : public EditorPlugin {
 	VBoxContainer *main_vbox = nullptr;
 	TabBar *nav_tabs = nullptr;
 	Button *save_all_button = nullptr;
-	Button *problems_button = nullptr;
+	MenuButton *studio_menu_button = nullptr; // Kimya: Import, Problems, SFX, Godot UI and Reset Layout.
+	HBoxContainer *nav_bar = nullptr; // Hidden with the project bar while a preview is fullscreen.
+	HBoxContainer *installment_bar = nullptr;
 	StudioProblemChecker *problem_checker = nullptr;
 	StudioSearch *search = nullptr; // Studio-wide search (Ctrl+F).
-	Button *godot_ui_button = nullptr; // Kimya: Godot's own bars and side docks, on / off.
+	bool godot_ui_on = false; // Kimya: Godot's own bars and side docks (in the Studio menu).
 	Vector<ObjectID> hidden_chrome; // Kimya: the editor bars this plugin hid, to show again.
-	Button *sfx_button = nullptr; // UI sounds on / off (StudioUiFx; the volume is in Editor Settings).
 	Vector<Control *> pages;
 	Vector<String> page_titles; // Translated tab titles, without the " *" unsaved marker.
 
@@ -241,6 +244,8 @@ class StudioEditorPlugin : public EditorPlugin {
 	void _reveal_problem(const Dictionary &p_problem);
 	void _save_all();
 	void _main_gui_input(const Ref<InputEvent> &p_event);
+	void _studio_menu_pressed(int p_id); // Kimya
+	void _kimya_fullscreen(bool p_fullscreen); // Kimya
 	void _godot_ui_toggled(bool p_pressed); // Kimya
 	void _sfx_toggled(bool p_pressed);
 	void _apply_studio_docks();

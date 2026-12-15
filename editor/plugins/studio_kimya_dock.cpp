@@ -36,25 +36,14 @@
 #include "core/io/json.h"
 #include "core/object/callable_mp.h"
 #include "editor/themes/editor_scale.h"
-#include "scene/gui/box_container.h"
 #include "scene/gui/button.h"
 #include "scene/gui/label.h"
-#include "scene/gui/panel_container.h"
 #include "scene/main/viewport.h"
-#include "scene/resources/style_box_flat.h"
+#include "scene/main/window.h"
 
-static constexpr int LAYOUT_SCHEMA_VERSION = 1;
-static constexpr int HEADER_HEIGHT = 30; // A drop this far down or less stacks; lower swaps.
-
-static Ref<StyleBoxFlat> _frame_style(bool p_active) {
-	Ref<StyleBoxFlat> style;
-	style.instantiate();
-	style->set_bg_color(Color(0, 0, 0, 0.18));
-	style->set_border_width_all(MAX(1, int((p_active ? 2 : 1) * EDSCALE)));
-	style->set_border_color(p_active ? Color(0.3, 0.6, 1.0) : Color(1, 1, 1, 0.16));
-	style->set_content_margin_all(4 * EDSCALE);
-	return style;
-}
+static constexpr int LAYOUT_SCHEMA_VERSION = 2; // 1 was the split-and-tab dock; its pages fall back to defaults.
+static constexpr int SNAP_DISTANCE = 12;
+static constexpr int CORNER_REACH = 14;
 
 static Dictionary _read_layout() {
 	if (!FileAccess::exists(StudioKimyaDock::PATH)) {
@@ -86,14 +75,171 @@ static void _write_page(const String &p_page, const Dictionary &p_entry) {
 	}
 }
 
-int StudioKimyaDock::_find_slot(const String &p_id) const {
-	for (int i = 0; i < slots.size(); i++) {
-		if (slots[i].id == p_id) {
-			return i;
+// ---------------------------------------------------------------------------------------------
+// StudioKimyaWindow.
+
+real_t StudioKimyaWindow::header_height() {
+	return Math::round(26 * EDSCALE);
+}
+
+real_t StudioKimyaWindow::frame_width() {
+	return Math::round(5 * EDSCALE);
+}
+
+void StudioKimyaWindow::setup(StudioKimyaDock *p_dock, const String &p_title, Control *p_content) {
+	dock = p_dock;
+	title->set_text(p_title);
+	body->add_child(p_content);
+	p_content->set_anchors_and_offsets_preset(PRESET_FULL_RECT);
+}
+
+void StudioKimyaWindow::set_active(bool p_active) {
+	if (active != p_active) {
+		active = p_active;
+		queue_redraw();
+	}
+}
+
+void StudioKimyaWindow::set_state(bool p_collapsed, bool p_maximized) {
+	collapsed = p_collapsed;
+	maximized = p_maximized;
+	body->set_visible(!collapsed);
+	collapse_button->set_text(collapsed ? String(U"\u25BD") : String(U"\u2013"));
+	maximize_button->set_text(maximized ? String(U"\u2750") : String(U"\u25A1"));
+	queue_redraw();
+}
+
+int StudioKimyaWindow::_edges_at(const Point2 &p_position) const {
+	if (maximized) {
+		return 0;
+	}
+	const Size2 size = get_size();
+	const real_t frame = frame_width();
+	const real_t corner = CORNER_REACH * EDSCALE;
+	const bool near_x = p_position.x < frame || p_position.x > size.x - frame;
+	const bool near_y = p_position.y < frame || p_position.y > size.y - frame;
+	if (!near_x && !near_y) {
+		return 0;
+	}
+	int edges = 0;
+	if (p_position.x < (near_y ? corner : frame)) {
+		edges |= StudioKimyaDock::EDGE_LEFT;
+	} else if (p_position.x > size.x - (near_y ? corner : frame)) {
+		edges |= StudioKimyaDock::EDGE_RIGHT;
+	}
+	if (!collapsed) { // A shaded window only changes width.
+		if (p_position.y < (near_x ? corner : frame)) {
+			edges |= StudioKimyaDock::EDGE_TOP;
+		} else if (p_position.y > size.y - (near_x ? corner : frame)) {
+			edges |= StudioKimyaDock::EDGE_BOTTOM;
 		}
 	}
-	return -1;
+	return edges;
 }
+
+void StudioKimyaWindow::gui_input(const Ref<InputEvent> &p_event) {
+	const Ref<InputEventMouseButton> button = p_event;
+	if (button.is_valid() && button->get_button_index() == MouseButton::LEFT) {
+		const Point2 at = button->get_position();
+		if (!button->is_pressed()) {
+			dock->window_drag_end();
+		} else {
+			const int edges = _edges_at(at);
+			if (edges != 0) {
+				dock->window_drag_begin(this, edges, get_position() + at);
+			} else if (at.y <= header_height() + frame_width()) {
+				if (button->is_double_click()) {
+					dock->window_toggle(this, true);
+				} else if (!maximized) {
+					dock->window_drag_begin(this, 0, get_position() + at);
+				}
+			}
+		}
+		accept_event();
+		return;
+	}
+	const Ref<InputEventMouseMotion> motion = p_event;
+	if (motion.is_null()) {
+		return;
+	}
+	if (motion->get_button_mask().has_flag(MouseButtonMask::LEFT)) {
+		dock->window_drag_to(get_position() + motion->get_position());
+		accept_event();
+		return;
+	}
+	const int edges = _edges_at(motion->get_position());
+	const bool horizontal = edges & (StudioKimyaDock::EDGE_LEFT | StudioKimyaDock::EDGE_RIGHT);
+	const bool vertical = edges & (StudioKimyaDock::EDGE_TOP | StudioKimyaDock::EDGE_BOTTOM);
+	CursorShape shape = CURSOR_ARROW;
+	if (horizontal && vertical) {
+		const bool falling = bool(edges & StudioKimyaDock::EDGE_LEFT) == bool(edges & StudioKimyaDock::EDGE_TOP);
+		shape = falling ? CURSOR_FDIAGSIZE : CURSOR_BDIAGSIZE;
+	} else if (horizontal) {
+		shape = CURSOR_HSIZE;
+	} else if (vertical) {
+		shape = CURSOR_VSIZE;
+	}
+	set_default_cursor_shape(shape);
+}
+
+void StudioKimyaWindow::_collapse_pressed() {
+	dock->window_toggle(this, false);
+}
+
+void StudioKimyaWindow::_maximize_pressed() {
+	dock->window_toggle(this, true);
+}
+
+void StudioKimyaWindow::_notification(int p_what) {
+	const real_t frame = frame_width();
+	const real_t header = header_height();
+	if (p_what == NOTIFICATION_RESIZED || p_what == NOTIFICATION_ENTER_TREE || p_what == NOTIFICATION_THEME_CHANGED) {
+		const Size2 size = get_size();
+		const Size2 button(header, header);
+		maximize_button->set_position(Point2(size.x - frame - button.x, frame));
+		maximize_button->set_size(button);
+		collapse_button->set_position(Point2(size.x - frame - button.x * 2, frame));
+		collapse_button->set_size(button);
+		title->set_position(Point2(frame + 6 * EDSCALE, frame));
+		title->set_size(Size2(MAX(size.x - frame * 2 - button.x * 2 - 6 * EDSCALE, real_t(1)), header));
+		body->set_position(Point2(frame, frame + header));
+		body->set_size(Size2(MAX(size.x - frame * 2, real_t(0)), MAX(size.y - frame * 2 - header, real_t(0))));
+		queue_redraw();
+	} else if (p_what == NOTIFICATION_DRAW) {
+		const Size2 size = get_size();
+		draw_rect(Rect2(Point2(), size), Color(0.13, 0.14, 0.17));
+		draw_rect(Rect2(frame, frame, size.x - frame * 2, header), active ? Color(0.2, 0.28, 0.4) : Color(0.18, 0.19, 0.23));
+		const real_t width = MAX(1, int((active ? 2 : 1) * EDSCALE));
+		draw_rect(Rect2(Point2(), size).grow(-width * 0.5), active ? Color(0.3, 0.6, 1.0) : Color(1, 1, 1, 0.16), false, width);
+	}
+}
+
+StudioKimyaWindow::StudioKimyaWindow() {
+	set_clip_contents(true);
+	title = memnew(Label);
+	title->set_clip_text(true);
+	title->set_vertical_alignment(VERTICAL_ALIGNMENT_CENTER);
+	title->set_mouse_filter(MOUSE_FILTER_IGNORE);
+	add_child(title);
+	collapse_button = memnew(Button);
+	collapse_button->set_tooltip_text(TTR("Shade: keep only the header."));
+	collapse_button->connect(SceneStringName(pressed), callable_mp(this, &StudioKimyaWindow::_collapse_pressed));
+	maximize_button = memnew(Button);
+	maximize_button->set_tooltip_text(TTR("Maximize / restore (or double-click the header)."));
+	maximize_button->connect(SceneStringName(pressed), callable_mp(this, &StudioKimyaWindow::_maximize_pressed));
+	for (Button *button : { collapse_button, maximize_button }) {
+		button->set_flat(true);
+		button->set_focus_mode(FOCUS_NONE);
+		add_child(button);
+	}
+	body = memnew(Control);
+	body->set_clip_contents(true);
+	add_child(body);
+	set_state(false, false);
+}
+
+// ---------------------------------------------------------------------------------------------
+// StudioKimyaDock.
 
 int StudioKimyaDock::_find_panel(const String &p_id) const {
 	for (int i = 0; i < panels.size(); i++) {
@@ -104,9 +250,9 @@ int StudioKimyaDock::_find_panel(const String &p_id) const {
 	return -1;
 }
 
-int StudioKimyaDock::_slot_of(const String &p_panel) const {
-	for (int i = 0; i < slots.size(); i++) {
-		if (slots[i].tabs.has(p_panel)) {
+int StudioKimyaDock::_find_window(const StudioKimyaWindow *p_window) const {
+	for (int i = 0; i < panels.size(); i++) {
+		if (panels[i].window == p_window) {
 			return i;
 		}
 	}
@@ -118,204 +264,136 @@ void StudioKimyaDock::setup(const String &p_page, const Callable &p_changed) {
 	changed = p_changed;
 }
 
-Control *StudioKimyaDock::add_slot(const String &p_id, Control *p_parent) {
-	Slot slot;
-	slot.id = p_id;
-	slot.frame = memnew(PanelContainer);
-	slot.frame->set_h_size_flags(Control::SIZE_EXPAND_FILL);
-	slot.frame->set_v_size_flags(Control::SIZE_EXPAND_FILL);
-	slot.frame->set_clip_contents(true);
-	slot.frame->add_theme_style_override("panel", _frame_style(false));
-	p_parent->add_child(slot.frame);
-	VBoxContainer *box = memnew(VBoxContainer);
-	slot.frame->add_child(box);
-	slot.header = memnew(HBoxContainer);
-	box->add_child(slot.header);
-	slot.stack = memnew(VBoxContainer);
-	slot.stack->set_v_size_flags(Control::SIZE_EXPAND_FILL);
-	box->add_child(slot.stack);
-	slot.catcher = memnew(Control);
-	slot.catcher->set_mouse_filter(Control::MOUSE_FILTER_STOP);
-	slot.catcher->hide();
-	const int index = slots.size();
-	slot.catcher->set_drag_forwarding(Callable(), callable_mp(this, &StudioKimyaDock::_can_drop).bind(index), callable_mp(this, &StudioKimyaDock::_drop).bind(index));
-	slot.catcher->connect(SceneStringName(draw), callable_mp(this, &StudioKimyaDock::_draw_catcher).bind(index));
-	slot.frame->add_child(slot.catcher);
-	slots.push_back(slot);
-	return slot.frame;
-}
-
-void StudioKimyaDock::add_group(Control *p_container) {
-	groups.push_back(p_container);
-}
-
-void StudioKimyaDock::add_panel(const String &p_id, const String &p_title, Control *p_content, const String &p_slot, bool p_hidden) {
-	const int slot = _find_slot(p_slot);
-	ERR_FAIL_COND(slot < 0 || !p_content);
+void StudioKimyaDock::add_panel(const String &p_id, const String &p_title, Control *p_content, const Rect2 &p_rect, bool p_hidden) {
+	ERR_FAIL_NULL(p_content);
 	Panel panel;
 	panel.id = p_id;
-	panel.home = p_slot;
-	panel.content = p_content;
+	panel.window = memnew(StudioKimyaWindow);
+	panel.rect = p_rect;
+	panel.default_rect = p_rect;
 	panel.hidden = p_hidden;
 	panel.default_hidden = p_hidden;
-	panel.tab = memnew(Button);
-	panel.tab->set_text(p_title);
-	panel.tab->set_flat(true);
-	panel.tab->set_toggle_mode(true);
-	panel.tab->set_focus_mode(Control::FOCUS_NONE);
-	panel.tab->set_tooltip_text(TTR("Drag onto another panel to swap places, or onto its header to stack them as tabs."));
-	panel.tab->connect(SceneStringName(pressed), callable_mp(this, &StudioKimyaDock::_tab_pressed).bind(p_id));
-	panel.tab->set_drag_forwarding(callable_mp(this, &StudioKimyaDock::_tab_drag).bind(p_id), Callable(), Callable());
-	slots[slot].header->add_child(panel.tab);
-	p_content->set_v_size_flags(Control::SIZE_EXPAND_FILL);
-	p_content->set_h_size_flags(Control::SIZE_EXPAND_FILL);
-	slots[slot].stack->add_child(p_content);
+	add_child(panel.window);
+	panel.window->setup(this, p_title, p_content);
 	panels.push_back(panel);
-	slots.write[slot].tabs.push_back(p_id);
+	move_child(guides, -1);
 }
 
-void StudioKimyaDock::_assign_defaults() {
-	for (int i = 0; i < slots.size(); i++) {
-		slots.write[i].tabs.clear();
-		slots.write[i].active = String();
+// Both edges are rounded from the canvas size, so windows that share an edge stay flush at any size.
+Rect2 StudioKimyaDock::_pixel_rect(const Rect2 &p_fraction) const {
+	const Size2 size = get_size();
+	const Point2 from = (p_fraction.position * size).round();
+	const Point2 to = (p_fraction.get_end() * size).round();
+	return Rect2(from, to - from);
+}
+
+void StudioKimyaDock::_apply_panel(int p_panel) {
+	const Panel &panel = panels[p_panel];
+	StudioKimyaWindow *window = panel.window;
+	window->set_visible(!panel.hidden);
+	window->set_state(panel.collapsed, panel.maximized);
+	Rect2 rect = panel.maximized ? Rect2(Point2(), get_size()) : _pixel_rect(panel.rect);
+	if (panel.collapsed) {
+		rect.size.y = StudioKimyaWindow::header_height() + StudioKimyaWindow::frame_width() * 2;
 	}
+	window->set_position(rect.position);
+	window->set_size(rect.size);
+}
+
+void StudioKimyaDock::_apply() {
 	for (int i = 0; i < panels.size(); i++) {
-		slots.write[_find_slot(panels[i].home)].tabs.push_back(panels[i].id);
-		panels.write[i].hidden = panels[i].default_hidden;
+		_apply_panel(i);
 	}
 }
 
-// The file's arrangement, where it names known slots and panels; anything it leaves out goes home.
-void StudioKimyaDock::load() {
-	const Variant pages = _read_layout().get("pages", Variant());
-	const Variant entry_value = pages.get_type() == Variant::DICTIONARY ? Dictionary(pages).get(page, Variant()) : Variant();
-	if (entry_value.get_type() == Variant::DICTIONARY) {
-		const Dictionary entry = entry_value;
-		const Variant saved_value = entry.get("slots", Variant());
-		const Dictionary saved = saved_value.get_type() == Variant::DICTIONARY ? Dictionary(saved_value) : Dictionary();
-		Vector<String> placed;
-		for (int i = 0; i < slots.size(); i++) {
-			Slot &slot = slots.write[i];
-			slot.tabs.clear();
-			const Variant value = saved.get(slot.id, Variant());
-			if (value.get_type() != Variant::DICTIONARY) {
-				continue;
-			}
-			const Dictionary data = value;
-			const Variant tabs_value = data.get("tabs", Variant());
-			const Array tabs = tabs_value.get_type() == Variant::ARRAY ? Array(tabs_value) : Array();
-			for (int t = 0; t < tabs.size(); t++) {
-				const String id = tabs[t];
-				if (_find_panel(id) >= 0 && !placed.has(id)) {
-					slot.tabs.push_back(id);
-					placed.push_back(id);
-				}
-			}
-			slot.active = data.get("active", String());
-		}
-		for (int i = 0; i < panels.size(); i++) {
-			if (!placed.has(panels[i].id)) {
-				slots.write[_find_slot(panels[i].home)].tabs.push_back(panels[i].id);
-			}
-		}
-		const Variant hidden_value = entry.get("hidden", Variant());
-		if (hidden_value.get_type() == Variant::ARRAY) {
-			const Array hidden = hidden_value;
-			for (int i = 0; i < panels.size(); i++) {
-				panels.write[i].hidden = hidden.has(panels[i].id);
-			}
-		}
+void StudioKimyaDock::_raise(int p_panel) {
+	move_child(panels[p_panel].window, -1);
+	move_child(guides, -1);
+	for (int i = 0; i < panels.size(); i++) {
+		panels[i].window->set_active(i == p_panel);
 	}
-	_apply();
 }
 
+// The windows are listed bottom to top, so the stacking comes back too.
 void StudioKimyaDock::_save() const {
-	Dictionary saved;
-	for (const Slot &slot : slots) {
+	Array windows;
+	for (int c = 0; c < get_child_count(); c++) {
+		const int index = _find_window(Object::cast_to<StudioKimyaWindow>(get_child(c)));
+		if (index < 0) {
+			continue;
+		}
+		const Panel &panel = panels[index];
+		Array rect;
+		rect.push_back(panel.rect.position.x);
+		rect.push_back(panel.rect.position.y);
+		rect.push_back(panel.rect.size.x);
+		rect.push_back(panel.rect.size.y);
 		Dictionary data;
-		Array tabs;
-		for (const String &id : slot.tabs) {
-			tabs.push_back(id);
-		}
-		data["tabs"] = tabs;
-		data["active"] = slot.active;
-		saved[slot.id] = data;
-	}
-	Array hidden;
-	for (const Panel &panel : panels) {
-		if (panel.hidden) {
-			hidden.push_back(panel.id);
-		}
+		data["id"] = panel.id;
+		data["rect"] = rect;
+		data["collapsed"] = panel.collapsed;
+		data["maximized"] = panel.maximized;
+		data["hidden"] = panel.hidden;
+		windows.push_back(data);
 	}
 	Dictionary entry;
-	entry["slots"] = saved;
-	entry["hidden"] = hidden;
+	entry["windows"] = windows;
 	_write_page(page, entry);
 }
 
-// Moves tabs and contents to where the arrangement says and shows what should show.
-void StudioKimyaDock::_apply() {
-	for (int i = 0; i < slots.size(); i++) {
-		Slot &slot = slots.write[i];
-		String first;
-		bool has_active = false;
-		for (const String &id : slot.tabs) {
-			if (!panels[_find_panel(id)].hidden) {
-				first = first.is_empty() ? id : first;
-				has_active = has_active || id == slot.active;
-			}
-		}
-		const String shown = has_active ? slot.active : first;
-		if (!shown.is_empty()) {
-			slot.active = shown;
-		}
-		for (int t = 0; t < slot.tabs.size(); t++) {
-			const Panel &panel = panels[_find_panel(slot.tabs[t])];
-			if (panel.tab->get_parent() != slot.header) {
-				panel.tab->get_parent()->remove_child(panel.tab);
-				slot.header->add_child(panel.tab);
-			}
-			slot.header->move_child(panel.tab, t);
-			if (panel.content->get_parent() != slot.stack) {
-				panel.content->get_parent()->remove_child(panel.content);
-				slot.stack->add_child(panel.content);
-			}
-			panel.tab->set_visible(!panel.hidden);
-			panel.tab->set_pressed_no_signal(panel.id == shown);
-			panel.content->set_visible(!panel.hidden && panel.id == shown);
-		}
-		slot.frame->set_visible(!shown.is_empty() || dragging);
-	}
-	for (Control *group : groups) {
-		bool any = false;
-		for (int c = 0; c < group->get_child_count(); c++) {
-			const Control *child = Object::cast_to<Control>(group->get_child(c));
-			// Split containers hold internal children too; only the slots and groups count.
-			if (!child) {
+// The file's arrangement, where it names known panels; anything it leaves out keeps its default.
+void StudioKimyaDock::load() {
+	const Variant pages = _read_layout().get("pages", Variant());
+	const Variant entry = pages.get_type() == Variant::DICTIONARY ? Dictionary(pages).get(page, Variant()) : Variant();
+	const Variant list = entry.get_type() == Variant::DICTIONARY ? Dictionary(entry).get("windows", Variant()) : Variant();
+	if (list.get_type() == Variant::ARRAY) {
+		const Array windows = list;
+		for (int i = 0; i < windows.size(); i++) {
+			if (windows[i].get_type() != Variant::DICTIONARY) {
 				continue;
 			}
-			bool ours = groups.has(const_cast<Control *>(child));
-			for (const Slot &slot : slots) {
-				ours = ours || slot.frame == child;
+			const Dictionary data = windows[i];
+			const int index = _find_panel(data.get("id", String()));
+			if (index < 0) {
+				continue;
 			}
-			any = any || (ours && child->is_visible());
+			Panel &panel = panels.write[index];
+			const Variant rect_value = data.get("rect", Variant());
+			const Array rect = rect_value.get_type() == Variant::ARRAY ? Array(rect_value) : Array();
+			if (rect.size() == 4) {
+				const Size2 size(CLAMP(double(rect[2]), 0.05, 1.0), CLAMP(double(rect[3]), 0.05, 1.0));
+				panel.rect = Rect2(Point2(CLAMP(double(rect[0]), 0.0, 1.0 - size.x), CLAMP(double(rect[1]), 0.0, 0.98)), size);
+			}
+			panel.collapsed = data.get("collapsed", false);
+			panel.maximized = data.get("maximized", false);
+			panel.hidden = data.get("hidden", panel.default_hidden);
+			move_child(panel.window, -1);
 		}
-		group->set_visible(any);
 	}
+	move_child(guides, -1);
+	_apply();
 }
 
-void StudioKimyaDock::_changed() {
+void StudioKimyaDock::reset() {
+	for (int i = 0; i < panels.size(); i++) {
+		Panel &panel = panels.write[i];
+		panel.rect = panel.default_rect;
+		panel.hidden = panel.default_hidden;
+		panel.collapsed = false;
+		panel.maximized = false;
+		panel.window->set_active(false);
+		move_child(panel.window, -1);
+	}
+	move_child(guides, -1);
 	_apply();
-	_save();
+	_write_page(page, Dictionary());
 	if (changed.is_valid()) {
 		changed.call();
 	}
 }
 
-void StudioKimyaDock::reset() {
-	_assign_defaults();
-	_apply();
-	_write_page(page, Dictionary());
+void StudioKimyaDock::_changed() {
+	_save();
 	if (changed.is_valid()) {
 		changed.call();
 	}
@@ -327,9 +405,9 @@ void StudioKimyaDock::set_panel_hidden(const String &p_id, bool p_hidden) {
 		return;
 	}
 	panels.write[index].hidden = p_hidden;
-	const int slot = _slot_of(p_id);
-	if (!p_hidden && slot >= 0) {
-		slots.write[slot].active = p_id; // Showing a panel brings its tab forward.
+	_apply_panel(index);
+	if (!p_hidden) {
+		_raise(index); // A window just shown comes to the front.
 	}
 	_changed();
 }
@@ -339,110 +417,159 @@ bool StudioKimyaDock::is_panel_hidden(const String &p_id) const {
 	return index < 0 || panels[index].hidden;
 }
 
-void StudioKimyaDock::_tab_pressed(const String &p_panel) {
-	const int slot = _slot_of(p_panel);
-	if (slot < 0) {
-		return;
-	}
-	const bool already = slots[slot].active == p_panel;
-	slots.write[slot].active = p_panel;
-	_set_active(slot);
-	if (already) {
-		panels[_find_panel(p_panel)].tab->set_pressed_no_signal(true);
-	} else {
-		_changed();
-	}
-}
-
-Variant StudioKimyaDock::_tab_drag(const Point2 &p_position, const String &p_panel) {
-	const int index = _find_panel(p_panel);
+void StudioKimyaDock::window_toggle(StudioKimyaWindow *p_window, bool p_maximize) {
+	const int index = _find_window(p_window);
 	if (index < 0) {
-		return Variant();
-	}
-	Label *preview = memnew(Label);
-	preview->set_text(panels[index].tab->get_text());
-	panels[index].tab->set_drag_preview(preview);
-	Dictionary data;
-	data["kimya_dock"] = page;
-	data["panel"] = p_panel;
-	return data;
-}
-
-static bool _is_ours(const Variant &p_data, const String &p_page) {
-	return p_data.get_type() == Variant::DICTIONARY && String(Dictionary(p_data).get("kimya_dock", String())) == p_page;
-}
-
-bool StudioKimyaDock::_can_drop(const Point2 &p_position, const Variant &p_data, int p_slot) {
-	if (!_is_ours(p_data, page)) {
-		return false;
-	}
-	hover_slot = p_slot;
-	hover_header = p_position.y <= HEADER_HEIGHT * EDSCALE;
-	for (const Slot &slot : slots) {
-		slot.catcher->queue_redraw();
-	}
-	return true;
-}
-
-void StudioKimyaDock::_drop(const Point2 &p_position, const Variant &p_data, int p_slot) {
-	if (!_is_ours(p_data, page)) {
 		return;
 	}
-	// Deferred: the tab being dragged is about to change parents.
-	callable_mp(this, &StudioKimyaDock::_move).call_deferred(String(Dictionary(p_data).get("panel", String())), p_slot, p_position.y <= HEADER_HEIGHT * EDSCALE);
-}
-
-void StudioKimyaDock::_move(const String &p_panel, int p_target, bool p_stack) {
-	const int source = _slot_of(p_panel);
-	if (source < 0 || p_target < 0 || p_target >= slots.size() || source == p_target) {
-		return;
-	}
-	const String other = slots[p_target].active;
-	const bool occupied = !other.is_empty() && slots[p_target].tabs.has(other) && !panels[_find_panel(other)].hidden;
-	if (p_stack || !occupied) {
-		slots.write[source].tabs.erase(p_panel);
-		slots.write[p_target].tabs.push_back(p_panel);
+	Panel &panel = panels.write[index];
+	if (p_maximize) {
+		panel.maximized = !panel.maximized;
+		panel.collapsed = false;
 	} else {
-		// The two trade places.
-		slots.write[source].tabs.write[slots[source].tabs.find(p_panel)] = other;
-		slots.write[p_target].tabs.write[slots[p_target].tabs.find(other)] = p_panel;
-		slots.write[source].active = other;
+		panel.collapsed = !panel.collapsed;
+		panel.maximized = false;
 	}
-	slots.write[p_target].active = p_panel;
-	_set_active(p_target);
-	_changed();
+	drag_panel = -1;
+	_apply_panel(index);
+	_raise(index);
+	_save();
 }
 
-void StudioKimyaDock::_draw_catcher(int p_slot) {
-	Control *catcher = slots[p_slot].catcher;
-	const Size2 size = catcher->get_size();
-	const Color blue(0.3, 0.6, 1.0);
-	catcher->draw_rect(Rect2(Point2(), size), Color(blue, 0.08));
-	catcher->draw_rect(Rect2(0, 0, size.x, HEADER_HEIGHT * EDSCALE), Color(blue, 0.14));
-	if (p_slot == hover_slot) {
-		catcher->draw_rect(Rect2(0, 0, size.x, hover_header ? HEADER_HEIGHT * EDSCALE : size.y), Color(blue, 0.28));
-		catcher->draw_rect(Rect2(Point2(), size), blue, false, 2 * EDSCALE);
-	}
+void StudioKimyaDock::window_drag_begin(StudioKimyaWindow *p_window, int p_edges, const Point2 &p_at) {
+	drag_panel = _find_window(p_window);
+	drag_edges = p_edges;
+	drag_from = p_at;
+	drag_start = Rect2(p_window->get_position(), p_window->get_size());
+	drag_moved = false;
 }
 
-void StudioKimyaDock::_restyle() {
-	for (int i = 0; i < slots.size(); i++) {
-		slots[i].frame->add_theme_style_override("panel", _frame_style(i == active_slot));
+real_t StudioKimyaDock::_snap(real_t p_value, bool p_vertical, const Rect2 &p_span, real_t &r_distance) const {
+	const real_t reach = SNAP_DISTANCE * EDSCALE;
+	const int axis = p_vertical ? 0 : 1; // A vertical edge has an x.
+	const int other = 1 - axis;
+	real_t best = p_value;
+	r_distance = reach + 1;
+	const auto consider = [&](real_t p_edge) {
+		if (Math::abs(p_edge - p_value) < r_distance && Math::abs(p_edge - p_value) <= reach) {
+			r_distance = Math::abs(p_edge - p_value);
+			best = p_edge;
+		}
+	};
+	consider(0);
+	consider(get_size()[axis]);
+	for (int i = 0; i < panels.size(); i++) {
+		if (i == drag_panel || panels[i].hidden) {
+			continue;
+		}
+		const Rect2 rect(panels[i].window->get_position(), panels[i].window->get_size());
+		// Only windows beside the dragged one (or about to be) pull it.
+		if (p_span.position[other] > rect.get_end()[other] + reach || p_span.get_end()[other] < rect.position[other] - reach) {
+			continue;
+		}
+		consider(rect.position[axis]);
+		consider(rect.get_end()[axis]);
 	}
+	return best;
 }
 
-void StudioKimyaDock::_set_active(int p_slot) {
-	if (p_slot == active_slot) {
+void StudioKimyaDock::window_drag_to(const Point2 &p_at) {
+	if (drag_panel < 0) {
 		return;
 	}
-	active_slot = p_slot;
-	_restyle();
+	const Vector2 delta = p_at - drag_from;
+	if (!drag_moved && delta.length() < 2) {
+		return;
+	}
+	drag_moved = true;
+	const Size2 canvas = get_size();
+	const Size2 smallest = Size2(160, 80) * EDSCALE;
+	Rect2 rect = drag_start;
+	guide_x = -1;
+	guide_y = -1;
+	if (drag_edges == 0) {
+		rect.position += delta;
+		for (int axis = 0; axis < 2; axis++) {
+			// Either edge of the window may catch; the closer one wins.
+			real_t near_distance = 0;
+			real_t far_distance = 0;
+			const real_t near_edge = _snap(rect.position[axis], axis == 0, rect, near_distance);
+			const real_t far_edge = _snap(rect.get_end()[axis], axis == 0, rect, far_distance);
+			const real_t reach = SNAP_DISTANCE * EDSCALE;
+			real_t guide = -1;
+			if (near_distance <= reach && near_distance <= far_distance) {
+				rect.position[axis] = near_edge;
+				guide = near_edge;
+			} else if (far_distance <= reach) {
+				rect.position[axis] = far_edge - rect.size[axis];
+				guide = far_edge;
+			}
+			(axis == 0 ? guide_x : guide_y) = guide;
+		}
+		const real_t shown = panels[drag_panel].collapsed ? rect.size.y : StudioKimyaWindow::header_height();
+		rect.position.x = CLAMP(rect.position.x, real_t(0), MAX(canvas.x - rect.size.x, real_t(0)));
+		rect.position.y = CLAMP(rect.position.y, real_t(0), MAX(canvas.y - shown, real_t(0)));
+	} else {
+		for (int axis = 0; axis < 2; axis++) {
+			const int low = axis == 0 ? EDGE_LEFT : EDGE_TOP;
+			const int high = axis == 0 ? EDGE_RIGHT : EDGE_BOTTOM;
+			if (!(drag_edges & (low | high))) {
+				continue;
+			}
+			const bool moving_low = drag_edges & low;
+			const real_t start = moving_low ? drag_start.position[axis] : drag_start.get_end()[axis];
+			real_t distance = 0;
+			real_t edge = _snap(start + delta[axis], axis == 0, drag_start, distance);
+			const bool caught = distance <= SNAP_DISTANCE * EDSCALE;
+			if (moving_low) {
+				const real_t end = drag_start.get_end()[axis];
+				edge = CLAMP(edge, real_t(0), MAX(end - smallest[axis], real_t(0)));
+				rect.position[axis] = edge;
+				rect.size[axis] = end - edge;
+			} else {
+				edge = CLAMP(edge, MIN(drag_start.position[axis] + smallest[axis], canvas[axis]), canvas[axis]);
+				rect.size[axis] = edge - drag_start.position[axis];
+			}
+			(axis == 0 ? guide_x : guide_y) = caught ? edge : -1;
+		}
+	}
+	Panel &panel = panels.write[drag_panel];
+	if (canvas.x > 0 && canvas.y > 0) {
+		const real_t height = panel.collapsed ? panel.rect.size.y : rect.size.y / canvas.y;
+		panel.rect = Rect2(rect.position / canvas, Size2(rect.size.x / canvas.x, height));
+	}
+	_apply_panel(drag_panel);
+	guides->queue_redraw();
+}
+
+void StudioKimyaDock::window_drag_end() {
+	if (drag_panel >= 0 && drag_moved) {
+		_save();
+	}
+	drag_panel = -1;
+	guide_x = -1;
+	guide_y = -1;
+	guides->queue_redraw();
+}
+
+void StudioKimyaDock::_draw_guides() {
+	const Color color(0.3, 0.8, 1.0);
+	const Size2 size = get_size();
+	// Kept a pixel inside, so a line on the canvas edge still shows.
+	if (guide_x >= 0) {
+		const real_t x = CLAMP(guide_x, real_t(1), size.x - 1);
+		guides->draw_line(Point2(x, 0), Point2(x, size.y), color, 2 * EDSCALE);
+	}
+	if (guide_y >= 0) {
+		const real_t y = CLAMP(guide_y, real_t(1), size.y - 1);
+		guides->draw_line(Point2(0, y), Point2(size.x, y), color, 2 * EDSCALE);
+	}
 }
 
 void StudioKimyaDock::_focus_changed(Control *p_control) {
-	for (int i = 0; p_control && i < slots.size(); i++) {
-		if (slots[i].frame->is_ancestor_of(p_control)) {
-			_set_active(i);
+	for (int i = 0; p_control && i < panels.size(); i++) {
+		if (panels[i].window->is_ancestor_of(p_control)) {
+			_raise(i);
 			return;
 		}
 	}
@@ -453,9 +580,18 @@ void StudioKimyaDock::input(const Ref<InputEvent> &p_event) {
 	if (button.is_null() || !button->is_pressed() || (button->get_button_index() != MouseButton::LEFT && button->get_button_index() != MouseButton::RIGHT)) {
 		return;
 	}
-	for (int i = 0; i < slots.size(); i++) {
-		if (slots[i].frame->is_visible_in_tree() && slots[i].frame->get_global_rect().has_point(button->get_global_position())) {
-			_set_active(i);
+	if (!is_visible_in_tree() || get_window()->get_exclusive_child()) {
+		return;
+	}
+	const Point2 at = button->get_global_position();
+	// Topmost first.
+	for (int c = get_child_count() - 1; c >= 0; c--) {
+		StudioKimyaWindow *window = Object::cast_to<StudioKimyaWindow>(get_child(c));
+		if (window && window->is_visible() && window->get_global_rect().has_point(at)) {
+			const int index = _find_window(window);
+			if (index >= 0) {
+				_raise(index);
+			}
 			return;
 		}
 	}
@@ -467,26 +603,22 @@ void StudioKimyaDock::_notification(int p_what) {
 		if (!get_viewport()->is_connected("gui_focus_changed", focus)) {
 			get_viewport()->connect("gui_focus_changed", focus);
 		}
-	} else if (p_what == NOTIFICATION_DRAG_BEGIN) {
-		if (!_is_ours(get_viewport()->gui_get_drag_data(), page)) {
-			return;
-		}
-		dragging = true;
-		hover_slot = -1;
-		_apply(); // Empty slots show, as places to drop.
-		for (const Slot &slot : slots) {
-			slot.catcher->show();
-			slot.catcher->queue_redraw();
-		}
-	} else if (p_what == NOTIFICATION_DRAG_END && dragging) {
-		dragging = false;
-		for (const Slot &slot : slots) {
-			slot.catcher->hide();
-		}
+	} else if (p_what == NOTIFICATION_RESIZED) {
 		_apply();
+	} else if (p_what == NOTIFICATION_VISIBILITY_CHANGED && !is_visible_in_tree()) {
+		window_drag_end();
 	}
 }
 
 StudioKimyaDock::StudioKimyaDock() {
+	set_clip_contents(true);
+	set_v_size_flags(SIZE_EXPAND_FILL);
+	set_h_size_flags(SIZE_EXPAND_FILL);
+	set_custom_minimum_size(Size2(0, 420) * EDSCALE);
+	guides = memnew(Control);
+	guides->set_mouse_filter(MOUSE_FILTER_IGNORE);
+	guides->connect(SceneStringName(draw), callable_mp(this, &StudioKimyaDock::_draw_guides));
+	add_child(guides);
+	guides->set_anchors_and_offsets_preset(PRESET_FULL_RECT);
 	set_process_input(true);
 }

@@ -1363,3 +1363,24 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - **Autosave:** `res://data/.autosave/` with a manifest, recovery prompt, cleared by Save All (`studio_kimya_project.{h,cpp}`, `studio_editor_plugin.{h,cpp}`).
 - **VideoPlane:** Match Video Resolution and Frame Camera in Front of Video.
 - **To check after building:** drag each panel to swap and to stack, restart the editor, Reset Layout; drag while a panel is hidden; narrow and widen the viewer for the HUD; edit without saving, wait a minute, kill the editor, reopen and try Restore and Discard; frame a video plane under a Transform node and check position and aim.
+
+## Kimya Phase 8D: workspace, lights, video and curves (2026-12-15, syntax-checked with cl /Zs, not built with scons)
+
+- **Workspace:** `studio_kimya_dock.{h,cpp}` rewritten as free sub-windows with snapping (layout schema 2); tab stacking and drag-to-swap are gone. Nodes and Timeline use it.
+- **Fullscreen and keys:** F fullscreen preview on Nodes and Timeline; frame selection moved to G.
+- **Toolbars:** Save Shot and the mode buttons removed from Nodes; Studio menu in the top bar; key buttons on the Tracks header; new margin HUD.
+- **Viewer:** the cursor returns to where a right-button look started.
+- **VideoPlane:** Affected by Lights & Shadows (`shaded`, on for new planes).
+- **Lights:** Lights submenu, wireframes, god rays for omni and spot (scene and prop builders unchanged).
+- **Curves:** multi-select, box select, group move and delete, wheel zoom, middle-drag pan.
+- **To check after building:** move, resize, shade, maximize and snap each window, restart, Reset Layout; F / Esc on both pages, switching tabs after; open each Studio menu item; right-click look and release; a lit, keyed and half-opaque VideoPlane under a spot light; spot and omni god rays with animated range and angle; Shift-click, box, group drag, Delete, Ctrl+Z and zoom in Curves.
+
+## Kimya: ImagePlane and ImageOverlay (2026-12-15, written, not compiled)
+
+- **ImagePlane** (`image_plane`): a picture on a quad. `texture_path` (Browse... copies outside files into `res://assets/imported/`), Match Image Resolution (`width_m` / `height_m` = pixels / 1000), `pivot`, `billboard_mode`, `double_sided`, `shaded`, `alpha_cut` (`discard` = alpha scissor shadows), `filter_nearest`, `flip_h`, `flip_v`; keyable `opacity`, `tint`, `emission_color`, `emission_energy` (0..8). Picking, gizmos and Frame Camera in Front of Image (shared with VideoPlane through `_frame_camera_on_plane`). Schema in KIMYA_SPEC.md, "ImagePlane and ImageOverlay".
+- **ImageOverlay** (`image_overlay`): a flat picture in the frame, a CanvasLayer like the text overlays (`is_overlay_type` now includes it). `fit_mode`, `offset_px`, `scale`, `rotation_deg`, `filter_nearest`, `z_order`, keyable `opacity` and `tint`. Same frame logic as the text overlays (`kimya_frame` meta); Deliver is unchanged.
+- **Menus:** + Add Node and the graph's right-click menu now have Media (Video Plane, Image Plane) and Overlays (Dialogue Box, Balloon, Subtitle, Image Overlay) submenus.
+- **Drops:** images on Nodes make an ImagePlane sized to the picture's shape, copied to `res://assets/imported/`; `import_media` has a subfolder argument and there is `is_image_file`.
+- **Files:** `studio_kimya_graph.{h,cpp}` (also `get_image_size`, self-test cases), `studio_kimya_nodes_page.{h,cpp}`, `studio_kimya_project.{h,cpp}`, KIMYA_SPEC.md, STEP_LOG.md.
+- **Decisions:** `width_m` and `height_m` are stored (and keyable) so the ratio survives before a texture loads; a blended lit plane casts no shadow; `pixel_size` and `offset_px` count a 1080-line frame, like the text overlays' design height.
+- **To check after building (scons not run):** add each node from both menus; Browse... with an outside file; Match Image Resolution on a non-16:9 picture; keys and Curves on opacity, tint, emission; discard shadows from a lit cut-out; billboard modes and bottom_center; flips; click-select and gizmos; right-click Frame Camera in Front of Image; each fit mode, offset, scale, rotation and z order in the viewer and in a Deliver render; drop png, jpg, jpeg, webp on the viewport and the graph; an old shot with an Asset image still loads; the debug self-test prints no failure.

@@ -391,6 +391,8 @@ bool StudioKimyaVideoPlane::open(const String &p_path, bool p_shaded, bool p_chr
 	standard->set_billboard_mode(p_billboard == "enabled" ? BaseMaterial3D::BILLBOARD_ENABLED : (p_billboard == "fixed_y" ? BaseMaterial3D::BILLBOARD_FIXED_Y : BaseMaterial3D::BILLBOARD_DISABLED));
 	standard->set_flag(BaseMaterial3D::FLAG_BILLBOARD_KEEP_SCALE, true);
 	set_material_override(standard);
+	// Unshaded planes are a flat picture: no light on them and no shadow from them.
+	set_cast_shadows_setting(p_shaded ? SHADOW_CASTING_SETTING_DOUBLE_SIDED : SHADOW_CASTING_SETTING_OFF);
 	if (p_chroma_key) {
 		Ref<Shader> shader;
 		shader.instantiate();
@@ -431,7 +433,9 @@ void StudioKimyaVideoPlane::set_look(double p_width_m, double p_opacity, const C
 	} else {
 		standard->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, texture);
 		standard->set_albedo(video.is_open() ? Color(1, 1, 1, opacity) : Color(0.15, 0.15, 0.2, opacity));
-		standard->set_transparency(opacity < 1.0f ? BaseMaterial3D::TRANSPARENCY_ALPHA : BaseMaterial3D::TRANSPARENCY_DISABLED);
+		// The depth pre-pass lets a see-through lit plane still cast its shadow.
+		const bool lit = standard->get_shading_mode() != BaseMaterial3D::SHADING_MODE_UNSHADED;
+		standard->set_transparency(opacity < 1.0f ? (lit ? BaseMaterial3D::TRANSPARENCY_ALPHA_DEPTH_PRE_PASS : BaseMaterial3D::TRANSPARENCY_ALPHA) : BaseMaterial3D::TRANSPARENCY_DISABLED);
 	}
 }
 
@@ -597,8 +601,8 @@ void StudioKimyaVideoTrimDialog::_loop_toggled(bool p_pressed) {
 	_set_value("loop", p_pressed);
 }
 
-void StudioKimyaVideoTrimDialog::_unshaded_toggled(bool p_pressed) {
-	_set_value("shaded", !p_pressed);
+void StudioKimyaVideoTrimDialog::_lit_toggled(bool p_pressed) {
+	_set_value("shaded", p_pressed);
 }
 
 void StudioKimyaVideoTrimDialog::_billboard_selected(int p_index) {
@@ -618,7 +622,7 @@ void StudioKimyaVideoTrimDialog::open_for(const Dictionary &p_values, double p_s
 	loop_check->set_pressed_no_signal(values.get("loop", false));
 	width_spin->set_value_no_signal(values.get("width_m", 4.0));
 	opacity_spin->set_value_no_signal(values.get("opacity", 1.0));
-	unshaded_check->set_pressed_no_signal(!bool(values.get("shaded", false)));
+	lit_check->set_pressed_no_signal(bool(values.get("shaded", false)));
 	for (int i = 0; i < billboard_option->get_item_count(); i++) {
 		if (String(billboard_option->get_item_metadata(i)) == String(values.get("billboard", "disabled"))) {
 			billboard_option->select(i);
@@ -763,8 +767,10 @@ StudioKimyaVideoTrimDialog::StudioKimyaVideoTrimDialog() {
 	VBoxContainer *appearance = _section(box, TTR("Appearance"));
 	opacity_spin = _spin(0, 1, 0.01);
 	_row(appearance, TTR("Opacity"), opacity_spin);
-	unshaded_check = memnew(CheckBox);
-	_row(appearance, TTR("Unshaded"), unshaded_check);
+	lit_check = memnew(CheckBox);
+	lit_check->set_text(TTR("Affected by Lights & Shadows"));
+	lit_check->set_tooltip_text(TTR("On: scene lights fall on the plane and it casts and receives shadows. Off: the video shows as it is."));
+	appearance->add_child(lit_check);
 
 	in_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioKimyaVideoTrimDialog::_number_changed).bind(String("in_offset_sec")));
 	entry_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioKimyaVideoTrimDialog::_number_changed).bind(String("start_time_sec")));
@@ -772,6 +778,6 @@ StudioKimyaVideoTrimDialog::StudioKimyaVideoTrimDialog() {
 	width_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioKimyaVideoTrimDialog::_number_changed).bind(String("width_m")));
 	opacity_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioKimyaVideoTrimDialog::_number_changed).bind(String("opacity")));
 	loop_check->connect(SceneStringName(toggled), callable_mp(this, &StudioKimyaVideoTrimDialog::_loop_toggled));
-	unshaded_check->connect(SceneStringName(toggled), callable_mp(this, &StudioKimyaVideoTrimDialog::_unshaded_toggled));
+	lit_check->connect(SceneStringName(toggled), callable_mp(this, &StudioKimyaVideoTrimDialog::_lit_toggled));
 	billboard_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioKimyaVideoTrimDialog::_billboard_selected));
 }
