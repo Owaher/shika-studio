@@ -43,10 +43,6 @@ static constexpr real_t BORDER = 5; // Resize border, in unscaled pixels.
 static constexpr real_t CORNER = 14; // Corner grab size.
 static constexpr real_t SNAP_DISTANCE = 12; // Magnetic snapping range.
 
-static Color _focus_blue() {
-	return Color(0.27, 0.58, 1.0);
-}
-
 // ---------------------------------------------------------------------------
 // StudioDockWindow
 
@@ -60,9 +56,6 @@ StudioDockWindow::StudioDockWindow() {
 	frame_style->set_border_color(Color(0.32, 0.34, 0.4));
 	frame_style->set_border_width_all(Math::round(1 * EDSCALE));
 	frame_style->set_corner_radius_all(Math::round(3 * EDSCALE));
-	frame_style_focused = frame_style->duplicate();
-	frame_style_focused->set_border_color(_focus_blue());
-	frame_style_focused->set_border_width_all(Math::round(2 * EDSCALE));
 
 	inner = memnew(VBoxContainer);
 	inner->add_theme_constant_override("separation", 0);
@@ -113,9 +106,9 @@ void StudioDockWindow::_notification(int p_what) {
 		} break;
 		case NOTIFICATION_DRAW: {
 			const Size2 size = get_size();
-			draw_style_box(focused ? frame_style_focused : frame_style, Rect2(Point2(), size));
-			const real_t b = Math::round((focused ? 2 : 1) * EDSCALE);
-			draw_rect(Rect2(b, b, size.x - 2 * b, _header_height() + (BORDER * EDSCALE - b)), focused ? Color(0.16, 0.26, 0.42) : Color(0.17, 0.18, 0.23));
+			draw_style_box(frame_style, Rect2(Point2(), size)); // Active or not: one dark border.
+			const real_t b = Math::round(EDSCALE);
+			draw_rect(Rect2(b, b, size.x - 2 * b, _header_height() + (BORDER * EDSCALE - b)), Color(0.17, 0.18, 0.23));
 		} break;
 	}
 }

@@ -1432,4 +1432,14 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - Smoke test: `_check_lifelike_lighting()`, `_check_glb_node_path()`. Not run (no scons, no Godot run in this pass).
 - Part A (rm_server_rack drag lag and mouse fallback) is untouched on purpose; the investigation and A/B test plan are in the session notes.
 - Next: user compiles (scons), runs `smoke_cli.gd` on a scratch copy of the RM project, then checks the new rows and presets, Split GLB on a multi-node model, F5 / F6 in Studio, a scaled Player Spawn in the Play tab and the game, and the Play canvas focus ring.
+<<<<<<< HEAD
+>>>>>>> origin/main
+=======
+
+## Freezes, cursor restore, shortcuts and curated Split GLB (C++ not compiled yet)
+- Prop and model caches in `StudioPropBuilder` and `prop_builder.gd`; in-place gizmo drags with one rebuild on release; gizmo end-on, lost-release and off-grid fixes.
+- Right-click flight restores the cursor; Escape and focus loss end it. Backtick hides the floor grid. F5 / F6 moved to `StudioEditorPlugin::shortcut_input`. Dock windows lose the blue focus border.
+- New `studio_split_dialog.{h,cpp}`; Prop Library multi-select Delete and Manage / Delete by Source GLB.
+- Smoke test: `_check_prop_cache()`.
+- Next: compile (scons), run `smoke_cli.gd` on a scratch copy of the RM project, then try: opening and dragging in a big scene, right-click in docked and floating panels, backtick, F5 / F6, and Split GLB on a large pack (whole-pack click, filters, more than 50 saved, bulk delete).
 >>>>>>> origin/main

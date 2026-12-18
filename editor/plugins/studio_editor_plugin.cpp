@@ -65,6 +65,7 @@
 #include "editor/plugins/studio_raw_assets_page.h" // Kimya
 #include "editor/plugins/studio_play_page.h"
 #include "editor/plugins/studio_problem_checker.h"
+#include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_scene3d_editor.h"
 #include "editor/plugins/studio_search.h"
 #include "editor/plugins/studio_ui_fx.h"
@@ -80,6 +81,7 @@
 #include "scene/gui/menu_bar.h"
 #include "scene/gui/popup.h"
 #include "scene/gui/button.h"
+#include "scene/main/viewport.h"
 #include "scene/gui/control.h"
 #include "scene/gui/dialogs.h"
 #include "scene/gui/grid_container.h"
@@ -972,18 +974,29 @@ void StudioEditorPlugin::_main_gui_input(const Ref<InputEvent> &p_event) {
 	} else if (key.is_valid() && key->is_pressed() && !key->is_echo() && key->is_command_or_control_pressed() && !key->is_shift_pressed() && !key->is_alt_pressed() && key->get_keycode() == Key::F) {
 		search->focus_search();
 		main_vbox->accept_event();
-	} else if (key.is_valid() && key->is_pressed() && !key->is_echo() && studio_active && !(pin_bars_check && pin_bars_check->is_pressed()) && !key->is_command_or_control_pressed() && !key->is_shift_pressed() && !key->is_alt_pressed() && !key->is_meta_pressed() && (key->get_keycode() == Key::F5 || key->get_keycode() == Key::F6)) {
-		// The editor's own run bar is hidden while the Studio has the screen, and hidden buttons don't get
-		// their shortcuts. F5 runs the project (its Title Menu), F6 the current scene, as the run bar would.
-		EditorRunBar *run_bar = EditorRunBar::get_singleton();
-		if (run_bar) {
-			if (key->get_keycode() == Key::F5) {
-				run_bar->play_main_scene();
-			} else {
-				run_bar->play_current_scene();
-			}
-			main_vbox->accept_event();
-		}
+	}
+}
+
+// The editor's own run bar is hidden while the Studio has the screen, and hidden buttons don't get their
+// shortcuts. F5 runs the project (its Title Menu), F6 the current scene, as the run bar would. Handled here
+// rather than in _main_gui_input() so it works whatever has focus, or when nothing does.
+void StudioEditorPlugin::shortcut_input(const Ref<InputEvent> &p_event) {
+	const Ref<InputEventKey> key = p_event;
+	if (key.is_null() || !key->is_pressed() || key->is_echo() || !studio_active || (pin_bars_check && pin_bars_check->is_pressed())) {
+		return;
+	}
+	if (key->is_command_or_control_pressed() || key->is_shift_pressed() || key->is_alt_pressed() || key->is_meta_pressed() || (key->get_keycode() != Key::F5 && key->get_keycode() != Key::F6)) {
+		return;
+	}
+	EditorRunBar *run_bar = EditorRunBar::get_singleton();
+	if (!run_bar) {
+		return;
+	}
+	get_viewport()->set_input_as_handled();
+	if (key->get_keycode() == Key::F5) {
+		run_bar->play_main_scene();
+	} else {
+		run_bar->play_current_scene();
 	}
 }
 
@@ -1004,6 +1017,9 @@ void StudioEditorPlugin::_sfx_toggled(bool p_pressed) {
 
 StudioEditorPlugin::~StudioEditorPlugin() {
 	StudioUiFx::shutdown(); // Frees the synthesised sounds before the engine shuts down.
+	// The same for the prop builder's caches, which hold scenes and dictionaries.
+	StudioPropBuilder::clear_prop_cache();
+	StudioPropBuilder::clear_model_cache();
 }
 
 // Kimya: Godot's own chrome: the scene tab strip, the main screen switcher, the run / play / movie buttons and the
@@ -1806,6 +1822,7 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	save_all_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEditorPlugin::_save_all));
 	nav_bar->add_child(save_all_button);
 	main_vbox->connect(SceneStringName(gui_input), callable_mp(this, &StudioEditorPlugin::_main_gui_input));
+	set_process_shortcut_input(true);
 
 	nav_bar->add_child(memnew(VSeparator));
 	studio_menu_button = memnew(MenuButton);

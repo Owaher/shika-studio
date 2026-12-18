@@ -723,6 +723,10 @@ AABB StudioScene3DEditor::_object_bounds(const Dictionary &p_object) const {
 	if (is_box_kind(String(p_object.get("kind", "")))) {
 		return object_local_bounds(p_object);
 	}
+	if (bounds_generation != StudioPropBuilder::get_cache_generation()) {
+		bounds_generation = StudioPropBuilder::get_cache_generation();
+		bounds_cache.clear(); // A prop changed on disk.
+	}
 	const String key = vformat("%s|%s|%s|%s|%s|%s|%d", String(p_object.get("kind", "")), String(p_object.get("prop_id", "")), String(p_object.get("texture_path", "")), vformat("%s/%s/%s", String(p_object.get("pixel_size", "")), String(p_object.get("media_hframes", "")), String(p_object.get("media_vframes", ""))), String(p_object.get("character_id", "")), uses_rpg_sheet(scene) ? "rpg" : "side", int64_t(p_object.get("prop", Variant()).hash()));
 	if (bounds_cache.has(key)) {
 		return bounds_cache[key];
@@ -810,6 +814,9 @@ void StudioScene3DEditor::_apply_outline_visibility() {
 	const bool show = outlines_enabled && !viewport_fullscreen;
 	if (selection_box) {
 		selection_box->set_visible(show);
+	}
+	if (viewport) {
+		viewport->set_grid_visible(show); // The floor grid and its axis lines.
 	}
 	if (viewport && viewport->get_prop()) {
 		_set_helpers_visible(viewport->get_prop(), show);
@@ -1373,7 +1380,83 @@ void StudioScene3DEditor::gizmo_set_state(const StudioGizmo3D::State &p_state) {
 			}
 		}
 	}
-	_after_edit(false);
+	// Moving one node per item, not rebuilding the world, keeps a drag smooth in a big scene. What depends on
+	// positions (shadows, god rays, resized volumes) catches up in gizmo_drag_end().
+	_sync_start();
+	_set_dirty(true);
+	_fill_fields();
+	_move_world_nodes();
+	drag_rebuild_pending = true;
+}
+
+static void _find_drag_nodes(Node *p_world, HashMap<String, Vector<Node3D *>> &r_nodes) {
+	for (int i = 0; p_world && i < p_world->get_child_count(); i++) {
+		Node3D *child = Object::cast_to<Node3D>(p_world->get_child(i));
+		if (child && child->has_meta(SNAME("studio_drag_key"))) {
+			r_nodes[String(child->get_meta(SNAME("studio_drag_key")))].push_back(child);
+		}
+	}
+}
+
+void StudioScene3DEditor::_move_world_nodes() {
+	Node3D *world = viewport->get_prop();
+	HashMap<String, Vector<Node3D *>> nodes;
+	_find_drag_nodes(world, nodes);
+	const auto place = [&](const String &p_key, const Transform3D &p_xf) {
+		if (const Vector<Node3D *> *found = nodes.getptr(p_key)) {
+			for (Node3D *node : *found) {
+				node->set_transform(p_xf);
+			}
+		}
+	};
+	const Array objects = _array("objects");
+	const auto place_object = [&](int p_index) {
+		const String key = "object:" + itos(p_index);
+		if (!nodes.has(key)) {
+			return;
+		}
+		const Dictionary object = objects[p_index];
+		Node3D *holder = nodes[key][0];
+		if (holder->has_meta(SNAME("studio_batch_node"))) {
+			editable_object_node(world, object); // A batched tile gets its own mesh first.
+		}
+		// A physics body can't be scaled, so its holder never is.
+		holder->set_transform(StudioPropBuilder::find_body(holder) ? item_transform(object) : object_transform(object));
+	};
+	for (const Vector2i &entry : selection) {
+		if (_is_locked(SelectionType(entry.x), entry.y)) {
+			continue;
+		}
+		const Dictionary item = _item(SelectionType(entry.x), entry.y);
+		if (item.is_empty()) {
+			continue;
+		}
+		if (entry.x == SEL_OBJECT) {
+			place_object(entry.y);
+		} else if (entry.x == SEL_LIGHT) {
+			place("light:" + itos(entry.y), item_transform(item));
+		} else if (entry.x == SEL_MARKER) {
+			place("marker:" + itos(entry.y), item_transform(item));
+		} else if (entry.x == SEL_CAMERA) {
+			place("camera", item_transform(item));
+		}
+	}
+	// Triggers that follow a moved object.
+	for (int i = 0; i < objects.size(); i++) {
+		const Dictionary object = objects[i];
+		if (String(object.get("kind", "")) == "trigger_3d" && !String(object.get("attach_to", "")).is_empty()) {
+			place_object(i);
+		}
+	}
+	_apply_camera_mode();
+	_update_selection_box();
+}
+
+void StudioScene3DEditor::gizmo_drag_end() {
+	if (drag_rebuild_pending) {
+		drag_rebuild_pending = false;
+		_rebuild_world();
+	}
 }
 
 void StudioScene3DEditor::gizmo_drag_begin() {

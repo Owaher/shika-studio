@@ -17,6 +17,7 @@ class Label;
 class LineEdit;
 class StudioDockCanvas;
 class StudioPropViewport;
+class StudioSplitDialog;
 class Tree;
 
 // Studio > Database > Prop Library (Milestone 1, see STUDIO_SPEC.md, "3D props"): the 3D props in
@@ -34,6 +35,7 @@ class StudioPropLibrary : public HBoxContainer {
 		PackedStringArray tags;
 		bool glb = false; // A bare .glb with no blueprint.
 		bool model = false; // A blueprint (.json) with a model_path.
+		String model_path;
 	};
 
 	Vector<Entry> entries;
@@ -78,22 +80,18 @@ class StudioPropLibrary : public HBoxContainer {
 	bool updating_blueprint = false;
 	LineEdit *node_path_edit = nullptr; // The blueprint's node_path: one node inside the model ("" is the whole model).
 
-	// Split GLB into Props (STUDIO_SPEC.md, "Split GLB into Props"): one blueprint per node of a model.
+	// Split GLB into Props (studio_split_dialog.h), and bulk cleanup of what it made.
 	Button *split_button = nullptr;
-	ConfirmationDialog *split_dialog = nullptr;
-	OptionButton *split_group_option = nullptr;
-	Label *split_notice = nullptr;
-	LineEdit *split_prefix_edit = nullptr;
-	OptionButton *split_pivot_option = nullptr;
-	CheckBox *split_collision_check = nullptr;
-	CheckBox *split_overwrite_check = nullptr;
-	Tree *split_tree = nullptr;
-	String split_model_path;
+	StudioSplitDialog *split_dialog = nullptr;
+	ConfirmationDialog *source_dialog = nullptr;
+	OptionButton *source_option = nullptr;
+	PackedStringArray pending_delete_paths; // A bulk delete waiting for its confirmation.
 
 	void _split_pressed();
-	void _split_fill();
-	void _split_set_all(bool p_checked);
-	void _split_confirmed();
+	void _split_done(const String &p_last_path, const String &p_status);
+	void _manage_source_pressed();
+	void _source_chosen();
+	void _item_multi_selected(int p_index, bool p_selected);
 
 	void _import_pressed();
 	void _import_file_selected(const String &p_path);

@@ -316,6 +316,7 @@ class StudioEditorPlugin : public EditorPlugin {
 
 protected:
 	void _notification(int p_what);
+	virtual void shortcut_input(const Ref<InputEvent> &p_event) override; // F5 / F6.
 
 public:
 	virtual String get_plugin_name() const override { return TTRC("Studio"); }

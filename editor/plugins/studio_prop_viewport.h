@@ -73,7 +73,7 @@ private:
 
 	void _update_camera();
 	void _start_fly();
-	void _stop_fly();
+	void _stop_fly(bool p_restore_cursor = true);
 	static bool _any_fly_key_pressed();
 	void _look(real_t p_yaw_delta, real_t p_pitch_delta);
 	void _viewport_gui_input(const Ref<InputEvent> &p_event);
