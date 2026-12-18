@@ -43,6 +43,7 @@ public:
 		virtual State gizmo_get_state() const = 0;
 		virtual void gizmo_set_state(const State &p_state) = 0;
 		virtual void gizmo_drag_begin() = 0; // Record an undo step.
+		virtual void gizmo_drag_end() {} // The button came up (or was lost), or the mode changed mid-drag.
 		virtual ~Host() {}
 	};
 
@@ -69,6 +70,7 @@ private:
 	real_t rotation_snap = 15.0;
 
 	void _rebuild();
+	void _end_drag();
 	void _refresh_colors();
 	real_t _scale_for(const Vector3 &p_center) const;
 	void _geometry(int p_handle, const State &p_state, real_t p_scale, Vector3 &r_origin, Vector3 &r_dir) const;

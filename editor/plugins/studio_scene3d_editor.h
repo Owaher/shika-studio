@@ -201,6 +201,8 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	Plane stroke_plane; // The floor, or the wall being built.
 	Dictionary stroke_tile; // The palette's tile fields.
 	mutable Dictionary bounds_cache; // Object bounds by prop / texture, cleared when the view is shown.
+	mutable uint64_t bounds_generation = 0; // StudioPropBuilder's cache generation bounds_cache was filled at.
+	bool drag_rebuild_pending = false; // A gizmo drag moved nodes in place: rebuild when it ends.
 
 	// Group gizmo drags: the selection as it was when the drag began.
 	Vector<Dictionary> group_start_items;
@@ -418,6 +420,7 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 
 	// World and selection.
 	void _rebuild_world();
+	void _move_world_nodes(); // Re-places the selected items' nodes without a rebuild.
 	Vector3 _weather_focus() const;
 	void _update_selection_box();
 	void _apply_camera_mode();
@@ -523,6 +526,7 @@ protected:
 	virtual StudioGizmo3D::State gizmo_get_state() const override;
 	virtual void gizmo_set_state(const StudioGizmo3D::State &p_state) override;
 	virtual void gizmo_drag_begin() override;
+	virtual void gizmo_drag_end() override;
 
 public:
 	// Opens p_path (asking before discarding edits). Search and the Problem Checker use this.

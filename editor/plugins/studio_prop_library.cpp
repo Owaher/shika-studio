@@ -5,6 +5,7 @@
 #include "core/io/file_access.h"
 #include "core/object/callable_mp.h"
 #include "core/os/os.h"
+#include "core/templates/hash_map.h"
 #include "editor/editor_node.h"
 #include "core/io/json.h"
 #include "core/io/resource_loader.h"
@@ -18,6 +19,7 @@
 #include "scene/gui/spin_box.h"
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_prop_viewport.h"
+#include "editor/plugins/studio_split_dialog.h"
 #include "editor/plugins/studio_dock_window.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/3d/node_3d.h"
@@ -53,6 +55,7 @@ void StudioPropLibrary::_refresh_entries() {
 			const Dictionary prop = StudioPropBuilder::read_prop(path);
 			entry.name = String(prop.get("name", path.get_file().get_basename()));
 			entry.model = StudioPropBuilder::is_model_prop(prop);
+			entry.model_path = String(prop.get("model_path", ""));
 			const Array tags = prop.get("tags", Array());
 			for (const Variant &tag : tags) {
 				entry.tags.push_back(String(tag));
@@ -136,6 +139,12 @@ void StudioPropLibrary::_item_selected(int p_index) {
 	current_path = list->get_item_metadata(p_index);
 	_show_current(true);
 	_update_buttons();
+}
+
+void StudioPropLibrary::_item_multi_selected(int p_index, bool p_selected) {
+	if (p_selected) {
+		_item_selected(p_index);
+	}
 }
 
 void StudioPropLibrary::_tag_toggled(bool p_pressed, const String &p_tag) {
@@ -257,16 +266,60 @@ void StudioPropLibrary::_duplicate_pressed() {
 }
 
 void StudioPropLibrary::_delete_pressed() {
+	const Vector<int> selected = list->get_selected_items();
+	if (selected.size() > 1) {
+		pending_delete_paths.clear();
+		int models = 0;
+		for (int index : selected) {
+			const String path = list->get_item_metadata(index);
+			if (path.get_extension().to_lower() == "glb") {
+				models++; // A model file is never deleted in bulk.
+			} else {
+				pending_delete_paths.push_back(path);
+			}
+		}
+		if (pending_delete_paths.is_empty()) {
+			status_label->set_text(TTR("Only model files are selected. Delete those one at a time."));
+			return;
+		}
+		String text = vformat(TTR("Delete %d blueprint(s)? The files are moved to the system trash; model files stay in the project. Scenes and maps that place them keep the names as text."), pending_delete_paths.size());
+		if (models > 0) {
+			text += "\n" + vformat(TTR("%d selected model file(s) are left alone."), models);
+		}
+		delete_dialog->set_text(text);
+		delete_dialog->popup_centered();
+		return;
+	}
 	const Entry *entry = _find_entry(current_path);
 	if (!entry) {
 		return;
 	}
+	pending_delete_paths.clear();
 	pending_delete_path = entry->path;
 	delete_dialog->set_text(vformat(entry->model ? TTR("Delete the blueprint %s? The file is moved to the system trash; the 3D model file itself stays in the project. Scenes and maps that place it keep the name as text.") : TTR("Delete %s? The file is moved to the system trash. Scenes and maps that place it keep the name as text."), entry->path));
 	delete_dialog->popup_centered();
 }
 
 void StudioPropLibrary::_delete_confirmed() {
+	if (!pending_delete_paths.is_empty()) {
+		// Bulk: trash only, never a permanent delete.
+		int failed = 0;
+		for (const String &target : pending_delete_paths) {
+			if (OS::get_singleton()->move_to_trash(ProjectSettings::get_singleton()->globalize_path(target)) != OK) {
+				failed++;
+			}
+		}
+		const int moved = pending_delete_paths.size() - failed;
+		pending_delete_paths.clear();
+		StudioPropBuilder::clear_prop_cache();
+		if (EditorFileSystem::get_singleton()) {
+			EditorFileSystem::get_singleton()->scan();
+		}
+		refresh();
+		_show_current(false);
+		status_label->set_text(vformat(TTR("Moved %d prop file(s) to the trash (%d failed)."), moved, failed));
+		return;
+	}
 	const String path = pending_delete_path;
 	pending_delete_path = String();
 	if (path.is_empty()) {
@@ -459,113 +512,52 @@ void StudioPropLibrary::_split_pressed() {
 	if (!entry || (!entry->glb && !entry->model)) {
 		return;
 	}
-	split_model_path = entry->glb ? entry->path : String(StudioPropBuilder::read_prop(entry->path).get("model_path", ""));
-	if (split_model_path.is_empty()) {
+	const String model_path = entry->glb ? entry->path : entry->model_path;
+	if (!model_path.is_empty()) {
+		split_dialog->open(model_path);
+	}
+}
+
+void StudioPropLibrary::_split_done(const String &p_last_path, const String &p_status) {
+	refresh(p_last_path.is_empty() ? current_path : p_last_path);
+	status_label->set_text(p_status);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Manage / Delete by Source GLB: every blueprint that points at one model file. The model is never touched.
+
+void StudioPropLibrary::_manage_source_pressed() {
+	HashMap<String, int> counts;
+	for (const Entry &entry : entries) {
+		if (entry.model && !entry.model_path.is_empty()) {
+			counts[entry.model_path] = counts.has(entry.model_path) ? counts[entry.model_path] + 1 : 1;
+		}
+	}
+	if (counts.is_empty()) {
+		status_label->set_text(TTR("No prop uses a 3D model yet."));
 		return;
 	}
-	_split_fill();
-	split_dialog->popup_centered(Size2(620, 520) * EDSCALE);
-}
-
-// One row per candidate node: [checked] node_path | prop ID | display name.
-void StudioPropLibrary::_split_fill() {
-	split_tree->clear();
-	TreeItem *root = split_tree->create_item();
-	const PackedStringArray paths = StudioPropBuilder::model_node_paths(split_model_path, split_group_option->get_selected() == 1);
-	const String prefix = StudioPropBuilder::slugify(split_prefix_edit->get_text());
-	PackedStringArray used;
-	for (const String &node_path : paths) {
-		String base = StudioPropBuilder::slugify(node_path.get_file());
-		if (base.is_empty()) {
-			base = "part";
-		}
-		String id = prefix.is_empty() ? base : prefix + "_" + base;
-		const String root_id = id;
-		for (int n = 2; used.has(id); n++) {
-			id = vformat("%s_%d", root_id, n);
-		}
-		used.push_back(id);
-		TreeItem *item = split_tree->create_item(root);
-		item->set_cell_mode(0, TreeItem::CELL_MODE_CHECK);
-		item->set_checked(0, true);
-		item->set_editable(0, true);
-		item->set_text(1, node_path);
-		item->set_editable(1, false);
-		item->set_text(2, id);
-		item->set_editable(2, true);
-		item->set_text(3, node_path.get_file().capitalize());
-		item->set_editable(3, true);
+	source_option->clear();
+	for (const KeyValue<String, int> &count : counts) {
+		source_option->add_item(vformat(TTR("%s  (%d props)"), count.key, count.value));
+		source_option->set_item_metadata(source_option->get_item_count() - 1, count.key);
 	}
-	// A single fused mesh has nothing to split apart.
-	const bool splittable = paths.size() > 1;
-	split_notice->set_text(splittable ? vformat(TTR("%d nodes found. Each checked row becomes a prop that points at the same model file."), paths.size()) : vformat(TTR("This model has %d node(s) in this grouping, so there is nothing to split (a single fused mesh)."), paths.size()));
-	split_dialog->get_ok_button()->set_disabled(!splittable);
+	source_dialog->popup_centered(Size2(520, 120) * EDSCALE);
 }
 
-void StudioPropLibrary::_split_set_all(bool p_checked) {
-	TreeItem *root = split_tree->get_root();
-	for (TreeItem *item = root ? root->get_first_child() : nullptr; item; item = item->get_next()) {
-		item->set_checked(0, p_checked);
+void StudioPropLibrary::_source_chosen() {
+	const String source = source_option->get_selected_metadata();
+	pending_delete_paths.clear();
+	for (const Entry &entry : entries) {
+		if (entry.model && entry.model_path == source) {
+			pending_delete_paths.push_back(entry.path);
+		}
 	}
-}
-
-void StudioPropLibrary::_split_confirmed() {
-	TreeItem *root = split_tree->get_root();
-	if (!root || split_model_path.is_empty()) {
+	if (pending_delete_paths.is_empty()) {
 		return;
 	}
-	int written = 0;
-	int skipped = 0;
-	String last_path;
-	for (TreeItem *item = root->get_first_child(); item; item = item->get_next()) {
-		if (!item->is_checked(0)) {
-			continue;
-		}
-		const String id = StudioPropBuilder::slugify(item->get_text(2));
-		if (id.is_empty()) {
-			skipped++;
-			continue;
-		}
-		const String path = StudioPropBuilder::path_for_id(id);
-		const String resolved = StudioPropBuilder::resolve_prop_id(id);
-		// An ID another file already owns is never overwritten; this folder's own file only when asked.
-		if ((!resolved.is_empty() && resolved != path) || (FileAccess::exists(path) && !split_overwrite_check->is_pressed())) {
-			skipped++;
-			continue;
-		}
-		const String node_path = item->get_text(1);
-		String display_name = item->get_text(3).strip_edges();
-		if (display_name.is_empty()) {
-			display_name = id.capitalize();
-		}
-		Dictionary prop = StudioPropBuilder::make_model_prop(id, display_name, split_model_path);
-		prop["node_path"] = node_path;
-		prop["pivot_preset"] = StudioPropBuilder::get_pivot_presets()[MAX(split_pivot_option->get_selected(), 0)];
-		prop["has_collision"] = split_collision_check->is_pressed();
-		const AABB bounds = StudioPropBuilder::model_bounds(split_model_path, Dictionary(), node_path);
-		Dictionary box;
-		Array box_position;
-		Array box_size;
-		for (int axis = 0; axis < 3; axis++) {
-			box_position.push_back(bounds.position[axis]);
-			box_size.push_back(bounds.size[axis]);
-		}
-		box["position"] = box_position;
-		box["size"] = box_size;
-		prop["model_aabb"] = box;
-		const Error err = StudioPropBuilder::write_prop(path, StudioPropBuilder::normalize(prop));
-		if (err != OK) {
-			EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't write %s (error %d)."), path, err));
-			return;
-		}
-		if (EditorFileSystem::get_singleton()) {
-			EditorFileSystem::get_singleton()->update_file(path);
-		}
-		last_path = path;
-		written++;
-	}
-	refresh(last_path.is_empty() ? current_path : last_path);
-	status_label->set_text(vformat(TTR("Split into %d props (%d skipped)."), written, skipped));
+	delete_dialog->set_text(vformat(TTR("Delete %d blueprint(s) made from %s? The files are moved to the system trash; the model file stays in the project. Scenes and maps that place them keep the names as text."), pending_delete_paths.size(), source));
+	delete_dialog->popup_centered();
 }
 
 HBoxContainer *StudioPropLibrary::_make_vec3_row(const String &p_label, SpinBox **r_spins, double p_min, double p_max, double p_step, bool p_is_scale) {
@@ -794,72 +786,21 @@ StudioPropLibrary::StudioPropLibrary() {
 	split_button->connect(SceneStringName(pressed), callable_mp(this, &StudioPropLibrary::_split_pressed));
 	left->add_child(split_button);
 
-	split_dialog = memnew(ConfirmationDialog);
-	split_dialog->set_title(TTRC("Split GLB into Props"));
-	split_dialog->set_ok_button_text(TTRC("Create Props"));
-	split_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioPropLibrary::_split_confirmed));
-	VBoxContainer *split_box = memnew(VBoxContainer);
-	split_dialog->add_child(split_box);
-	HBoxContainer *split_group_row = memnew(HBoxContainer);
-	split_box->add_child(split_group_row);
-	Label *split_group_label = memnew(Label);
-	split_group_label->set_text(TTRC("Group by"));
-	split_group_row->add_child(split_group_label);
-	split_group_option = memnew(OptionButton);
-	split_group_option->add_item(TTRC("Top-level children"));
-	split_group_option->add_item(TTRC("Individual MeshInstance3D nodes"));
-	split_group_option->set_h_size_flags(SIZE_EXPAND_FILL);
-	split_group_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioPropLibrary::_split_fill).unbind(1));
-	split_group_row->add_child(split_group_option);
-	split_prefix_edit = memnew(LineEdit);
-	split_prefix_edit->set_placeholder(TTRC("ID prefix (optional)"));
-	split_prefix_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioPropLibrary::_split_fill).unbind(1));
-	split_box->add_child(split_prefix_edit);
-	split_notice = memnew(Label);
-	split_notice->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-	split_box->add_child(split_notice);
-	HBoxContainer *split_select_row = memnew(HBoxContainer);
-	split_box->add_child(split_select_row);
-	Button *split_all = memnew(Button);
-	split_all->set_text(TTRC("Select All"));
-	split_all->connect(SceneStringName(pressed), callable_mp(this, &StudioPropLibrary::_split_set_all).bind(true));
-	split_select_row->add_child(split_all);
-	Button *split_none = memnew(Button);
-	split_none->set_text(TTRC("Select None"));
-	split_none->connect(SceneStringName(pressed), callable_mp(this, &StudioPropLibrary::_split_set_all).bind(false));
-	split_select_row->add_child(split_none);
-	split_tree = memnew(Tree);
-	split_tree->set_columns(4);
-	split_tree->set_column_titles_visible(true);
-	split_tree->set_hide_root(true);
-	split_tree->set_column_title(0, TTRC("Use"));
-	split_tree->set_column_title(1, TTRC("node_path"));
-	split_tree->set_column_title(2, TTRC("Prop ID"));
-	split_tree->set_column_title(3, TTRC("Display Name"));
-	split_tree->set_column_expand(0, false);
-	split_tree->set_column_custom_minimum_width(0, 48 * EDSCALE);
-	split_tree->set_column_expand_ratio(1, 3);
-	split_tree->set_column_expand_ratio(2, 3);
-	split_tree->set_column_expand_ratio(3, 3);
-	split_tree->set_v_size_flags(SIZE_EXPAND_FILL);
-	split_tree->set_custom_minimum_size(Size2(0, 240) * EDSCALE);
-	split_box->add_child(split_tree);
-	HBoxContainer *split_options_row = memnew(HBoxContainer);
-	split_box->add_child(split_options_row);
-	split_pivot_option = memnew(OptionButton);
-	split_pivot_option->add_item(TTRC("Bottom-Center"));
-	split_pivot_option->add_item(TTRC("Center"));
-	split_pivot_option->add_item(TTRC("Back-Center"));
-	split_options_row->add_child(split_pivot_option);
-	split_collision_check = memnew(CheckBox);
-	split_collision_check->set_text(TTRC("Collision"));
-	split_collision_check->set_pressed(true);
-	split_options_row->add_child(split_collision_check);
-	split_overwrite_check = memnew(CheckBox);
-	split_overwrite_check->set_text(TTRC("Overwrite existing"));
-	split_overwrite_check->set_tooltip_text(TTRC("Off: a prop whose ID already exists in res://props is skipped."));
-	split_options_row->add_child(split_overwrite_check);
+	split_dialog = memnew(StudioSplitDialog);
+	split_dialog->set_done_callback(callable_mp(this, &StudioPropLibrary::_split_done));
 	add_child(split_dialog);
+	source_dialog = memnew(ConfirmationDialog);
+	source_dialog->set_title(TTRC("Manage / Delete by Source GLB"));
+	source_dialog->set_ok_button_text(TTRC("Delete Its Props..."));
+	StudioUI::style_delete_button(source_dialog->get_ok_button());
+	source_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioPropLibrary::_source_chosen));
+	source_option = memnew(OptionButton);
+	source_dialog->add_child(source_option);
+	add_child(source_dialog);
+	Button *source_button = memnew(Button);
+	source_button->set_text(TTRC("Manage / Delete by Source GLB..."));
+	source_button->connect(SceneStringName(pressed), callable_mp(this, &StudioPropLibrary::_manage_source_pressed));
+	left->add_child(source_button);
 
 	search_edit = memnew(LineEdit);
 	search_edit->set_placeholder(TTRC("Search props"));
@@ -870,7 +811,8 @@ StudioPropLibrary::StudioPropLibrary() {
 	left->add_child(tag_box);
 	list = memnew(ItemList);
 	list->set_v_size_flags(SIZE_EXPAND_FILL);
-	list->connect(SceneStringName(item_selected), callable_mp(this, &StudioPropLibrary::_item_selected));
+	list->set_select_mode(ItemList::SELECT_MULTI); // Ctrl / Shift for bulk Delete.
+	list->connect("multi_selected", callable_mp(this, &StudioPropLibrary::_item_multi_selected));
 	left->add_child(list);
 	status_label = memnew(Label);
 	status_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);

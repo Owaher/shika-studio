@@ -61,7 +61,11 @@ Dictionary normalize(const Variant &p_data);
 // Lowercase a-z, 0-9 and _ only (other runs become one _, ends trimmed).
 String slugify(const String &p_text);
 String path_for_id(const String &p_id);
-Dictionary read_prop(const String &p_path); // Normalized, or empty when unreadable or not a prop.
+Dictionary read_prop(const String &p_path); // Normalized, or empty when unreadable or not a prop. Cached.
+// Forgets every parsed file and the ID index. The plugin also calls it on shutdown, with clear_model_cache().
+void clear_prop_cache();
+// Grows whenever a cached prop is rewritten, reparsed or forgotten, for caches built on top of this one.
+uint64_t get_cache_generation();
 Error write_prop(const String &p_path, const Dictionary &p_prop);
 // Every res://props/*.json that is a prop, then every *.glb (nested folders included), sorted.
 PackedStringArray list_prop_files();

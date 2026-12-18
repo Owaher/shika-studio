@@ -71,9 +71,9 @@ void StudioGizmo3D::_rebuild() {
 		root->remove_child(child);
 		child->queue_free();
 	}
+	_end_drag();
 	handles.clear();
 	hover_handle = -1;
-	drag_handle = -1;
 
 	const bool paired = mode == MODE_SCALE || mode == MODE_FACE; // A handle at each end of each axis.
 	const int count = mode == MODE_SELECT ? 0 : (paired ? 6 : 3);
@@ -142,6 +142,14 @@ void StudioGizmo3D::_rebuild() {
 		}
 		handles.push_back(handle);
 	}
+}
+
+void StudioGizmo3D::_end_drag() {
+	if (drag_handle < 0) {
+		return;
+	}
+	drag_handle = -1;
+	host->gizmo_drag_end();
 }
 
 void StudioGizmo3D::_refresh_colors() {
@@ -236,15 +244,24 @@ int StudioGizmo3D::_pick(const Point2 &p_pos, const State &p_state) const {
 	return best;
 }
 
+// An axis seen almost end-on gives no usable distance along it: a small mouse move would fling the item.
+static bool _axis_end_on(const Vector3 &p_axis, const Vector3 &p_ray_dir) {
+	const real_t along = p_axis.dot(p_ray_dir);
+	return 1.0 - along * along < 0.005;
+}
+
 void StudioGizmo3D::_begin(int p_handle, const Point2 &p_pos, const State &p_state) {
-	host->gizmo_drag_begin();
-	drag_start = p_state;
-	drag_handle = p_handle;
 	const Vector3 ray_origin = viewport->get_ray_origin(p_pos);
 	const Vector3 ray_dir = viewport->get_ray_direction(p_pos);
 	Vector3 origin;
 	Vector3 dir;
 	_geometry(p_handle, p_state, _scale_for(p_state.position), origin, dir);
+	if (mode != MODE_ROTATE && _axis_end_on(dir, ray_dir)) {
+		return;
+	}
+	host->gizmo_drag_begin();
+	drag_start = p_state;
+	drag_handle = p_handle;
 	drag_vector0 = dir;
 	drag_t0 = 0.0;
 	if (mode == MODE_ROTATE) {
@@ -279,10 +296,14 @@ void StudioGizmo3D::_drag(const Point2 &p_pos, bool p_symmetric, bool p_uniform)
 	const Vector3 ray_dir = viewport->get_ray_direction(p_pos);
 	const int axis = handles[drag_handle].axis;
 	State state = drag_start;
+	if (mode != MODE_ROTATE && _axis_end_on(drag_vector0, ray_dir)) {
+		return; // Keep the last value until the view is usable again.
+	}
 
 	if (mode == MODE_MOVE) {
 		const real_t delta = _gizmo_line_param(ray_origin, ray_dir, drag_start.position, drag_vector0) - drag_t0;
-		state.position[axis] = Math::snapped(drag_start.position[axis] + delta, grid_snap);
+		// The movement snaps, not the position: an off-grid item doesn't jump on the first mouse move.
+		state.position[axis] = drag_start.position[axis] + Math::snapped(delta, grid_snap);
 	} else if (mode == MODE_SCALE) {
 		// The dragged edge lands on a grid line measured along the handle. The opposite edge stays, or with Alt
 		// the centre stays and both edges move.
@@ -360,7 +381,7 @@ bool StudioGizmo3D::handle_button(const Ref<InputEventMouseButton> &p_event) {
 		return true;
 	}
 	if (drag_handle >= 0) {
-		drag_handle = -1;
+		_end_drag();
 		_refresh_colors();
 		return true;
 	}
@@ -371,8 +392,10 @@ bool StudioGizmo3D::handle_motion(const Ref<InputEventMouseMotion> &p_event) {
 	if (drag_handle >= 0) {
 		if (p_event->get_button_mask().has_flag(MouseButtonMask::LEFT)) {
 			_drag(p_event->get_position(), p_event->is_alt_pressed(), p_event->is_shift_pressed());
+			return true;
 		}
-		return true;
+		_end_drag(); // The release went somewhere else.
+		_refresh_colors();
 	}
 	const int handle = _pick(p_event->get_position(), host->gizmo_get_state());
 	if (handle != hover_handle) {

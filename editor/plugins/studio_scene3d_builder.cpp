@@ -1681,6 +1681,7 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 		const String light_name = String(data["name"]);
 		light->set_name(light_name.is_empty() ? type : light_name);
 		light->set_meta(SNAME("studio_light_id"), String(data.get("id", "")));
+		light->set_meta(SNAME("studio_drag_key"), "light:" + itos(i)); // The editor moves these alone while dragging.
 		light->set_transform(item_transform(data));
 		light->set_color(Color::html(String(data["color"])));
 		light->set_param(Light3D::PARAM_ENERGY, double(data["energy"]));
@@ -1705,7 +1706,9 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 				_line(lines, Vector3(), Vector3(0, 0, -1.2), icon); // Pointing direction (-Z).
 			}
 			lines->surface_end();
-			root->add_child(_make_lines(item_transform(data), lines));
+			Node3D *helper = _make_lines(item_transform(data), lines);
+			helper->set_meta(SNAME("studio_drag_key"), "light:" + itos(i));
+			root->add_child(helper);
 		}
 	}
 
@@ -1739,6 +1742,7 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 	Vector<Node3D *> holders;
 	for (int i = 0; i < objects.size(); i++) {
 		Node3D *holder = _build_object(objects[i], p_options.editor, scene, batched.has(i), p_options.physics, static_bodies);
+		holder->set_meta(SNAME("studio_drag_key"), "object:" + itos(i));
 		holders.push_back(holder);
 		root->add_child(holder);
 	}
@@ -1792,7 +1796,9 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 			lines->surface_begin(Mesh::PRIMITIVE_LINES);
 			_camera_lines(lines, double(marker.get("fov", 30.0)), Color(1.0, 0.8, 0.2), 1.2, 0.25);
 			lines->surface_end();
-			root->add_child(_make_lines(item_transform(marker), lines));
+			Node3D *helper = _make_lines(item_transform(marker), lines);
+			helper->set_meta(SNAME("studio_drag_key"), "marker:" + itos(i));
+			root->add_child(helper);
 		}
 		if (p_options.show_camera) {
 			Ref<ImmediateMesh> lines;
@@ -1800,7 +1806,9 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 			lines->surface_begin(Mesh::PRIMITIVE_LINES);
 			_camera_lines(lines, double(camera_data.get("fov", 30.0)), Color(0.3, 0.9, 1.0), 3.0, 0.4);
 			lines->surface_end();
-			root->add_child(_make_lines(item_transform(camera_data), lines));
+			Node3D *helper = _make_lines(item_transform(camera_data), lines);
+			helper->set_meta(SNAME("studio_drag_key"), "camera");
+			root->add_child(helper);
 		}
 	}
 	return root;

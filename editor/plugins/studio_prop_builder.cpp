@@ -420,16 +420,51 @@ Dictionary StudioPropBuilder::normalize(const Variant &p_data) {
 	return prop;
 }
 
+// Prop lookups are cached: a split model pack can leave thousands of files in props/, and a scene asks for
+// the same few of them on every build. Parsed files are keyed by path and checked against their modified time;
+// the ID index is filled by every list_prop_files() scan and extended by write_prop().
+struct _PropFileEntry {
+	uint64_t modified = 0;
+	Dictionary prop; // Empty: the file isn't a prop.
+};
+static HashMap<String, _PropFileEntry> _prop_files;
+static HashMap<String, String> _prop_index; // ID -> path.
+static bool _prop_index_valid = false;
+static uint64_t _prop_generation = 0;
+
+uint64_t StudioPropBuilder::get_cache_generation() {
+	return _prop_generation;
+}
+
+void StudioPropBuilder::clear_prop_cache() {
+	_prop_files.clear();
+	_prop_index.clear();
+	_prop_index_valid = false;
+	_prop_generation++;
+}
+
 Dictionary StudioPropBuilder::read_prop(const String &p_path) {
 	if (!FileAccess::exists(p_path)) {
+		_prop_files.erase(p_path);
 		return Dictionary();
+	}
+	const uint64_t modified = FileAccess::get_modified_time(p_path);
+	const HashMap<String, _PropFileEntry>::Iterator cached = _prop_files.find(p_path);
+	if (cached && cached->value.modified == modified) {
+		return cached->value.prop.duplicate(true); // Callers edit what they get.
+	}
+	if (cached) {
+		_prop_generation++; // Edited outside the Studio.
 	}
 	Ref<JSON> json;
 	json.instantiate();
-	if (json->parse(FileAccess::get_file_as_string(p_path)) != OK) {
-		return Dictionary();
+	_PropFileEntry entry;
+	entry.modified = modified;
+	if (json->parse(FileAccess::get_file_as_string(p_path)) == OK) {
+		entry.prop = normalize(json->get_data());
 	}
-	return normalize(json->get_data());
+	_prop_files[p_path] = entry;
+	return entry.prop.duplicate(true);
 }
 
 Error StudioPropBuilder::write_prop(const String &p_path, const Dictionary &p_prop) {
@@ -442,8 +477,13 @@ Error StudioPropBuilder::write_prop(const String &p_path, const Dictionary &p_pr
 	if (file.is_null()) {
 		return err != OK ? err : ERR_CANT_CREATE;
 	}
+	_prop_files.erase(p_path); // Two writes can share one modified time.
+	_prop_generation++;
 	if (!file->store_string(JSON::stringify(p_prop, "\t", false) + "\n")) {
 		return ERR_FILE_CANT_WRITE;
+	}
+	if (_prop_index_valid && p_path.begins_with(String(PROP_FOLDER)) && !_prop_index.has(p_path.get_file().get_basename())) {
+		_prop_index[p_path.get_file().get_basename()] = p_path;
 	}
 	return OK;
 }
@@ -489,6 +529,14 @@ PackedStringArray StudioPropBuilder::list_prop_files() {
 			files.push_back(path);
 		}
 	}
+	_prop_index.clear();
+	for (const String &path : files) {
+		const String id = path.get_file().get_basename();
+		if (!_prop_index.has(id)) {
+			_prop_index[id] = path;
+		}
+	}
+	_prop_index_valid = true;
 	return files;
 }
 
@@ -527,8 +575,26 @@ struct _ModelBoundsEntry {
 };
 static HashMap<String, _ModelBoundsEntry> _model_cache;
 
+// What a model prop instantiates: the model's own scene, or (with a node_path) just that piece packed into a
+// scene of its own, so a split pack isn't instantiated whole once per placed piece.
+struct _ModelSceneEntry {
+	uint64_t modified = 0;
+	Ref<PackedScene> scene;
+};
+static HashMap<String, _ModelSceneEntry> _model_scenes;
+
 void StudioPropBuilder::clear_model_cache() {
 	_model_cache.clear();
+	_model_scenes.clear();
+}
+
+static void _own_subtree(Node *p_node, Node *p_owner) {
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		Node *child = p_node->get_child(i);
+		child->set_scene_file_path(String());
+		child->set_owner(p_owner);
+		_own_subtree(child, p_owner);
+	}
 }
 
 // Only the node at p_node_path survives, as the only child of a new Node3D root. Its transform within the model
@@ -557,7 +623,14 @@ static Node3D *_extract_subtree(Node *p_instance, const String &p_node_path, con
 
 // The model's scene as a Node3D, narrowed to p_node_path when it isn't empty. nullptr when it can't be loaded.
 static Node3D *_instantiate_model(const String &p_model_path, const String &p_node_path) {
-	Ref<PackedScene> scene = ResourceLoader::exists(p_model_path) ? Ref<PackedScene>(ResourceLoader::load(p_model_path)) : Ref<PackedScene>();
+	if (!ResourceLoader::exists(p_model_path)) {
+		return nullptr;
+	}
+	const uint64_t modified = FileAccess::get_modified_time(p_model_path);
+	const String key = p_model_path + "#" + p_node_path;
+	const HashMap<String, _ModelSceneEntry>::Iterator cached = _model_scenes.find(key);
+	const bool hit = cached && cached->value.modified == modified && cached->value.scene.is_valid();
+	Ref<PackedScene> scene = hit ? cached->value.scene : Ref<PackedScene>(ResourceLoader::load(p_model_path));
 	if (scene.is_null()) {
 		return nullptr;
 	}
@@ -565,11 +638,23 @@ static Node3D *_instantiate_model(const String &p_model_path, const String &p_no
 	if (!instance) {
 		return nullptr;
 	}
-	if (!p_node_path.is_empty()) {
-		Node *probe = instance;
-		if (Node3D *narrowed = _extract_subtree(probe, p_node_path, p_model_path)) {
-			return narrowed;
+	if (!hit) {
+		_ModelSceneEntry entry;
+		entry.modified = modified;
+		entry.scene = scene;
+		if (!p_node_path.is_empty()) {
+			if (Node3D *narrowed = _extract_subtree(instance, p_node_path, p_model_path)) {
+				_own_subtree(narrowed, narrowed);
+				Ref<PackedScene> piece;
+				piece.instantiate();
+				if (piece->pack(narrowed) == OK) {
+					entry.scene = piece;
+					_model_scenes[key] = entry;
+				}
+				return narrowed;
+			}
 		}
+		_model_scenes[key] = entry;
 	}
 	Node3D *root = Object::cast_to<Node3D>(instance);
 	if (!root) {
@@ -1467,13 +1552,26 @@ String StudioPropBuilder::resolve_prop_id(const String &p_id) {
 	if (p_id.is_empty()) {
 		return String();
 	}
-	const PackedStringArray files = list_prop_files();
-	for (const String &path : files) {
-		if (path.get_file().get_basename() == p_id) {
-			return path;
+	// The usual case, without a scan.
+	if (!p_id.contains("/") && !p_id.contains("\\")) {
+		const String direct = path_for_id(p_id);
+		if (FileAccess::exists(direct) && !read_prop(direct).is_empty()) {
+			return direct;
 		}
 	}
-	return String();
+	// A nested file or a bare .glb. Rescan once when nothing is indexed yet or the indexed file is gone.
+	if (_prop_index_valid) {
+		const HashMap<String, String>::Iterator found = _prop_index.find(p_id);
+		if (!found) {
+			return String();
+		}
+		if (FileAccess::exists(found->value) || ResourceLoader::exists(found->value)) {
+			return found->value;
+		}
+	}
+	list_prop_files();
+	const HashMap<String, String>::Iterator found = _prop_index.find(p_id);
+	return found ? found->value : String();
 }
 
 Node3D *StudioPropBuilder::build_by_id(const String &p_id, const Options &p_options) {
