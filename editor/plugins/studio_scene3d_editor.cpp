@@ -147,6 +147,15 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 6, "strength", TTRC("Glow Strength"), 1, 0, 2, 0.05, "", 0 },
 	{ 6, "bloom", TTRC("Glow Bloom"), 1, 0, 1, 0.01, "", 0 },
 	{ 6, "hdr_threshold", TTRC("Glow Threshold"), 1, 0, 4, 0.05, "", 0 },
+	{ 1, "tonemap_mode", TTRC("Tonemap"), 5, 0, 0, 0, "linear:Linear,filmic:Filmic,aces:ACES,agx:AgX", 0 },
+	{ 1, "tonemap_exposure", TTRC("Tonemap Exposure"), 1, 0.1, 4, 0.05, "", 0 },
+	{ 1, "sky_radiance", TTRC("Sky Lights Ambient"), 3, 0, 0, 0, "", 0 },
+	{ 7, "enabled", TTRC("SSAO"), 3, 0, 0, 0, "", 0 },
+	{ 7, "radius", TTRC("SSAO Radius"), 1, 0.01, 16, 0.05, "", 0 },
+	{ 7, "intensity", TTRC("SSAO Intensity"), 1, 0, 16, 0.05, "", 0 },
+	{ 8, "enabled", TTRC("SSIL"), 3, 0, 0, 0, "", 0 },
+	{ 8, "radius", TTRC("SSIL Radius"), 1, 0.01, 16, 0.05, "", 0 },
+	{ 8, "intensity", TTRC("SSIL Intensity"), 1, 0, 16, 0.05, "", 0 },
 	{ 3, "name", TTRC("Name"), 0, 0, 0, 0, "", MASK_NAMED },
 	{ 3, "id", TTRC("ID"), 0, 0, 0, 0, "", CLS_BIT(CLS_MARKER) | MASK_LIGHTS },
 	{ 3, "prop_id", TTRC("Prop ID"), 0, 0, 0, 0, "", CLS_BIT(CLS_PROP) },
@@ -200,6 +209,7 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 3, "range", TTRC("Range"), 1, 0.1, 200, 0.1, "", CLS_BIT(CLS_LIGHT_OMNI) | CLS_BIT(CLS_LIGHT_SPOT) },
 	{ 3, "spot_angle", TTRC("Spot Angle"), 1, 1, 89, 0.5, "", CLS_BIT(CLS_LIGHT_SPOT) },
 	{ 3, "shadow_enabled", TTRC("Shadows"), 3, 0, 0, 0, "", MASK_LIGHTS },
+	{ 3, "shadow_blur", TTRC("Shadow Blur"), 1, 0, 10, 0.1, "", MASK_LIGHTS },
 	{ 3, "god_ray", TTRC("God Ray"), 3, 0, 0, 0, "", CLS_BIT(CLS_LIGHT_SPOT) | CLS_BIT(CLS_LIGHT_OMNI) },
 	{ 3, "ray_opacity", TTRC("Ray Opacity"), 1, 0, 1, 0.01, "", CLS_BIT(CLS_LIGHT_SPOT) | CLS_BIT(CLS_LIGHT_OMNI) },
 };
@@ -298,6 +308,10 @@ Dictionary StudioScene3DEditor::_target_dict(Target p_target) const {
 			return Dictionary(scene.get("environment", Dictionary())).get("sky", Dictionary());
 		case T_GLOW:
 			return Dictionary(scene.get("environment", Dictionary())).get("glow", Dictionary());
+		case T_SSAO:
+			return Dictionary(scene.get("environment", Dictionary())).get("ssao", Dictionary());
+		case T_SSIL:
+			return Dictionary(scene.get("environment", Dictionary())).get("ssil", Dictionary());
 		case T_FLOOR:
 			return scene.has("floor_texture") ? Dictionary(scene["floor_texture"]) : StudioTiles::default_floor_texture();
 		default:

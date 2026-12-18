@@ -231,6 +231,7 @@ Dictionary StudioScene3D::default_light(const String &p_type) {
 	light["range"] = 8.0;
 	light["spot_angle"] = 45.0;
 	light["shadow_enabled"] = p_type == "directional";
+	light["shadow_blur"] = 1.0;
 	light["id"] = ""; // Phase 2: set_light targets lights by ID.
 	if (p_type != "directional") {
 		light["god_ray"] = false; // Volumetric rays (StudioGodRays); they turn shadows on.
@@ -298,6 +299,20 @@ static Dictionary _default_environment() {
 	environment["fog"] = fog;
 	environment["sky"] = sky;
 	environment["glow"] = glow;
+	// Tonemapping and screen-space lighting. "linear" when a legacy file omits them; new scenes pick "agx".
+	environment["tonemap_mode"] = "linear";
+	environment["tonemap_exposure"] = 1.0;
+	Dictionary ssao;
+	ssao["enabled"] = false;
+	ssao["radius"] = 1.0;
+	ssao["intensity"] = 2.0;
+	environment["ssao"] = ssao;
+	Dictionary ssil;
+	ssil["enabled"] = false;
+	ssil["radius"] = 5.0;
+	ssil["intensity"] = 1.0;
+	environment["ssil"] = ssil;
+	environment["sky_radiance"] = false; // Sky lights the ambient instead of ambient_color (needs the sky on).
 	return environment;
 }
 
@@ -325,7 +340,9 @@ Dictionary StudioScene3D::default_scene(const String &p_id, const String &p_titl
 	scene["bounds_min"] = _vec_array(Vector3(-10, -1, -10));
 	scene["bounds_max"] = _vec_array(Vector3(10, 10, 10));
 	scene["camera"] = _default_camera();
-	scene["environment"] = _default_environment();
+	Dictionary new_environment = _default_environment();
+	new_environment["tonemap_mode"] = "agx"; // New scenes only; omitted keys in old files stay linear.
+	scene["environment"] = new_environment;
 	Array lights;
 	lights.push_back(default_light("directional"));
 	scene["lights"] = lights;
@@ -399,7 +416,7 @@ Dictionary StudioScene3D::normalize(const Dictionary &p_scene) {
 	_fill_defaults(environment, _default_environment());
 	// Each nested block gets its missing keys (older files have no sky or glow: both default to off).
 	const Dictionary environment_defaults = _default_environment();
-	static const char *ENVIRONMENT_BLOCKS[] = { "fog", "sky", "glow" };
+	static const char *ENVIRONMENT_BLOCKS[] = { "fog", "sky", "glow", "ssao", "ssil" };
 	for (const char *block_key : ENVIRONMENT_BLOCKS) {
 		const Variant existing = environment.get(block_key, Variant());
 		Dictionary block = existing.get_type() == Variant::DICTIONARY ? Dictionary(existing) : Dictionary();
@@ -413,6 +430,16 @@ Dictionary StudioScene3D::normalize(const Dictionary &p_scene) {
 	glow["strength"] = CLAMP(double(glow.get("strength", 1.0)), 0.0, 2.0);
 	glow["bloom"] = CLAMP(double(glow.get("bloom", 0.0)), 0.0, 1.0);
 	glow["hdr_threshold"] = CLAMP(double(glow.get("hdr_threshold", 1.0)), 0.0, 4.0);
+	const String tonemap_mode = String(environment.get("tonemap_mode", "linear"));
+	environment["tonemap_mode"] = (tonemap_mode == "filmic" || tonemap_mode == "aces" || tonemap_mode == "agx") ? tonemap_mode : String("linear");
+	environment["tonemap_exposure"] = CLAMP(double(environment.get("tonemap_exposure", 1.0)), 0.1, 4.0);
+	Dictionary ssao = environment["ssao"];
+	ssao["radius"] = CLAMP(double(ssao.get("radius", 1.0)), 0.01, 16.0);
+	ssao["intensity"] = CLAMP(double(ssao.get("intensity", 2.0)), 0.0, 16.0);
+	Dictionary ssil = environment["ssil"];
+	ssil["radius"] = CLAMP(double(ssil.get("radius", 5.0)), 0.01, 16.0);
+	ssil["intensity"] = CLAMP(double(ssil.get("intensity", 1.0)), 0.0, 16.0);
+	environment["sky_radiance"] = environment.get("sky_radiance", false).booleanize();
 	scene["environment"] = environment;
 
 	Array lights = scene.get("lights", Array());
@@ -1264,7 +1291,8 @@ Ref<Environment> StudioScene3D::make_environment(const Dictionary &p_scene) {
 		environment->set_background(Environment::BG_COLOR);
 	}
 	// Ambient light stays the scene's ambient_color either way, so presets control it exactly.
-	environment->set_ambient_source(Environment::AMBIENT_SOURCE_COLOR);
+	const bool sky_radiance = bool(sky_settings.get("enabled", false)) && settings.get("sky_radiance", false).booleanize();
+	environment->set_ambient_source(sky_radiance ? Environment::AMBIENT_SOURCE_SKY : Environment::AMBIENT_SOURCE_COLOR);
 	environment->set_ambient_light_color(Color::html(String(settings.get("ambient_color", "#a0a8c0"))));
 	environment->set_ambient_light_energy(double(settings.get("ambient_energy", 0.6)));
 	const bool fog_on = bool(fog.get("enabled", false));
@@ -1284,6 +1312,32 @@ Ref<Environment> StudioScene3D::make_environment(const Dictionary &p_scene) {
 		environment->set_glow_strength(double(glow.get("strength", 1.0)));
 		environment->set_glow_bloom(double(glow.get("bloom", 0.0)));
 		environment->set_glow_hdr_bleed_threshold(double(glow.get("hdr_threshold", 1.0)));
+	}
+	// Tonemapping: "linear" when the file omits it.
+	const String tonemap_mode = String(settings.get("tonemap_mode", "linear"));
+	Environment::ToneMapper tone_mapper = Environment::TONE_MAPPER_LINEAR;
+	if (tonemap_mode == "filmic") {
+		tone_mapper = Environment::TONE_MAPPER_FILMIC;
+	} else if (tonemap_mode == "aces") {
+		tone_mapper = Environment::TONE_MAPPER_ACES;
+	} else if (tonemap_mode == "agx") {
+		tone_mapper = Environment::TONE_MAPPER_AGX;
+	}
+	environment->set_tonemapper(tone_mapper);
+	environment->set_tonemap_exposure(CLAMP(double(settings.get("tonemap_exposure", 1.0)), 0.1, 4.0));
+	const Dictionary ssao = settings.get("ssao", Dictionary());
+	const bool ssao_on = bool(ssao.get("enabled", false));
+	environment->set_ssao_enabled(ssao_on);
+	if (ssao_on) {
+		environment->set_ssao_radius(CLAMP(double(ssao.get("radius", 1.0)), 0.01, 16.0));
+		environment->set_ssao_intensity(CLAMP(double(ssao.get("intensity", 2.0)), 0.0, 16.0));
+	}
+	const Dictionary ssil = settings.get("ssil", Dictionary());
+	const bool ssil_on = bool(ssil.get("enabled", false));
+	environment->set_ssil_enabled(ssil_on);
+	if (ssil_on) {
+		environment->set_ssil_radius(CLAMP(double(ssil.get("radius", 5.0)), 0.01, 16.0));
+		environment->set_ssil_intensity(CLAMP(double(ssil.get("intensity", 1.0)), 0.0, 16.0));
 	}
 	return environment;
 }
@@ -1631,6 +1685,7 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 		light->set_color(Color::html(String(data["color"])));
 		light->set_param(Light3D::PARAM_ENERGY, double(data["energy"]));
 		light->set_shadow(bool(data["shadow_enabled"]));
+		light->set_param(Light3D::PARAM_SHADOW_BLUR, CLAMP(double(data.get("shadow_blur", 1.0)), 0.0, 10.0));
 		if (type != "directional") {
 			const double opacity = CLAMP(double(data.get("ray_opacity", 0.25)), 0.0, 1.0);
 			light->set_meta("studio_ray_opacity", opacity);

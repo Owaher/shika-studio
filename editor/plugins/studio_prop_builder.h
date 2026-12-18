@@ -83,7 +83,11 @@ void apply_opacity(Node *p_root, real_t p_opacity);
 bool is_model_prop(const Dictionary &p_prop);
 // The unscaled AABB of the meshes of p_model_path (cached per file and modified time); p_fallback is the
 // prop's stored "model_aabb", used when the file can't be loaded. Empty when neither is usable.
-AABB model_bounds(const String &p_model_path, const Dictionary &p_fallback = Dictionary());
+AABB model_bounds(const String &p_model_path, const Dictionary &p_fallback = Dictionary(), const String &p_node_path = String());
+// Whether p_node_path names a 3D node inside the model (never the model's root).
+bool model_has_node(const String &p_model_path, const String &p_node_path);
+// Candidate node_paths for Split GLB into Props: the root's top-level 3D children, or every MeshInstance3D.
+PackedStringArray model_node_paths(const String &p_model_path, bool p_meshes_only);
 // The model's collision box in the prop's pivoted space (before the object's transform): the scaled model
 // bounds in "auto" mode, collision_size centred on collision_offset in "custom" mode.
 AABB model_collision_box(const Dictionary &p_prop);

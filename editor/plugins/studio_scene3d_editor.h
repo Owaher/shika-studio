@@ -89,6 +89,8 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 		T_FLOOR, // The scene's "floor_texture".
 		T_SKY, // environment.sky (the gradient sky).
 		T_GLOW, // environment.glow.
+		T_SSAO, // environment.ssao.
+		T_SSIL, // environment.ssil.
 	};
 
 	enum FieldType {

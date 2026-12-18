@@ -421,6 +421,7 @@ void StudioAssetsPage::_fill_light_fields() {
 	light_opacity_spin->set_value_no_signal(light.get("ray_opacity", 0.25));
 	light_ray_check->set_pressed_no_signal(light.get("god_ray", false));
 	light_shadow_check->set_pressed_no_signal(light.get("shadow_enabled", false));
+	light_shadow_blur_spin->set_value_no_signal(double(light.get("shadow_blur", 1.0)));
 	updating = false;
 	const bool locked = _is_light_locked(selected_light);
 	_set_controls_enabled(light_box, !locked);
@@ -1176,6 +1177,9 @@ void StudioAssetsPage::_build_light_inspector(Control *p_inspector) {
 	light_shadow_check->set_text(TTRC("Shadows"));
 	light_shadow_check->connect(SceneStringName(toggled), callable_mp(this, &StudioAssetsPage::_light_flag_toggled).bind(String("shadow_enabled")));
 	_grid_row(grid, TTRC("Shadow"), light_shadow_check);
+	light_shadow_blur_spin = _make_spin(0, 10, 0.1, 1);
+	light_shadow_blur_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_light_number_changed).bind(String("shadow_blur")));
+	_grid_row(grid, TTRC("Shadow Blur"), light_shadow_blur_spin);
 }
 
 void StudioAssetsPage::_build_material_extras(GridContainer *p_grid) {
