@@ -683,6 +683,7 @@ class StudioPlayPage : public HBoxContainer {
 	void _run_until_pause();
 	void _skip_to_endif();
 	void _show_choices();
+	static void _strip_focus_rings(Control *p_control, bool p_is_root);
 	void _choice_pressed(int p_index);
 	void _start_line(const String &p_line);
 	void _begin_typing();

@@ -134,6 +134,9 @@ Dictionary StudioPropBuilder::default_material() {
 	material["emission_energy"] = 0.0;
 	material["filter_nearest"] = true;
 	material["face_textures"] = Dictionary();
+	material["normal_texture_path"] = "";
+	material["normal_scale"] = 1.0;
+	material["roughness_texture_path"] = "";
 	return material;
 }
 
@@ -164,6 +167,7 @@ Dictionary StudioPropBuilder::default_light(const String &p_type, const String &
 	light["god_ray"] = false;
 	light["ray_opacity"] = 0.25;
 	light["shadow_enabled"] = false;
+	light["shadow_blur"] = 1.0;
 	light["editor_locked"] = false;
 	return light;
 }
@@ -191,6 +195,7 @@ static Dictionary _normalize_light(const Variant &p_source) {
 	light["god_ray"] = source.get("god_ray", false).booleanize();
 	light["ray_opacity"] = CLAMP(_num(source.get("ray_opacity", Variant()), 0.25), 0.0, 1.0);
 	light["shadow_enabled"] = source.get("shadow_enabled", false).booleanize();
+	light["shadow_blur"] = CLAMP(_num(source.get("shadow_blur", Variant()), 1.0), 0.0, 10.0);
 	light["editor_locked"] = source.get("editor_locked", false).booleanize();
 	const Array keys = source.keys();
 	for (const Variant &key : keys) {
@@ -245,6 +250,9 @@ static Dictionary _normalize_material(const Variant &p_source) {
 		}
 	}
 	material["face_textures"] = faces;
+	material["normal_texture_path"] = _str(source.get("normal_texture_path", Variant()));
+	material["normal_scale"] = CLAMP(_num(source.get("normal_scale", Variant()), 1.0), -4.0, 4.0);
+	material["roughness_texture_path"] = _str(source.get("roughness_texture_path", Variant()));
 	return material;
 }
 
@@ -378,6 +386,8 @@ Dictionary StudioPropBuilder::normalize(const Variant &p_data) {
 			stored["size"] = _vec3_array(_read_vec3(box.get("size", Variant()), Vector3()));
 			prop["model_aabb"] = stored;
 		}
+		// A path to one node inside the model: only that subtree is the prop. "" is the whole model.
+		prop["node_path"] = _str(source.get("node_path", Variant())).strip_edges();
 	}
 	Array lights;
 	const Variant light_value = source.get("lights", Variant());
@@ -521,32 +531,121 @@ void StudioPropBuilder::clear_model_cache() {
 	_model_cache.clear();
 }
 
-AABB StudioPropBuilder::model_bounds(const String &p_model_path, const Dictionary &p_fallback) {
+// Only the node at p_node_path survives, as the only child of a new Node3D root. Its transform within the model
+// is kept (rotation and scale) but its origin is reset, so the prop's pivot and base_scale apply to the piece
+// itself. nullptr (with a warning) when the path isn't a Node3D inside the model; the caller keeps the whole model.
+static Node3D *_extract_subtree(Node *p_instance, const String &p_node_path, const String &p_model_path) {
+	Node *target = p_instance->get_node_or_null(NodePath(p_node_path));
+	Node3D *target_3d = Object::cast_to<Node3D>(target);
+	if (!target_3d || target == p_instance) {
+		WARN_PRINT(vformat("Prop node_path \"%s\" was not found as a 3D node inside %s; using the whole model.", p_node_path, p_model_path));
+		return nullptr;
+	}
+	Transform3D within_model;
+	for (Node *node = target; node; node = node->get_parent()) {
+		if (Node3D *node_3d = Object::cast_to<Node3D>(node)) {
+			within_model = node_3d->get_transform() * within_model;
+		}
+	}
+	target->get_parent()->remove_child(target);
+	target_3d->set_transform(Transform3D(within_model.basis, Vector3()));
+	Node3D *root = memnew(Node3D);
+	root->add_child(target_3d);
+	memdelete(p_instance); // The siblings go with the rest of the model.
+	return root;
+}
+
+// The model's scene as a Node3D, narrowed to p_node_path when it isn't empty. nullptr when it can't be loaded.
+static Node3D *_instantiate_model(const String &p_model_path, const String &p_node_path) {
+	Ref<PackedScene> scene = ResourceLoader::exists(p_model_path) ? Ref<PackedScene>(ResourceLoader::load(p_model_path)) : Ref<PackedScene>();
+	if (scene.is_null()) {
+		return nullptr;
+	}
+	Node *instance = scene->instantiate();
+	if (!instance) {
+		return nullptr;
+	}
+	if (!p_node_path.is_empty()) {
+		Node *probe = instance;
+		if (Node3D *narrowed = _extract_subtree(probe, p_node_path, p_model_path)) {
+			return narrowed;
+		}
+	}
+	Node3D *root = Object::cast_to<Node3D>(instance);
+	if (!root) {
+		root = memnew(Node3D);
+		root->add_child(instance);
+	}
+	return root;
+}
+
+bool StudioPropBuilder::model_has_node(const String &p_model_path, const String &p_node_path) {
+	Ref<PackedScene> scene = ResourceLoader::exists(p_model_path) ? Ref<PackedScene>(ResourceLoader::load(p_model_path)) : Ref<PackedScene>();
+	if (scene.is_null()) {
+		return false;
+	}
+	Node *instance = scene->instantiate();
+	if (!instance) {
+		return false;
+	}
+	Node *target = instance->get_node_or_null(NodePath(p_node_path));
+	const bool found = Object::cast_to<Node3D>(target) != nullptr && target != instance;
+	memdelete(instance);
+	return found;
+}
+
+PackedStringArray StudioPropBuilder::model_node_paths(const String &p_model_path, bool p_meshes_only) {
+	PackedStringArray paths;
+	Ref<PackedScene> scene = ResourceLoader::exists(p_model_path) ? Ref<PackedScene>(ResourceLoader::load(p_model_path)) : Ref<PackedScene>();
+	Node *instance = scene.is_valid() ? scene->instantiate() : nullptr;
+	if (!instance) {
+		return paths;
+	}
+	Vector<Node *> stack;
+	if (p_meshes_only) {
+		// Every MeshInstance3D at any depth.
+		stack.push_back(instance);
+		while (!stack.is_empty()) {
+			Node *node = stack[stack.size() - 1];
+			stack.resize(stack.size() - 1);
+			if (node != instance && Object::cast_to<MeshInstance3D>(node)) {
+				paths.push_back(String(instance->get_path_to(node)));
+			}
+			for (int i = node->get_child_count() - 1; i >= 0; i--) {
+				stack.push_back(node->get_child(i));
+			}
+		}
+	} else {
+		// The top-level children that are 3D nodes.
+		for (int i = 0; i < instance->get_child_count(); i++) {
+			if (Object::cast_to<Node3D>(instance->get_child(i))) {
+				paths.push_back(String(instance->get_path_to(instance->get_child(i))));
+			}
+		}
+	}
+	memdelete(instance);
+	return paths;
+}
+
+AABB StudioPropBuilder::model_bounds(const String &p_model_path, const Dictionary &p_fallback, const String &p_node_path) {
 	AABB bounds;
 	if (!p_model_path.is_empty() && ResourceLoader::exists(p_model_path)) {
 		const uint64_t modified = FileAccess::get_modified_time(p_model_path);
-		const HashMap<String, _ModelBoundsEntry>::Iterator cached = _model_cache.find(p_model_path);
+		const String cache_key = p_node_path.is_empty() ? p_model_path : p_model_path + "#" + p_node_path;
+		const HashMap<String, _ModelBoundsEntry>::Iterator cached = _model_cache.find(cache_key);
 		if (cached && cached->value.modified == modified) {
 			return cached->value.bounds;
 		}
-		Ref<PackedScene> scene = ResourceLoader::load(p_model_path);
-		if (scene.is_valid()) {
-			Node *instance = scene->instantiate();
-			if (instance) {
-				Node3D *root = Object::cast_to<Node3D>(instance);
-				if (!root) {
-					root = memnew(Node3D);
-					root->add_child(instance);
-				}
-				bounds = node_bounds(root);
-				memdelete(root);
-				if (bounds.size != Vector3()) {
-					_ModelBoundsEntry entry;
-					entry.modified = modified;
-					entry.bounds = bounds;
-					_model_cache[p_model_path] = entry;
-					return bounds;
-				}
+		Node3D *root = _instantiate_model(p_model_path, p_node_path);
+		if (root) {
+			bounds = node_bounds(root);
+			memdelete(root);
+			if (bounds.size != Vector3()) {
+				_ModelBoundsEntry entry;
+				entry.modified = modified;
+				entry.bounds = bounds;
+				_model_cache[cache_key] = entry;
+				return bounds;
 			}
 		}
 	}
@@ -557,7 +656,7 @@ AABB StudioPropBuilder::model_bounds(const String &p_model_path, const Dictionar
 }
 
 static AABB _scaled_model_bounds(const Dictionary &p_prop) {
-	AABB bounds = StudioPropBuilder::model_bounds(_str(p_prop.get("model_path", Variant())), p_prop.get("model_aabb", Dictionary()));
+	AABB bounds = StudioPropBuilder::model_bounds(_str(p_prop.get("model_path", Variant())), p_prop.get("model_aabb", Dictionary()), _str(p_prop.get("node_path", Variant())));
 	const Vector3 scale = _read_vec3(p_prop.get("base_scale", Variant()), Vector3(1, 1, 1));
 	bounds.position *= scale;
 	bounds.size *= scale;
@@ -684,6 +783,22 @@ static Ref<StandardMaterial3D> _make_material(const Dictionary &p_material, cons
 	}
 	mat->set_uv1_scale(_read_vec3(p_material.get("uv_scale", Variant()), Vector3(1, 1, 1)));
 	mat->set_roughness(_num(p_material.get("roughness", Variant()), 0.8));
+	const String normal_path = _str(p_material.get("normal_texture_path", Variant()));
+	if (!normal_path.is_empty() && ResourceLoader::exists(normal_path)) {
+		Ref<Texture2D> normal_texture = ResourceLoader::load(normal_path);
+		if (normal_texture.is_valid()) {
+			mat->set_feature(BaseMaterial3D::FEATURE_NORMAL_MAPPING, true);
+			mat->set_texture(BaseMaterial3D::TEXTURE_NORMAL, normal_texture);
+			mat->set_normal_scale(CLAMP(_num(p_material.get("normal_scale", Variant()), 1.0), -4.0, 4.0));
+		}
+	}
+	const String roughness_path = _str(p_material.get("roughness_texture_path", Variant()));
+	if (!roughness_path.is_empty() && ResourceLoader::exists(roughness_path)) {
+		Ref<Texture2D> roughness_texture = ResourceLoader::load(roughness_path);
+		if (roughness_texture.is_valid()) {
+			mat->set_texture(BaseMaterial3D::TEXTURE_ROUGHNESS, roughness_texture);
+		}
+	}
 	const double energy = _num(p_material.get("emission_energy", Variant()), 0.0);
 	if (energy > 0.0) {
 		mat->set_feature(BaseMaterial3D::FEATURE_EMISSION, true);
@@ -937,6 +1052,7 @@ Light3D *StudioPropBuilder::make_light(const Dictionary &p_light) {
 	light->set_param(Light3D::PARAM_ENERGY, _num(data.get("energy", Variant()), 1.0));
 	light->set_color(color);
 	light->set_shadow(data.get("shadow_enabled", false).booleanize());
+	light->set_param(Light3D::PARAM_SHADOW_BLUR, CLAMP(_num(data.get("shadow_blur", Variant()), 1.0), 0.0, 10.0));
 	light->set_transform(part_transform(data));
 	const double opacity = _num(data.get("ray_opacity", Variant()), 0.25);
 	light->set_meta("studio_ray_opacity", opacity);
@@ -1119,19 +1235,11 @@ Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_opti
 	if (is_model_prop(prop)) {
 		const String model_path = prop["model_path"];
 		const Vector3 base_scale = _read_vec3(prop["base_scale"], Vector3(1, 1, 1));
-		Node3D *model = nullptr;
-		Ref<PackedScene> scene = ResourceLoader::exists(model_path) ? Ref<PackedScene>(ResourceLoader::load(model_path)) : Ref<PackedScene>();
-		if (scene.is_valid()) {
-			Node *instance = scene->instantiate();
-			model = Object::cast_to<Node3D>(instance);
-			if (instance && !model) {
-				model = memnew(Node3D);
-				model->add_child(instance);
-			}
-		}
+		const String node_path = _str(prop.get("node_path", Variant()));
+		Node3D *model = _instantiate_model(model_path, node_path);
 		if (!model) {
 			// A missing or unreadable model: a magenta stand-in the size of its stored bounds (Problem Checker warns).
-			AABB bounds = model_bounds(model_path, prop.get("model_aabb", Dictionary()));
+			AABB bounds = model_bounds(model_path, prop.get("model_aabb", Dictionary()), node_path);
 			if (bounds.size == Vector3()) {
 				bounds = AABB(Vector3(-0.25, 0, -0.25), Vector3(0.5, 0.5, 0.5));
 			}
@@ -1326,15 +1434,20 @@ static void _gather_bounds(Node *p_node, const Transform3D &p_xf, AABB &r_box, b
 		if (Node3D *child_3d = Object::cast_to<Node3D>(child)) {
 			xf = p_xf * child_3d->get_transform();
 		}
+		// Meshes and other drawn geometry; lights, cameras and plain nodes have no bounds of their own.
+		bool drawn = false;
 		if (MeshInstance3D *instance = Object::cast_to<MeshInstance3D>(child)) {
-			if (instance->get_mesh().is_valid()) {
-				const AABB box = xf.xform(instance->get_aabb());
-				if (r_any) {
-					r_box.merge_with(box);
-				} else {
-					r_box = box;
-					r_any = true;
-				}
+			drawn = instance->get_mesh().is_valid();
+		} else {
+			drawn = Object::cast_to<GeometryInstance3D>(child) != nullptr;
+		}
+		if (drawn) {
+			const AABB box = xf.xform(Object::cast_to<GeometryInstance3D>(child)->get_aabb()).abs();
+			if (r_any) {
+				r_box.merge_with(box);
+			} else {
+				r_box = box;
+				r_any = true;
 			}
 		}
 		_gather_bounds(child, xf, r_box, r_any);

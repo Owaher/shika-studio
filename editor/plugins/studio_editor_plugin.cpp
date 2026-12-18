@@ -57,6 +57,7 @@
 #include "editor/plugins/studio_scene3d_editor.h"
 #include "editor/plugins/studio_search.h"
 #include "editor/plugins/studio_ui_fx.h"
+#include "editor/run/editor_run_bar.h"
 #include "editor/settings/project_settings_editor.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/box_container.h"
@@ -882,6 +883,18 @@ void StudioEditorPlugin::_main_gui_input(const Ref<InputEvent> &p_event) {
 	} else if (key.is_valid() && key->is_pressed() && !key->is_echo() && key->is_command_or_control_pressed() && !key->is_shift_pressed() && !key->is_alt_pressed() && key->get_keycode() == Key::F) {
 		search->focus_search();
 		main_vbox->accept_event();
+	} else if (key.is_valid() && key->is_pressed() && !key->is_echo() && studio_active && !(pin_bars_check && pin_bars_check->is_pressed()) && !key->is_command_or_control_pressed() && !key->is_shift_pressed() && !key->is_alt_pressed() && !key->is_meta_pressed() && (key->get_keycode() == Key::F5 || key->get_keycode() == Key::F6)) {
+		// The editor's own run bar is hidden while the Studio has the screen, and hidden buttons don't get
+		// their shortcuts. F5 runs the project (its Title Menu), F6 the current scene, as the run bar would.
+		EditorRunBar *run_bar = EditorRunBar::get_singleton();
+		if (run_bar) {
+			if (key->get_keycode() == Key::F5) {
+				run_bar->play_main_scene();
+			} else {
+				run_bar->play_current_scene();
+			}
+			main_vbox->accept_event();
+		}
 	}
 }
 

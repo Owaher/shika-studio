@@ -816,6 +816,8 @@ static void _scan_data(Array &r_problems, const Array &p_characters) {
 		const Dictionary blueprint = StudioPropBuilder::read_prop(prop_file);
 		if (StudioPropBuilder::is_model_prop(blueprint) && _pc_missing(String(blueprint["model_path"]))) {
 			_pc_add(r_problems, false, vformat(TTR("Prop %s: its 3D model %s is missing on disk."), prop_file.get_file().get_basename(), String(blueprint["model_path"])), "database", prop_file);
+		} else if (StudioPropBuilder::is_model_prop(blueprint) && !String(blueprint.get("node_path", "")).is_empty() && !StudioPropBuilder::model_has_node(String(blueprint["model_path"]), String(blueprint["node_path"]))) {
+			_pc_add(r_problems, false, vformat(TTR("Prop %s: node_path \"%s\" doesn't exist inside %s; the whole model shows instead."), prop_file.get_file().get_basename(), String(blueprint["node_path"]), String(blueprint["model_path"])), "database", prop_file);
 		}
 	}
 	const char *registry_files[] = { "res://data/music.json", "res://data/sfx.json", "res://data/shaders.json", "res://data/prop_library.json", "res://data/balloons.json" };

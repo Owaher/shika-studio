@@ -1035,7 +1035,37 @@ A `.glb` / `.gltf` becomes a placeable prop through a **blueprint**, an ordinary
 
 **Import 3D Model...** (Database > Prop Library): pick a `.glb` or `.gltf`. Outside the project it is copied to `res://assets/models/` (a `.glb` gets a numeric suffix on a name clash; a `.gltf` goes to a folder of its own with its `.bin` and textures), then the editor filesystem is scanned and the model reimported so its AABB can be measured. A blueprint with the defaults above is written to `res://props/<slug>.json` and selected. A selected model prop shows a **Model Blueprint** section in the Prop Inspector: Display Name, Tags, Base Scale (with Uniform scale), Pivot, Collision, Auto-Fit / Custom Box (Size and Offset), Tint and Opacity. Every change is saved at once and the turntable rebuilds; Collision Wireframe shows the box. Open in Prop Maker is off for model props; Delete moves only the blueprint to the trash and leaves the model file.
 
-**Problem Checker**: a placed model prop whose model file is missing is a warning (it shows as a magenta box), and so is a blueprint in `res://props` whose model is missing.
+**Problem Checker**: a placed model prop whose model file is missing is a warning (it shows as a magenta box), and so is a blueprint in `res://props` whose model is missing. A blueprint whose `node_path` isn't inside its model is a warning too (the whole model shows instead).
+
+#### GLB sub-node props (`node_path`)
+
+A model blueprint may carry `"node_path": "Crate"` (a path relative to the model's root, default `""` = the whole model). Only that 3D node and its children are the prop; the siblings are discarded when the model loads.
+
+- The node keeps the rotation and scale it has inside the model, but its origin is reset, so `pivot_preset`, `base_scale` and the collision box apply to the piece itself.
+- `model_bounds(path, fallback, node_path)` walks the subtree's `GeometryInstance3D` nodes (meshes and other drawn geometry; lights, cameras and plain nodes are skipped) and merges their `abs()` bounds. Cached per file, modified time and `node_path`.
+- A `node_path` that isn't a 3D node inside the model (or names the root) prints a warning and builds the whole model; the Problem Checker lists the blueprint.
+- `normalize()` writes `node_path` for every model prop (`""` when absent). Other unknown keys already survive a load and save.
+- C++: `StudioPropBuilder::model_bounds`, `model_has_node`, `model_node_paths`; GDScript: `prop_builder.gd` `_extract_subtree`, `_instantiate_model`, `model_bounds`.
+
+**Split GLB into Props...** (Database > Prop Library, with a `.glb` or model blueprint selected): lists the model's nodes grouped as **Top-level children** (default) or **Individual MeshInstance3D nodes**. A grouping with one node or none shows a notice and disables Create (a single fused mesh). The table has Use, `node_path`, an editable Prop ID (snake_case, optional ID prefix applied) and an editable Display Name; Select All / Select None; one Pivot and Collision choice for the batch; **Overwrite existing** (off by default: an ID that already exists is skipped). Each row writes `res://props/<id>.json` pointing at the same `model_path`, so the `.glb` is not copied. The blueprint inspector shows and edits `node_path`.
+
+### Lifelike lighting (Environment & Lighting, light inspectors, 3D Prop Maker)
+
+New keys, all optional so older files load as before. C++ is `StudioScene3D` / `StudioPropBuilder`, GDScript is `scene3d_builder.gd` / `prop_builder.gd`, kept line for line.
+
+- `environment.tonemap_mode`: `linear`, `filmic`, `aces` or `agx`. **A file that omits it is `linear`; new scenes are written with `agx`.** `environment.tonemap_exposure`: 0.1 to 4.0, default 1.0.
+- `environment.ssao` and `environment.ssil`: `{enabled: false, radius, intensity}`. SSAO defaults to radius 1.0, intensity 2.0; SSIL to radius 5.0, intensity 1.0. Off in older files.
+- `environment.sky_radiance`: bool, default false. With the sky on it makes the sky light the ambient (`AMBIENT_SOURCE_SKY`) instead of `ambient_color`; with the sky off it does nothing.
+- `shadow_blur` (0.0 to 10.0, default 1.0) on scene lights (directional, omni, spot), embedded prop lights (omni, spot) and `sun.shadow_blur` in `res://data/lighting_presets.json`. Applied as `Light3D.shadow_blur`.
+- Lighting presets save, apply and overwrite the five environment keys and `sun.shadow_blur`. Presets saved before this keep working (missing keys take the defaults); the built-in presets use the defaults (linear).
+- Inspector: Tonemap, Tonemap Exposure, Sky Lights Ambient, SSAO and SSIL rows in **Environment & Lighting** (Side Scroll and Maps); a **Shadow Blur** row in the Side Scroll / Maps light inspector and the Assets light panel.
+- Prop material: `normal_texture_path` (default ""), `normal_scale` (-4.0 to 4.0, default 1.0) and `roughness_texture_path` (default ""), on primitive parts. They follow `triplanar`, `uv_scale`, `uv_offset` and `filter_nearest` like the albedo texture. 3D Prop Maker: Normal Map (Browse, Clear), Normal Scale and Roughness Map (Browse, Clear).
+
+### Playtest fixes
+
+- The walking player takes the Player Spawn's **Scale** (Play tab and `game_runner.gd`); before, only its pixel size carried over.
+- **F5** runs the project (its Title Menu) and **F6** the current scene while the Studio hides the editor's run bar (`EditorRunBar::play_main_scene` / `play_current_scene`). Not with Ctrl, Shift or Alt, and not while Pin Native Bars shows the editor's own bar.
+- The Play tab's game canvas and HUD show no editor-theme focus ring. The canvas stays focusable for keys; the runtime's own menus keep their amber focus style.
 
 ## Status
 

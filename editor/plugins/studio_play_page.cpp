@@ -85,6 +85,7 @@
 #include "scene/gui/texture_rect.h"
 #include "scene/gui/video_stream_player.h"
 #include "scene/main/timer.h"
+#include "scene/resources/style_box.h"
 #include "scene/resources/style_box_flat.h"
 #include "scene/scene_string_names.h"
 #include "scene/resources/video_stream.h"
@@ -1245,6 +1246,22 @@ int StudioPlayPage::_find_talking_prop() const {
 
 // Turns the player toward the prop and runs its Quick Talk as a built-in event, so movement locks as
 // for any event and the optional Set Switch happens after the last line.
+// Empties the "focus" style of p_control (and, with p_is_root false, takes it out of the focus chain) and
+// does the same for everything under it. The game canvas itself keeps FOCUS_ALL so keys reach the game.
+void StudioPlayPage::_strip_focus_rings(Control *p_control, bool p_is_root) {
+	Ref<StyleBoxEmpty> none;
+	none.instantiate();
+	p_control->add_theme_style_override(SNAME("focus"), none);
+	if (!p_is_root) {
+		p_control->set_focus_mode(FOCUS_NONE);
+	}
+	for (int i = 0; i < p_control->get_child_count(); i++) {
+		if (Control *child = Object::cast_to<Control>(p_control->get_child(i))) {
+			_strip_focus_rings(child, false);
+		}
+	}
+}
+
 void StudioPlayPage::_start_prop_talk(int p_index) {
 	const Array props = _get_array(area, "props");
 	if (p_index < 0 || p_index >= props.size() || props[p_index].get_type() != Variant::DICTIONARY) {
@@ -2520,7 +2537,7 @@ void StudioPlayPage::_show_choices() {
 		button->set_h_size_flags(SIZE_EXPAND_FILL);
 		button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
 		button->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART); // Long choices wrap instead of widening the box.
-		button->set_focus_mode(FOCUS_NONE); // Keep keyboard focus on the game view.
+		_strip_focus_rings(button, false); // Keep keyboard focus on the game view, with no focus ring.
 		button->connect(SceneStringName(pressed), callable_mp(this, &StudioPlayPage::_choice_pressed).bind(i));
 		choice_box->add_child(button);
 	}
@@ -4394,7 +4411,7 @@ void StudioPlayPage::_show_event_choice(const Array &p_options, int p_cancel) {
 		button->set_h_size_flags(SIZE_EXPAND_FILL);
 		button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
 		button->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-		button->set_focus_mode(FOCUS_NONE); // Keep keyboard focus on the game view.
+		_strip_focus_rings(button, false); // Keep keyboard focus on the game view, with no focus ring.
 		button->connect(SceneStringName(pressed), callable_mp(this, &StudioPlayPage::_choice_pressed).bind(i));
 		choice_box->add_child(button);
 	}
@@ -5494,6 +5511,9 @@ void StudioPlayPage::_build_player_3d() {
 	}
 	player_node_3d = memnew(Node3D);
 	player_node_3d->set_name("Player");
+	if (spawn_node_3d) {
+		player_node_3d->set_scale(spawn_node_3d->get_scale()); // The Player Spawn's Scale sizes the walking player too.
+	}
 	player_sprite_3d = memnew(Sprite3D);
 	player_sprite_3d->set_name("Sprite");
 	player_sprite_3d->set_pixel_size(player_pixel_size);
@@ -7012,6 +7032,10 @@ StudioPlayPage::StudioPlayPage() {
 	canvas->add_child(cutscene_player);
 	cutscene_player->set_anchors_and_offsets_preset(PRESET_FULL_RECT);
 	cutscene_player->hide();
+
+	// No editor-theme focus ring (blue) on the game view or its HUD: keys go to the canvas, which stays
+	// focusable, and nothing inside it takes focus.
+	_strip_focus_rings(canvas, true);
 
 	type_timer = memnew(Timer);
 	type_timer->set_wait_time(1.0 / PREVIEW_FPS);

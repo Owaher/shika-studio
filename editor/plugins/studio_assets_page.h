@@ -162,6 +162,9 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 	Label *shape_label = nullptr;
 	SpinBox *vec_spins[3][3] = {};
 	LineEdit *texture_edit = nullptr;
+	LineEdit *normal_edit = nullptr; // Triplanar normal map (texture_dialog_face -2).
+	SpinBox *normal_scale_spin = nullptr;
+	LineEdit *roughness_map_edit = nullptr; // Triplanar roughness map (texture_dialog_face -3).
 	CheckBox *triplanar_check = nullptr;
 	ColorPickerButton *tint_picker = nullptr;
 	SpinBox *uv_spin = nullptr;
@@ -195,6 +198,7 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 	SpinBox *light_opacity_spin = nullptr;
 	CheckBox *light_ray_check = nullptr;
 	CheckBox *light_shadow_check = nullptr;
+	SpinBox *light_shadow_blur_spin = nullptr;
 	MeshInstance3D *light_overlay = nullptr;
 
 	// Viewport tools.
@@ -411,7 +415,9 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 	void _face_text_changed(const String &p_text, int p_row);
 	void _texture_browse(int p_face);
 	void _texture_clear(int p_face);
-	void _texture_selected(const String &p_path);
+	void _normal_text_changed(const String &p_text);
+	void _normal_scale_changed(double p_value);
+	void _roughness_map_text_changed(const String &p_text);	void _texture_selected(const String &p_path);
 	void _set_material_value(const String &p_key, const Variant &p_value, const String &p_undo_key);
 
 protected:
