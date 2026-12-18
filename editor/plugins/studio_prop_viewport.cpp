@@ -46,13 +46,18 @@ void StudioPropViewport::_start_fly() {
 	set_process(true);
 }
 
-void StudioPropViewport::_stop_fly() {
+// Capturing leaves the cursor in the window's centre, so it goes back to where the right button went down
+// (right_press_position, in this control, which covers docked and floating panels alike).
+void StudioPropViewport::_stop_fly(bool p_restore_cursor) {
 	right_pending = false;
 	if (!fly_active) {
 		return;
 	}
 	fly_active = false;
 	Input::get_singleton()->set_mouse_mode(InputClassEnums::MOUSE_MODE_VISIBLE);
+	if (p_restore_cursor && is_inside_tree() && is_visible_in_tree()) {
+		warp_mouse(right_press_position);
+	}
 	set_process(false);
 }
 
@@ -94,9 +99,14 @@ void StudioPropViewport::_notification(int p_what) {
 				connect(SceneStringName(gui_input), input_callback);
 			}
 		} break;
+		case NOTIFICATION_APPLICATION_FOCUS_OUT:
+		case NOTIFICATION_WM_WINDOW_FOCUS_OUT: {
+			// Never stay captured in the background; the cursor isn't ours to move there.
+			_stop_fly(false);
+		} break;
 		case NOTIFICATION_PROCESS: {
 			Input *input = Input::get_singleton();
-			// Flying ends only when the right button is really up (focus changes don't end it).
+			// Flying ends when the right button is really up, on Escape, or when the window loses focus.
 			if ((fly_active || right_pending) && !input->is_mouse_button_pressed(MouseButton::RIGHT)) {
 				_stop_fly();
 				return;
@@ -235,6 +245,11 @@ void StudioPropViewport::_viewport_gui_input(const Ref<InputEvent> &p_event) {
 	}
 
 	Ref<InputEventKey> key = p_event;
+	if (key.is_valid() && fly_active && key->is_pressed() && key->get_keycode() == Key::ESCAPE) {
+		_stop_fly();
+		accept_event();
+		return;
+	}
 	if (key.is_valid() && fly_active) {
 		// While flying the fly keys belong to the camera; nothing else should see them.
 		const Key physical = key->get_physical_keycode();

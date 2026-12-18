@@ -75,7 +75,6 @@ class StudioDockWindow : public Control {
 	Button *maximize_button = nullptr;
 	ScrollContainer *scroll = nullptr;
 	Ref<StyleBoxFlat> frame_style;
-	Ref<StyleBoxFlat> frame_style_focused;
 
 	DragMode drag_mode = DRAG_NONE;
 	int drag_edges = 0;
