@@ -1416,9 +1416,20 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - Smoke test: `_check_sprite_media()`. STUDIO_SPEC.md updated. The prop-viewport (Assets / Prop Library) `F` frame key is unchanged.
 - Next: user compiles (scons), then tries the shortcuts (including text fields and right-click flight with E), fullscreen and the Outlines key, Reset Layout's dialog, a Sprite Media sheet in the viewport, Event Previewer and Play tab, Shift-scaling on a sprite and a prop, and runs `smoke_cli.gd` on a scratch copy of the RM project.
 
+<<<<<<< HEAD
 ## Kimya: merged origin/main (C++ not compiled yet)
 - `studio_editor_plugin.{h,cpp}`: kept Kimya's **Studio ▾** menu (Import, Problems, SFX, Godot UI, Reset Layout) and added main's **Godot Advanced ▾** popup after it. Main's standalone Reset Layout and SFX buttons are not added (the menu has both).
 - Reset Layout (menu item) now asks first (`ConfirmationDialog`), then resets Kimya's Nodes / Timeline panels and every `StudioDockCanvas` window.
 - **Godot UI** and **Pin Native Bars** are one setting (`godot_ui_on`, saved as before). `_apply_studio_docks()` sets distraction-free mode, then `_apply_studio_chrome()` (Kimya: scene tabs, switcher, run bar, bottom dock) and `_set_native_bars_hidden()` (main: title-bar menus, bottom strip). Godot's menus are in Godot Advanced while Godot UI is off.
 - Everything else from main comes along: `.glb` props, `StudioSpriteMedia`, E / R / T / F / G / backtick shortcuts, Shift-scaling, dock windows, physics props.
 - Next: user compiles (scons), then checks the Studio menu, Godot Advanced, the Godot UI / Pin Native Bars sync, Reset Layout on a Kimya tab and on an Events or Assets tab.
+=======
+## Lifelike lighting, GLB node_path props and playtest fixes (C++ not compiled yet)
+- Environment: `tonemap_mode` (linear / filmic / aces / agx; omitted = linear, new scenes = agx), `tonemap_exposure` 0.1-4, `ssao` / `ssil` blocks, `sky_radiance`. `shadow_blur` 0-10 on scene lights, prop lights and the preset sun. Rows in Environment & Lighting and the light inspectors (Side Scroll, Maps, Assets); lighting presets carry the new keys. See STUDIO_SPEC.md, "Lifelike lighting".
+- Prop material: `normal_texture_path`, `normal_scale` (-4..4), `roughness_texture_path` (triplanar like the albedo texture); Normal Map / Roughness Map rows in the 3D Prop Maker.
+- GLB sub-node props: `node_path` on model blueprints (subtree only, origin reset, GeometryInstance3D bounds). Prop Library: node_path field and **Split GLB into Props...** dialog. Problem Checker flags a `node_path` that isn't in its model. New `model_has_node`, `model_node_paths`.
+- Playtest: the walking player takes the Player Spawn's scale (`StudioPlayPage::_build_player_3d`, `game_runner.gd`); F5 / F6 run the project / current scene from the Studio (`StudioEditorPlugin::_main_gui_input`); the Play canvas and HUD lose the editor focus ring (`_strip_focus_rings`).
+- Smoke test: `_check_lifelike_lighting()`, `_check_glb_node_path()`. Not run (no scons, no Godot run in this pass).
+- Part A (rm_server_rack drag lag and mouse fallback) is untouched on purpose; the investigation and A/B test plan are in the session notes.
+- Next: user compiles (scons), runs `smoke_cli.gd` on a scratch copy of the RM project, then checks the new rows and presets, Split GLB on a multi-node model, F5 / F6 in Studio, a scaled Player Spawn in the Play tab and the game, and the Play canvas focus ring.
+>>>>>>> origin/main

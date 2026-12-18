@@ -8,8 +8,8 @@
 
 namespace StudioLightingPresets {
 
-static const char *ENVIRONMENT_KEYS[] = { "background_color", "ambient_color", "ambient_energy", "fog", "sky", "glow" };
-static const char *SUN_KEYS[] = { "rotation_deg", "color", "energy", "shadow_enabled" };
+static const char *ENVIRONMENT_KEYS[] = { "background_color", "ambient_color", "ambient_energy", "fog", "sky", "glow", "tonemap_mode", "tonemap_exposure", "ssao", "ssil", "sky_radiance" };
+static const char *SUN_KEYS[] = { "rotation_deg", "color", "energy", "shadow_enabled", "shadow_blur" };
 
 static Array _vec(double p_x, double p_y, double p_z) {
 	Array v;

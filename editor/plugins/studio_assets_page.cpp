@@ -1394,6 +1394,9 @@ void StudioAssetsPage::_fill_part_fields() {
 
 		const Dictionary part_mat = part["material"];
 		texture_edit->set_text(part_mat["texture_path"]);
+		normal_edit->set_text(part_mat.get("normal_texture_path", ""));
+		normal_scale_spin->set_value_no_signal(double(part_mat.get("normal_scale", 1.0)));
+		roughness_map_edit->set_text(part_mat.get("roughness_texture_path", ""));
 		triplanar_check->set_pressed_no_signal(part_mat["triplanar"]);
 		tint_picker->set_pick_color(Color::html(String(part_mat["tint"])));
 		const Array uv = part_mat["uv_scale"];
@@ -1667,8 +1670,24 @@ void StudioAssetsPage::_texture_browse(int p_face) {
 	texture_dialog->popup_file_dialog();
 }
 
+void StudioAssetsPage::_normal_text_changed(const String &p_text) {
+	_set_material_value("normal_texture_path", p_text.strip_edges(), "normal_texture");
+}
+
+void StudioAssetsPage::_normal_scale_changed(double p_value) {
+	_set_material_value("normal_scale", CLAMP(p_value, -4.0, 4.0), "normal_scale");
+}
+
+void StudioAssetsPage::_roughness_map_text_changed(const String &p_text) {
+	_set_material_value("roughness_texture_path", p_text.strip_edges(), "roughness_texture");
+}
+
 void StudioAssetsPage::_texture_clear(int p_face) {
-	if (p_face < 0) {
+	if (p_face == -2) {
+		_set_material_value("normal_texture_path", "", String());
+	} else if (p_face == -3) {
+		_set_material_value("roughness_texture_path", "", String());
+	} else if (p_face < 0) {
 		_set_material_value("texture_path", "", String());
 	} else if (p_face < face_rows.size()) {
 		face_rows[p_face].edit->set_text(String());
@@ -1678,7 +1697,11 @@ void StudioAssetsPage::_texture_clear(int p_face) {
 }
 
 void StudioAssetsPage::_texture_selected(const String &p_path) {
-	if (texture_dialog_face < 0) {
+	if (texture_dialog_face == -2) {
+		_set_material_value("normal_texture_path", p_path, String());
+	} else if (texture_dialog_face == -3) {
+		_set_material_value("roughness_texture_path", p_path, String());
+	} else if (texture_dialog_face < 0) {
 		_set_material_value("texture_path", p_path, String());
 	} else if (texture_dialog_face < face_rows.size()) {
 		face_rows[texture_dialog_face].edit->set_text(p_path);
@@ -2042,6 +2065,45 @@ StudioAssetsPage::StudioAssetsPage() {
 	filter_option->add_item(TTRC("Linear"));
 	filter_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioAssetsPage::_filter_selected));
 	_add_row(material_grid, TTRC("Filter"), filter_option);
+
+	// Triplanar normal and roughness maps; they follow Mapping, UV Scale, UV Offset and Filter like the texture.
+	HBoxContainer *normal_row = memnew(HBoxContainer);
+	normal_edit = memnew(LineEdit);
+	normal_edit->set_h_size_flags(SIZE_EXPAND_FILL);
+	normal_edit->set_placeholder(TTRC("res://textures/..._Normal.png"));
+	normal_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioAssetsPage::_normal_text_changed));
+	normal_row->add_child(normal_edit);
+	Button *normal_browse = memnew(Button);
+	normal_browse->set_text(TTRC("Browse..."));
+	normal_browse->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_texture_browse).bind(-2));
+	normal_row->add_child(normal_browse);
+	Button *normal_clear = memnew(Button);
+	normal_clear->set_text(TTRC("Clear"));
+	normal_clear->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_texture_clear).bind(-2));
+	normal_row->add_child(normal_clear);
+	_add_row(material_grid, TTRC("Normal Map"), normal_row);
+	normal_scale_spin = memnew(SpinBox);
+	normal_scale_spin->set_min(-4.0);
+	normal_scale_spin->set_max(4.0);
+	normal_scale_spin->set_step(0.05);
+	normal_scale_spin->set_value_no_signal(1.0);
+	normal_scale_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_normal_scale_changed));
+	_add_row(material_grid, TTRC("Normal Scale"), normal_scale_spin);
+	HBoxContainer *roughness_row = memnew(HBoxContainer);
+	roughness_map_edit = memnew(LineEdit);
+	roughness_map_edit->set_h_size_flags(SIZE_EXPAND_FILL);
+	roughness_map_edit->set_placeholder(TTRC("res://textures/..._Roughness.png"));
+	roughness_map_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioAssetsPage::_roughness_map_text_changed));
+	roughness_row->add_child(roughness_map_edit);
+	Button *roughness_browse = memnew(Button);
+	roughness_browse->set_text(TTRC("Browse..."));
+	roughness_browse->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_texture_browse).bind(-3));
+	roughness_row->add_child(roughness_browse);
+	Button *roughness_clear = memnew(Button);
+	roughness_clear->set_text(TTRC("Clear"));
+	roughness_clear->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_texture_clear).bind(-3));
+	roughness_row->add_child(roughness_clear);
+	_add_row(material_grid, TTRC("Roughness Map"), roughness_row);
 	_build_material_extras(material_grid);
 
 	// Per-face textures (box and wedge).

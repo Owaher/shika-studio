@@ -17,6 +17,7 @@ class Label;
 class LineEdit;
 class StudioDockCanvas;
 class StudioPropViewport;
+class Tree;
 
 // Studio > Database > Prop Library (Milestone 1, see STUDIO_SPEC.md, "3D props"): the 3D props in
 // res://props (the Prop Maker's .json files and any .glb models), searchable and filterable by tag,
@@ -75,6 +76,24 @@ class StudioPropLibrary : public HBoxContainer {
 	ColorPickerButton *tint_button = nullptr;
 	HSlider *opacity_slider = nullptr;
 	bool updating_blueprint = false;
+	LineEdit *node_path_edit = nullptr; // The blueprint's node_path: one node inside the model ("" is the whole model).
+
+	// Split GLB into Props (STUDIO_SPEC.md, "Split GLB into Props"): one blueprint per node of a model.
+	Button *split_button = nullptr;
+	ConfirmationDialog *split_dialog = nullptr;
+	OptionButton *split_group_option = nullptr;
+	Label *split_notice = nullptr;
+	LineEdit *split_prefix_edit = nullptr;
+	OptionButton *split_pivot_option = nullptr;
+	CheckBox *split_collision_check = nullptr;
+	CheckBox *split_overwrite_check = nullptr;
+	Tree *split_tree = nullptr;
+	String split_model_path;
+
+	void _split_pressed();
+	void _split_fill();
+	void _split_set_all(bool p_checked);
+	void _split_confirmed();
 
 	void _import_pressed();
 	void _import_file_selected(const String &p_path);
