@@ -137,6 +137,7 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 		MENU_ADD_INLINE_PROP, // Phase 2.
 		MENU_ADD_CROWD,
 		MENU_ADD_PROBE, // Reflection probe.
+		MENU_ADD_DECAL,
 		MENU_LOCK,
 		MENU_UNLOCK,
 		MENU_UNLOCK_ALL,

@@ -81,10 +81,11 @@ enum ItemClass {
 	CLS_TILE,
 	CLS_MEDIA_SPRITE, // Only a field bit: a sprite_2d with media_type "sprite" (never returned by _selected_class).
 	CLS_PROBE, // A reflection probe.
+	CLS_DECAL,
 };
 #define CLS_BIT(c) (1 << (c))
 static constexpr int MASK_SPRITES = CLS_BIT(CLS_SPRITE) | CLS_BIT(CLS_NPC) | CLS_BIT(CLS_SPAWN);
-static constexpr int MASK_OBJECTS = CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_CROWD) | CLS_BIT(CLS_TILE) | CLS_BIT(CLS_PROBE);
+static constexpr int MASK_OBJECTS = CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_CROWD) | CLS_BIT(CLS_TILE) | CLS_BIT(CLS_PROBE) | CLS_BIT(CLS_DECAL);
 static constexpr int MASK_CONDITION = CLS_BIT(CLS_NPC) | CLS_BIT(CLS_TRIGGER);
 static constexpr int MASK_LIGHTS = CLS_BIT(CLS_LIGHT_DIR) | CLS_BIT(CLS_LIGHT_OMNI) | CLS_BIT(CLS_LIGHT_SPOT);
 static constexpr int MASK_NAMED = MASK_OBJECTS | MASK_LIGHTS | CLS_BIT(CLS_MARKER);
@@ -205,7 +206,7 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 3, "position", TTRC("Position"), 6, -1000, 1000, 0.01, "", MASK_TRANSFORM },
 	{ 3, "rotation_deg", TTRC("Rotation"), 6, -360, 360, 0.1, "", MASK_TRANSFORM },
 	{ 3, "scale", TTRC("Scale"), 6, 0.01, 100, 0.01, "", CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TILE) },
-	{ 3, "size", TTRC("Size (m)"), 6, 0.05, 500, 0.01, "", CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_CROWD) | CLS_BIT(CLS_PROBE) },
+	{ 3, "size", TTRC("Size (m)"), 6, 0.05, 500, 0.01, "", CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_CROWD) | CLS_BIT(CLS_PROBE) | CLS_BIT(CLS_DECAL) },
 	{ 3, "color", TTRC("Light Color"), 4, 0, 0, 0, "", MASK_LIGHTS },
 	{ 3, "energy", TTRC("Energy"), 1, 0, 16, 0.05, "", MASK_LIGHTS },
 	{ 3, "range", TTRC("Range"), 1, 0.1, 200, 0.1, "", CLS_BIT(CLS_LIGHT_OMNI) | CLS_BIT(CLS_LIGHT_SPOT) },
@@ -297,6 +298,9 @@ int StudioScene3DEditor::_selected_class() const {
 	}
 	if (kind == "reflection_probe") {
 		return CLS_PROBE;
+	}
+	if (kind == "decal_3d") {
+		return CLS_DECAL;
 	}
 	return kind == "trigger_3d" ? CLS_TRIGGER : CLS_PROP;
 }
@@ -1656,6 +1660,7 @@ void StudioScene3DEditor::_fill_add_items(PopupMenu *p_menu) {
 	p_menu->add_item(TTR("Add Trigger Volume"), MENU_ADD_TRIGGER);
 	p_menu->add_item(TTR("Add Crowd Zone"), MENU_ADD_CROWD);
 	p_menu->add_item(TTR("Add Reflection Probe"), MENU_ADD_PROBE);
+	p_menu->add_item(TTR("Add Decal"), MENU_ADD_DECAL);
 	p_menu->add_item(TTR("Add Camera Angle Marker"), MENU_ADD_MARKER);
 }
 
@@ -1758,6 +1763,9 @@ void StudioScene3DEditor::_menu_id_pressed(int p_id) {
 			break;
 		case MENU_ADD_PROBE:
 			_add_object("reflection_probe");
+			break;
+		case MENU_ADD_DECAL:
+			_add_object("decal_3d");
 			break;
 		case MENU_ADD_MARKER:
 			_marker_from_view();

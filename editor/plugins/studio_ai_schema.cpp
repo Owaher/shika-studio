@@ -51,7 +51,7 @@
 
 namespace {
 
-const char *OBJECT_KINDS[] = { "prop_3d", "tile_3d", "sprite_2d", "npc", "player_spawn", "trigger_3d", "crowd_zone_3d", "reflection_probe" };
+const char *OBJECT_KINDS[] = { "prop_3d", "tile_3d", "sprite_2d", "npc", "player_spawn", "trigger_3d", "crowd_zone_3d", "reflection_probe", "decal_3d" };
 const char *LIGHT_TYPES[] = { "directional", "omni", "spot" };
 const char *SCHEMA_NAMES[] = { "engine_capabilities", "scene", "map", "prop", "material", "environment", "event_commands" };
 
@@ -291,6 +291,16 @@ Dictionary _area_schema(const String &p_name, const Dictionary &p_defaults) {
 			_set_range(object_fields, "intensity", 0.0, 1.0);
 			_set_range(object_fields, "max_distance", 0.0, 16384.0);
 		}
+		if (String(kind) == "decal_3d") {
+			_set_range(object_fields, "emission_energy", 0.0, 16.0);
+			_set_range(object_fields, "albedo_mix", 0.0, 1.0);
+			_set_range(object_fields, "normal_fade", 0.0, 0.999);
+			_set_range(object_fields, "upper_fade", 0.0, 8.0);
+			_set_range(object_fields, "lower_fade", 0.0, 8.0);
+			_set_range(object_fields, "distance_fade.begin", 0.0, 4096.0);
+			_set_range(object_fields, "distance_fade.length", 0.0, 4096.0);
+			_set_range(object_fields, "cull_mask", 0.0, 1048575.0);
+		}
 		objects[kind] = object_fields;
 	}
 	schema["objects"] = objects;
@@ -368,6 +378,21 @@ Dictionary _prop_schema() {
 			field["optional"] = true;
 			field["scope"] = "runtime";
 			part_fields[String("shape_params.") + specs[i].key] = field;
+		}
+		if (String(shape) == "path") {
+			const auto array_field = [&](const char *p_key, const char *p_note) {
+				Dictionary field;
+				field["type"] = "array";
+				field["default"] = spec_defaults[p_key];
+				field["required"] = false;
+				field["optional"] = true;
+				field["scope"] = "runtime";
+				field["note"] = p_note;
+				part_fields[String("shape_params.") + p_key] = field;
+			};
+			array_field("points", "2 to 64 {p, in, out}: metres from the part's origin, handles relative to p; \"scale\" multiplies them.");
+			array_field("profile_size", "[width, height] in metres, 0.005 to 10 (circle: width is the diameter). \"scale\" leaves it alone.");
+			array_field("profile_points", "For profile \"custom\": 3 to 16 [x, y] from -0.5 to 0.5, not crossing itself.");
 		}
 		parts[shape] = part_fields;
 	}

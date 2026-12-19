@@ -1,11 +1,13 @@
 #include "studio_prop_shapes.h"
 
 #include "core/io/json.h"
+#include "core/math/geometry_2d.h"
 #include "core/math/math_funcs.h"
 #include "core/templates/hash_map.h"
 #include "scene/resources/3d/box_shape_3d.h"
 #include "scene/resources/3d/convex_polygon_shape_3d.h"
 #include "scene/resources/3d/cylinder_shape_3d.h"
+#include "scene/resources/curve.h"
 #include "scene/resources/surface_tool.h"
 
 // Keep this file and runtime/core/prop_shapes.gd in step: same parameters, formulas and vertex order
@@ -17,6 +19,20 @@ constexpr double BEVEL_MIN = 0.0005;
 constexpr int CACHE_LIMIT = 128;
 constexpr int RAIL_MAX_SPANS = 31;
 constexpr int RAIL_MAX_BALUSTERS = 128;
+constexpr int PATH_MAX_POINTS = 64;
+constexpr int PATH_MAX_SEGMENTS = 255; // 256 samples.
+constexpr int PATH_MAX_PIECES = 32;
+constexpr int PATH_MAX_PROFILE = 16;
+// Besides these scalars a path has "points", "profile_size" and "profile_points" (see params()).
+const StudioPropShapes::Spec PATH_SPECS[] = {
+	{ "profile", StudioPropShapes::PARAM_ENUM, 0, 0, 0, "circle,rect,l_molding,custom" },
+	{ "profile_sides", StudioPropShapes::PARAM_INT, 8, 3, 16, nullptr },
+	{ "sample_length", StudioPropShapes::PARAM_FLOAT, 0.2, 0.02, 5.0, nullptr },
+	{ "closed", StudioPropShapes::PARAM_BOOL, 0, 0, 1, nullptr },
+	{ "caps", StudioPropShapes::PARAM_BOOL, 1, 0, 1, nullptr },
+	{ "collision", StudioPropShapes::PARAM_ENUM, 0, 0, 0, "pieces,none" },
+	{ "flip_profile", StudioPropShapes::PARAM_BOOL, 0, 0, 1, nullptr },
+};
 
 const StudioPropShapes::Spec BOX_SPECS[] = {
 	{ "bevel", StudioPropShapes::PARAM_FLOAT, 0.0, 0.0, 10.0, nullptr },
@@ -713,6 +729,465 @@ void _railing(const Vector3 &p_size, const Dictionary &p, Surface &s, Vector<Stu
 }
 
 // ---------------------------------------------------------------------------------------------
+// Path: a 2D profile swept along Bezier control points. The part's size multiplies the points (not the
+// profile). Profile x is sideways (+Z on a path heading +X) and y is up.
+
+double _number_in(const Variant &p_value, double p_fallback, double p_low, double p_high) {
+	if (p_value.get_type() != Variant::INT && p_value.get_type() != Variant::FLOAT) {
+		return p_fallback;
+	}
+	return Math::snapped(CLAMP(double(p_value), p_low, p_high), 0.0001);
+}
+
+Array _triple(const Variant &p_value) {
+	const Array source = p_value.get_type() == Variant::ARRAY ? Array(p_value) : Array();
+	Array out;
+	for (int i = 0; i < 3; i++) {
+		out.push_back(_number_in(i < source.size() ? source[i] : Variant(0.0), 0.0, -500.0, 500.0));
+	}
+	return out;
+}
+
+Dictionary _point(const Variant &p_p, const Variant &p_in, const Variant &p_out) {
+	Dictionary point;
+	point["p"] = _triple(p_p);
+	point["in"] = _triple(p_in);
+	point["out"] = _triple(p_out);
+	return point;
+}
+
+// At most 64 {p, in, out} points; fewer than two usable ones give the default straight metre.
+Array _clean_points(const Variant &p_value) {
+	Array out;
+	if (p_value.get_type() == Variant::ARRAY) {
+		for (const Variant &entry : Array(p_value)) {
+			if (entry.get_type() == Variant::DICTIONARY && out.size() < PATH_MAX_POINTS) {
+				const Dictionary point = entry;
+				out.push_back(_point(point.get("p", Variant()), point.get("in", Variant()), point.get("out", Variant())));
+			}
+		}
+	}
+	if (out.size() < 2) {
+		out.clear();
+		for (const double x : { -0.5, 0.5 }) {
+			Array at;
+			at.push_back(x);
+			at.push_back(0.0);
+			at.push_back(0.0);
+			out.push_back(_point(at, Variant(), Variant()));
+		}
+	}
+	return out;
+}
+
+void _path_params(const Dictionary &p_source, Dictionary &r_out) {
+	r_out["points"] = _clean_points(p_source.get("points", Variant()));
+	const Variant stored_size = p_source.get("profile_size", Variant());
+	const Array size = stored_size.get_type() == Variant::ARRAY ? Array(stored_size) : Array();
+	Array profile_size;
+	for (int i = 0; i < 2; i++) {
+		profile_size.push_back(size.size() >= 2 ? _number_in(size[i], 0.1, 0.005, 10.0) : 0.1);
+	}
+	r_out["profile_size"] = profile_size;
+	Array outline;
+	const Variant stored_points = p_source.get("profile_points", Variant());
+	if (stored_points.get_type() == Variant::ARRAY) {
+		for (const Variant &entry : Array(stored_points)) {
+			if (entry.get_type() == Variant::ARRAY && Array(entry).size() >= 2 && outline.size() < PATH_MAX_PROFILE) {
+				const Array point = entry;
+				Array corner;
+				corner.push_back(_number_in(point[0], 0.0, -0.5, 0.5));
+				corner.push_back(_number_in(point[1], 0.0, -0.5, 0.5));
+				outline.push_back(corner);
+			}
+		}
+	}
+	r_out["profile_points"] = outline;
+}
+
+Vector3 _array_vec(const Variant &p_value) {
+	const Array value = p_value;
+	return Vector3(value[0], value[1], value[2]);
+}
+
+// The centreline as a polyline (metres), at most 256 samples, repeats under 1 mm dropped.
+Vector<Vector3> _path_samples(const Vector3 &p_size, const Dictionary &p_params) {
+	const Array points = p_params["points"];
+	const bool closed = bool(p_params["closed"]) && points.size() >= 3;
+	Ref<Curve3D> curve;
+	curve.instantiate();
+	const int count = points.size() + (closed ? 1 : 0);
+	for (int i = 0; i < count; i++) {
+		const Dictionary point = points[i % points.size()];
+		curve->add_point(_array_vec(point["p"]) * p_size, _array_vec(point["in"]) * p_size, _array_vec(point["out"]) * p_size);
+	}
+	Vector<double> lengths;
+	for (int i = 0; i + 1 < count; i++) {
+		// Straight spans of an open path are one segment. A loop subdivides them, to spread its closing twist.
+		if (!closed && double(curve->get_point_out(i).length_squared()) < 1e-10 && double(curve->get_point_in(i + 1).length_squared()) < 1e-10) {
+			lengths.push_back(-1.0);
+			continue;
+		}
+		double length = 0.0;
+		Vector3 previous = curve->sample(i, 0.0);
+		for (int k = 0; k < 16; k++) {
+			const Vector3 next = curve->sample(i, (k + 1) / 16.0);
+			length += previous.distance_to(next);
+			previous = next;
+		}
+		lengths.push_back(length);
+	}
+	double spacing = p_params["sample_length"];
+	Vector<int> parts;
+	while (true) {
+		parts.clear();
+		int total = 0;
+		for (const double length : lengths) {
+			const int n = length < 0.0 ? 1 : CLAMP(int(Math::ceil(length / spacing - 0.0001)), 1, PATH_MAX_SEGMENTS);
+			parts.push_back(n);
+			total += n;
+		}
+		if (total <= PATH_MAX_SEGMENTS) {
+			break;
+		}
+		spacing *= MAX(1.05, double(total) / PATH_MAX_SEGMENTS);
+	}
+	Vector<Vector3> out = { curve->get_point_position(0) };
+	for (int i = 0; i + 1 < count; i++) {
+		for (int k = 0; k < parts[i]; k++) {
+			const Vector3 point = k + 1 < parts[i] ? curve->sample(i, double(k + 1) / parts[i]) : curve->get_point_position(i + 1);
+			if (double(point.distance_to(out[out.size() - 1])) >= 0.001) {
+				out.push_back(point);
+			}
+		}
+	}
+	if (closed && out.size() > 2 && double(out[out.size() - 1].distance_to(out[0])) >= 0.001) {
+		out.push_back(out[0]);
+	}
+	if (out.size() < 2) {
+		const Vector3 only = out[0];
+		out = { only - Vector3(0.05, 0, 0), only + Vector3(0.05, 0, 0) };
+	}
+	return out;
+}
+
+// Doubles, as the runtime's script numbers are.
+double _cross2(const Vector2 &p_a, const Vector2 &p_b) {
+	return double(p_a.x) * double(p_b.y) - double(p_a.y) * double(p_b.x);
+}
+
+double _area2(const Vector<Vector2> &p_outline) {
+	double area = 0.0;
+	for (int i = 0; i < p_outline.size(); i++) {
+		area += _cross2(p_outline[i], p_outline[(i + 1) % p_outline.size()]);
+	}
+	return area * 0.5;
+}
+
+bool _is_simple(const Vector<Vector2> &p_outline) {
+	const int n = p_outline.size();
+	for (int i = 0; i < n; i++) {
+		for (int j = i + 1; j < n; j++) {
+			if (j == i + 1 || (i == 0 && j == n - 1)) {
+				continue;
+			}
+			const Vector2 a = p_outline[i];
+			const Vector2 b = p_outline[(i + 1) % n];
+			const Vector2 c = p_outline[j];
+			const Vector2 d = p_outline[(j + 1) % n];
+			if (_cross2(b - a, c - a) * _cross2(b - a, d - a) <= 0.0 && _cross2(d - c, a - c) * _cross2(d - c, b - c) <= 0.0) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+// The custom outline in metres when it can be used (three or more corners, not crossing itself), else empty.
+Vector<Vector2> _custom_outline(const Dictionary &p_params) {
+	const Array size = p_params["profile_size"];
+	const Vector2 scale(size[0], size[1]);
+	Vector<Vector2> outline;
+	for (const Variant &entry : Array(p_params["profile_points"])) {
+		const Array point = entry;
+		const Vector2 v = Vector2(point[0], point[1]) * scale;
+		if (outline.is_empty() || double(v.distance_to(outline[outline.size() - 1])) >= 0.0005) {
+			outline.push_back(v);
+		}
+	}
+	if (outline.size() > 1 && double(outline[0].distance_to(outline[outline.size() - 1])) < 0.0005) {
+		outline.resize(outline.size() - 1);
+	}
+	if (outline.size() < 3 || Math::abs(_area2(outline)) < 1e-7 || !_is_simple(outline)) {
+		return Vector<Vector2>();
+	}
+	return outline;
+}
+
+Vector<Vector2> _rect_outline(double p_x0, double p_y0, double p_x1, double p_y1) {
+	return { Vector2(p_x0, p_y0), Vector2(p_x1, p_y0), Vector2(p_x1, p_y1), Vector2(p_x0, p_y1) };
+}
+
+// Counter-clockwise, mirrored sideways when flipped.
+Vector<Vector2> _oriented(const Vector<Vector2> &p_outline, bool p_flip) {
+	Vector<Vector2> out;
+	for (const Vector2 &v : p_outline) {
+		out.push_back(p_flip ? Vector2(-v.x, v.y) : v);
+	}
+	if (_area2(out) < 0.0) {
+		out.reverse();
+	}
+	return out;
+}
+
+Vector<Vector2> _convex_hull(const Vector<Vector2> &p_outline) {
+	Vector<Vector2> sorted = p_outline;
+	sorted.sort();
+	Vector<Vector2> hull;
+	for (int pass = 0; pass < 2; pass++) {
+		Vector<Vector2> chain;
+		for (const Vector2 &v : sorted) {
+			while (chain.size() >= 2 && _cross2(chain[chain.size() - 1] - chain[chain.size() - 2], v - chain[chain.size() - 2]) <= 0.0) {
+				chain.resize(chain.size() - 1);
+			}
+			chain.push_back(v);
+		}
+		chain.resize(chain.size() - 1);
+		hull.append_array(chain);
+		sorted.reverse();
+	}
+	return hull;
+}
+
+struct Profile {
+	Vector<Vector2> outline; // Drawn.
+	Vector<Vector<Vector2>> solids; // Convex outlines that collide.
+};
+
+Profile _path_profile(const Dictionary &p_params) {
+	const Array size = p_params["profile_size"];
+	const double w = size[0];
+	const double h = size[1];
+	const bool flip = p_params["flip_profile"];
+	String kind = p_params["profile"];
+	Profile profile;
+	Vector<Vector2> outline;
+	if (kind == "custom") {
+		outline = _custom_outline(p_params);
+		if (!outline.is_empty()) {
+			profile.outline = _oriented(outline, flip);
+			profile.solids.push_back(_oriented(_convex_hull(outline), flip));
+			return profile;
+		}
+		kind = "rect";
+	}
+	if (kind == "circle") {
+		const int sides = p_params["profile_sides"];
+		for (int i = 0; i < sides; i++) {
+			const double angle = Math::TAU * i / sides - Math::PI / 2.0;
+			outline.push_back(Vector2(Math::cos(angle), Math::sin(angle)) * real_t(w) * real_t(0.5));
+		}
+	} else if (kind == "l_molding") { // A floor leg and an upright leg at the back.
+		const double t = MIN(w, h) * 0.25;
+		outline = { Vector2(-w, -h) * real_t(0.5), Vector2(w * 0.5, -h * 0.5), Vector2(w, h) * real_t(0.5), Vector2(w * 0.5 - t, h * 0.5),
+			Vector2(w * 0.5 - t, -h * 0.5 + t), Vector2(-w * 0.5, -h * 0.5 + t) };
+		profile.outline = _oriented(outline, flip);
+		profile.solids.push_back(_oriented(_rect_outline(-w * 0.5, -h * 0.5, w * 0.5, -h * 0.5 + t), flip));
+		profile.solids.push_back(_oriented(_rect_outline(w * 0.5 - t, -h * 0.5 + t, w * 0.5, h * 0.5), flip));
+		return profile;
+	} else {
+		outline = _rect_outline(-w * 0.5, -h * 0.5, w * 0.5, h * 0.5);
+	}
+	profile.outline = _oriented(outline, flip);
+	profile.solids.push_back(profile.outline);
+	return profile;
+}
+
+// The frames along the polyline, carried by the smallest rotation from segment to segment (no Frenet flips).
+struct Frames {
+	Vector<Vector3> points;
+	Vector<Vector3> dirs;
+	Vector<Vector3> sides;
+	Vector<double> lengths; // At each sample.
+	double total = 0;
+	double roll = 0; // Spread over a loop to close it.
+	bool closed = false;
+};
+
+Vector3 _transport(const Vector3 &p_side, const Vector3 &p_from, const Vector3 &p_to) {
+	const Vector3 axis = p_from.cross(p_to);
+	const double sine = axis.length();
+	Vector3 out = p_side;
+	if (sine > 1e-6) {
+		out = p_side.rotated(axis / real_t(sine), Math::atan2(sine, double(p_from.dot(p_to))));
+	}
+	return (out - p_to * out.dot(p_to)).normalized();
+}
+
+Frames _frames(const Vector<Vector3> &p_points, bool p_closed) {
+	Frames f;
+	f.points = p_points;
+	f.closed = p_closed;
+	f.lengths.push_back(0.0);
+	for (int i = 0; i + 1 < p_points.size(); i++) {
+		f.dirs.push_back((p_points[i + 1] - p_points[i]).normalized());
+		f.lengths.push_back(f.lengths[i] + double(p_points[i].distance_to(p_points[i + 1])));
+	}
+	f.total = f.lengths[f.lengths.size() - 1];
+	Vector3 up(0, 1, 0);
+	if (Math::abs(double(f.dirs[0].dot(up))) > 0.99) {
+		up = Vector3(0, 0, -1);
+	}
+	f.sides.push_back(f.dirs[0].cross(up).normalized());
+	for (int i = 1; i < f.dirs.size(); i++) {
+		f.sides.push_back(_transport(f.sides[i - 1], f.dirs[i - 1], f.dirs[i]));
+	}
+	if (p_closed) {
+		const Vector3 back = _transport(f.sides[f.sides.size() - 1], f.dirs[f.dirs.size() - 1], f.dirs[0]);
+		f.roll = Math::atan2(double(back.cross(f.sides[0]).dot(f.dirs[0])), double(back.dot(f.sides[0])));
+	}
+	return f;
+}
+
+// Sideways and up of segment k at sample i (one of its ends).
+void _basis_at(const Frames &p_f, int p_segment, int p_sample, Vector3 &r_side, Vector3 &r_up) {
+	const Vector3 dir = p_f.dirs[p_segment];
+	r_side = p_f.sides[p_segment];
+	if (p_f.closed && p_f.total > 0.0) {
+		r_side = r_side.rotated(dir, p_f.roll * p_f.lengths[p_sample] / p_f.total);
+	}
+	r_up = r_side.cross(dir).normalized();
+}
+
+// The outline at sample i, on the mitre plane between the segments meeting there (stretched at most 3x).
+Vector<Vector3> _ring(const Frames &p_f, const Vector<Vector2> &p_outline, int p_sample) {
+	const int segments = p_f.dirs.size();
+	const int i = p_f.closed ? p_sample % segments : p_sample;
+	const int after = MIN(i, segments - 1);
+	const int before = i > 0 ? i - 1 : (p_f.closed ? segments - 1 : 0);
+	const Vector3 dir = p_f.dirs[after];
+	Vector3 plane = p_f.dirs[before] + dir;
+	plane = double(plane.length_squared()) < 1e-6 ? dir : plane.normalized();
+	const double facing = MAX(double(dir.dot(plane)), 1.0 / 3.0);
+	Vector3 side, up;
+	_basis_at(p_f, after, i, side, up);
+	Vector<Vector3> out;
+	for (const Vector2 &v : p_outline) {
+		const Vector3 offset = side * v.x + up * v.y;
+		out.push_back(p_f.points[i] + offset - dir * real_t(double(offset.dot(plane)) / facing));
+	}
+	return out;
+}
+
+// Sample indices that follow the centreline within 1 cm using at most p_count straight runs.
+Vector<int> _breaks(const Vector<Vector3> &p_points, int p_count) {
+	const int last = p_points.size() - 1;
+	Vector<int> keep = { 0, last };
+	if (double(p_points[0].distance_to(p_points[last])) < 0.001) {
+		int far = 0;
+		for (int i = 0; i <= last; i++) {
+			if (double(p_points[i].distance_to(p_points[0])) > double(p_points[far].distance_to(p_points[0])) + 0.00001) {
+				far = i;
+			}
+		}
+		keep = { 0, far, last };
+	}
+	if (last <= p_count) {
+		Vector<int> all;
+		for (int i = 0; i <= last; i++) {
+			all.push_back(i);
+		}
+		return all;
+	}
+	while (keep.size() - 1 < p_count) {
+		int worst = -1;
+		double worst_distance = 0.01;
+		for (int j = 0; j + 1 < keep.size(); j++) {
+			const Vector3 a = p_points[keep[j]];
+			const Vector3 b = p_points[keep[j + 1]];
+			for (int i = keep[j] + 1; i < keep[j + 1]; i++) {
+				const Vector3 ab = b - a;
+				const double t = CLAMP(double((p_points[i] - a).dot(ab)) / MAX(double(ab.length_squared()), 1e-12), 0.0, 1.0);
+				const double distance = p_points[i].distance_to(a + ab * real_t(t));
+				if (distance > worst_distance + 0.00001) {
+					worst_distance = distance;
+					worst = i;
+				}
+			}
+		}
+		if (worst < 0) {
+			break;
+		}
+		keep.push_back(worst);
+		keep.sort();
+	}
+	return keep;
+}
+
+void _path(const Vector3 &p_size, const Dictionary &p_params, Surface &s, Vector<StudioPropShapes::Piece> &r_pieces) {
+	const Vector<Vector3> points = _path_samples(p_size, p_params);
+	const bool closed = bool(p_params["closed"]) && Array(p_params["points"]).size() >= 3 && points.size() > 3;
+	const Frames f = _frames(points, closed);
+	const Profile profile = _path_profile(p_params);
+	const Vector<Vector2> &outline = profile.outline;
+	const bool smooth = String(p_params["profile"]) == "circle";
+	const int segments = f.dirs.size();
+	Vector<Vector<Vector3>> rings;
+	for (int i = 0; i <= segments; i++) {
+		rings.push_back(_ring(f, outline, i));
+	}
+	for (int k = 0; k < segments; k++) {
+		Vector3 side0, up0, side1, up1;
+		_basis_at(f, k, k, side0, up0);
+		_basis_at(f, k, k + 1, side1, up1);
+		const double u0 = f.lengths[k];
+		const double u1 = f.lengths[k + 1];
+		double v0 = 0.0;
+		for (int e = 0; e < outline.size(); e++) {
+			const int next = (e + 1) % outline.size();
+			const Vector2 a = outline[e];
+			const Vector2 b = outline[next];
+			const double v1 = v0 + double(a.distance_to(b));
+			const Vector2 edge = Vector2(b.y - a.y, a.x - b.x).normalized();
+			const Vector2 na = smooth ? a.normalized() : edge;
+			const Vector2 nb = smooth ? b.normalized() : edge;
+			const Vector3 v[4] = { rings[k][e], rings[k + 1][e], rings[k + 1][next], rings[k][next] };
+			const Vector3 n[4] = { side0 * na.x + up0 * na.y, side1 * na.x + up1 * na.y, side1 * nb.x + up1 * nb.y, side0 * nb.x + up0 * nb.y };
+			const Vector2 uv[4] = { Vector2(u0, v0), Vector2(u1, v0), Vector2(u1, v1), Vector2(u0, v1) };
+			_quad(s, v, n, uv);
+			v0 = v1;
+		}
+	}
+	if (bool(p_params["caps"]) && !closed) {
+		const Vector<int> indices = Geometry2D::triangulate_polygon(outline);
+		for (int end = 0; end < 2; end++) {
+			const Vector<Vector3> &ring = rings[end == 0 ? 0 : segments];
+			const Vector3 normal = end == 0 ? -f.dirs[0] : f.dirs[segments - 1];
+			const Vector3 normals[3] = { normal, normal, normal };
+			for (int t = 0; t + 2 < indices.size(); t += 3) {
+				Vector3 v[3];
+				Vector2 uv[3];
+				for (int j = 0; j < 3; j++) {
+					const int index = indices[t + j];
+					v[j] = ring[index];
+					uv[j] = Vector2(outline[index].x, -outline[index].y);
+				}
+				_tri(s, v, normals, uv);
+			}
+		}
+	}
+	const Vector<int> breaks = _breaks(points, PATH_MAX_PIECES / profile.solids.size());
+	for (int j = 0; j + 1 < breaks.size(); j++) {
+		for (const Vector<Vector2> &solid : profile.solids) {
+			StudioPropShapes::Piece piece;
+			piece.type = StudioPropShapes::Piece::HULL;
+			piece.faces = _prism_faces(_ring(f, solid, breaks[j]), _ring(f, solid, breaks[j + 1]));
+			r_pieces.push_back(piece);
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
 // Cache: plain arrays only, so nothing here still holds a server resource when the program ends.
 
 struct CachedSurface {
@@ -728,6 +1203,7 @@ struct Built {
 };
 
 HashMap<String, Built> _cache;
+bool _caching = true;
 
 CachedSurface _with_tangents(const Surface &p_surface) {
 	Ref<SurfaceTool> tool;
@@ -774,6 +1250,8 @@ Built _build(const String &p_shape, const Vector3 &p_size, const Variant &p_stor
 			_stairs(p_size, p, p_stored, s, built.pieces);
 		} else if (p_shape == "railing") {
 			_railing(p_size, p, s, built.pieces);
+		} else if (p_shape == "path") {
+			_path(p_size, p, s, built.pieces);
 		}
 		surfaces.push_back(s);
 	}
@@ -782,17 +1260,19 @@ Built _build(const String &p_shape, const Vector3 &p_size, const Variant &p_stor
 			built.surfaces.push_back(_with_tangents(surface));
 		}
 	}
-	if (_cache.size() >= CACHE_LIMIT) {
+	if (_caching && _cache.size() >= CACHE_LIMIT) {
 		_cache.clear();
 	}
-	_cache[key] = built;
+	if (_caching) {
+		_cache[key] = built;
+	}
 	return built;
 }
 
 } // namespace
 
 PackedStringArray StudioPropShapes::get_shapes() {
-	return String("frame,tube,elbow,arch,stairs,railing").split(",");
+	return String("frame,tube,elbow,arch,stairs,railing,path").split(",");
 }
 
 bool StudioPropShapes::is_round(const String &p_shape) {
@@ -812,6 +1292,7 @@ const StudioPropShapes::Spec *StudioPropShapes::get_specs(const String &p_shape,
 	SHAPE_SPECS("arch", ARCH_SPECS)
 	SHAPE_SPECS("stairs", STAIRS_SPECS)
 	SHAPE_SPECS("railing", RAILING_SPECS)
+	SHAPE_SPECS("path", PATH_SPECS)
 #undef SHAPE_SPECS
 	r_count = 0;
 	return nullptr;
@@ -847,6 +1328,9 @@ Dictionary StudioPropShapes::params(const String &p_shape, const Variant &p_stor
 	for (int i = 0; i < count; i++) {
 		out[specs[i].key] = _clamp_value(specs[i], source.get(specs[i].key, Variant()));
 	}
+	if (p_shape == "path") {
+		_path_params(source, out);
+	}
 	return out;
 }
 
@@ -860,6 +1344,16 @@ Dictionary StudioPropShapes::normalize_params(const String &p_shape, const Varia
 		const bool same = specs[i].type == PARAM_FLOAT ? Math::is_equal_approx(double(value), specs[i].def) : value == _default_value(specs[i]);
 		if (!same) {
 			out[specs[i].key] = value;
+		}
+	}
+	if (p_shape == "path") {
+		out["points"] = full["points"]; // The shape itself: always stored.
+		const Array profile_size = full["profile_size"];
+		if (!(Math::is_equal_approx(double(profile_size[0]), 0.1) && Math::is_equal_approx(double(profile_size[1]), 0.1))) {
+			out["profile_size"] = profile_size;
+		}
+		if (!Array(full["profile_points"]).is_empty()) {
+			out["profile_points"] = full["profile_points"];
 		}
 	}
 	if (p_shape == "box" && !out.has("bevel")) {
@@ -907,7 +1401,68 @@ Ref<ArrayMesh> StudioPropShapes::mesh(const String &p_shape, const Vector3 &p_si
 }
 
 Vector<StudioPropShapes::Piece> StudioPropShapes::pieces(const String &p_shape, const Vector3 &p_size, const Variant &p_stored) {
+	if (p_shape == "path" && String(params(p_shape, p_stored)["collision"]) == "none") {
+		return Vector<Piece>();
+	}
 	return _build(p_shape, p_size, p_stored).pieces;
+}
+
+Vector<StudioPropShapes::Piece> StudioPropShapes::pick_pieces(const String &p_shape, const Vector3 &p_size, const Variant &p_stored) {
+	return _build(p_shape, p_size, p_stored).pieces;
+}
+
+AABB StudioPropShapes::local_aabb(const String &p_shape, const Vector3 &p_size, const Variant &p_stored) {
+	if (p_shape != "path") {
+		return AABB(-p_size * 0.5, p_size);
+	}
+	const Built built = _build(p_shape, p_size, p_stored);
+	AABB box;
+	bool first = true;
+	for (const CachedSurface &surface : built.surfaces) {
+		for (const Vector3 &vertex : surface.vertices) {
+			if (first) {
+				box = AABB(vertex, Vector3());
+				first = false;
+			} else {
+				box.expand_to(vertex);
+			}
+		}
+	}
+	return box;
+}
+
+StudioPropShapes::PathInfo StudioPropShapes::path_info(const Vector3 &p_size, const Variant &p_stored) {
+	const Dictionary p = params("path", p_stored);
+	const Vector<Vector3> points = _path_samples(p_size, p);
+	PathInfo info;
+	info.samples = points.size();
+	const Array profile_size = p["profile_size"];
+	const double reach = MAX(double(profile_size[0]), double(profile_size[1])) * 0.5;
+	// The inner side of a segment folds over when the mitres at its two ends overlap.
+	double previous_turn = 0.0;
+	for (int i = 0; i + 1 < points.size(); i++) {
+		const Vector3 along = points[i + 1] - points[i];
+		const double length = along.length();
+		info.length += length;
+		double turn = 0.0;
+		if (i + 2 < points.size()) {
+			turn = double(along.normalized().angle_to((points[i + 2] - points[i + 1]).normalized()));
+		}
+		if (reach * (Math::tan(MIN(previous_turn, 3.0) * 0.5) + Math::tan(MIN(turn, 3.0) * 0.5)) > length + 0.0001) {
+			info.tight_bend = true;
+		}
+		previous_turn = turn;
+	}
+	info.custom_fallback = String(p["profile"]) == "custom" && _custom_outline(p).is_empty();
+	return info;
+}
+
+Vector<Vector3> StudioPropShapes::path_line(const Vector3 &p_size, const Variant &p_stored) {
+	return _path_samples(p_size, params("path", p_stored));
+}
+
+void StudioPropShapes::set_caching(bool p_caching) {
+	_caching = p_caching;
 }
 
 Vector<Vector3> StudioPropShapes::piece_points(const Piece &p_piece) {

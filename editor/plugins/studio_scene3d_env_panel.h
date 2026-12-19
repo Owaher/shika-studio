@@ -14,7 +14,7 @@ class SpinBox;
 // The 3D editor's controls for the optional lighting and atmosphere settings (see STUDIO_SPEC.md,
 // "Reflections, atmosphere and post-processing"), kept out of studio_scene3d_editor.cpp. ENVIRONMENT shows
 // the scene's extra environment blocks and camera.dof; ITEM shows a selected light's shadow bias and colour
-// temperature, or a reflection probe's settings. A key is written only when its control is used.
+// temperature, or a reflection probe's or a decal's settings. A key is written only when its control is used.
 class StudioScene3DEnvPanel : public VBoxContainer {
 	GDCLASS(StudioScene3DEnvPanel, VBoxContainer);
 
@@ -68,7 +68,7 @@ private:
 
 public:
 	void set_callbacks(const Callable &p_before_change, const Callable &p_after_change);
-	// ENVIRONMENT: p_scene. ITEM: the selected light or probe; anything else (or empty) hides the panel.
+	// ENVIRONMENT: p_scene. ITEM: the selected light, probe or decal; anything else (or empty) hides the panel.
 	void show_target(const Dictionary &p_target, bool p_locked = false);
 
 	StudioScene3DEnvPanel(Mode p_mode);

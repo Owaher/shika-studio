@@ -18,6 +18,7 @@ class ConfirmationDialog;
 class EditorFileDialog;
 class GridContainer;
 class HFlowContainer;
+class ImmediateMesh;
 class Label;
 class LineEdit;
 class MenuButton;
@@ -62,6 +63,7 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 		MENU_ADD_ARCH,
 		MENU_ADD_STAIRS,
 		MENU_ADD_RAILING,
+		MENU_ADD_PATH,
 		MENU_MIRROR_X,
 		MENU_MIRROR_Y,
 		MENU_MIRROR_Z,
@@ -173,6 +175,14 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 	Control *shape_frame = nullptr;
 	String shape_fields_for;
 	HashMap<String, Control *> shape_controls;
+	// Path point editing (studio_assets_page_path.cpp). The handle: 0 the point, 1 its "in", 2 its "out".
+	bool path_edit = false;
+	int path_point = -1;
+	int path_handle = 0;
+	SpinBox *path_size_spins[2] = {};
+	LineEdit *path_outline = nullptr;
+	Button *path_edit_button = nullptr;
+	Button *path_buttons[4] = {};
 	SpinBox *vec_spins[3][3] = {};
 	LineEdit *texture_edit = nullptr;
 	LineEdit *normal_edit = nullptr; // Triplanar normal map (texture_dialog_face -2).
@@ -446,6 +456,23 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 	void _shape_toggled(bool p_pressed, const String &p_key);
 	void _shape_option_selected(int p_index, const String &p_key);
 	void _set_shape_param(const String &p_key, const Variant &p_value);
+	bool _path_active() const;
+	Vector3 _path_marker(const Dictionary &p_part, const Dictionary &p_point, int p_handle) const;
+	bool _path_gizmo_state(StudioGizmo3D::State &r_state) const;
+	void _path_apply(const Array &p_points);
+	bool _path_drag(const Vector3 &p_position);
+	bool _path_press(const Point2 &p_pos);
+	void _path_overlay(const Ref<ImmediateMesh> &p_lines);
+	bool _path_delete_point();
+	void _path_edit_toggled(bool p_on);
+	void _path_insert_pressed();
+	void _path_delete_pressed();
+	void _path_handles_pressed(bool p_smooth);
+	void _path_profile_size_changed(double p_value, int p_axis);
+	void _path_outline_submitted(const String &p_text);
+	void _path_outline_left();
+	void _build_path_fields();
+	void _fill_path_fields(const Dictionary &p_part);
 	void _name_changed(const String &p_text);
 	void _id_changed(const String &p_text);
 	void _tags_changed(const String &p_text);

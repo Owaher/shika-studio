@@ -97,7 +97,10 @@ void StudioScene3DEnvPanel::_add_row(const String &p_path, const String &p_key, 
 		row.control = check;
 	} else if (p_type == ROW_COLOR) {
 		ColorPickerButton *picker = memnew(ColorPickerButton);
-		picker->set_edit_alpha(false);
+		picker->set_edit_alpha(p_options == "alpha");
+		if (p_options == "alpha") {
+			row.options.push_back(p_options); // Saved with its alpha.
+		}
 		picker->connect("color_changed", callable_mp(this, &StudioScene3DEnvPanel::_color_changed).bind(index));
 		row.control = picker;
 	} else if (p_type == ROW_OPTION) {
@@ -187,7 +190,7 @@ void StudioScene3DEnvPanel::_bool_changed(bool p_value, int p_row) {
 }
 
 void StudioScene3DEnvPanel::_color_changed(const Color &p_color, int p_row) {
-	_write(p_row, "#" + p_color.to_html(false));
+	_write(p_row, "#" + p_color.to_html(!rows[p_row].options.is_empty()));
 }
 
 void StudioScene3DEnvPanel::_option_selected(int p_index, int p_row) {
@@ -290,9 +293,10 @@ void StudioScene3DEnvPanel::show_target(const Dictionary &p_target, bool p_locke
 	if (mode == ITEM) {
 		const bool light = light_type == "directional" || light_type == "omni" || light_type == "spot";
 		const bool probe = String(p_target.get("kind", "")) == "reflection_probe";
-		visible = light || probe;
-		for (int i = 0; i < 2; i++) { // Section 0: lights. Section 1: reflection probe.
-			const bool shown = i == 0 ? light : probe;
+		const bool decal = String(p_target.get("kind", "")) == "decal_3d";
+		visible = light || probe || decal;
+		for (int i = 0; i < 3; i++) { // Section 0: lights. Section 1: reflection probe. Section 2: decal.
+			const bool shown = i == 0 ? light : (i == 1 ? probe : decal);
 			section_buttons[i]->set_visible(shown);
 			section_grids[i]->set_visible(shown && section_buttons[i]->is_pressed());
 		}
@@ -337,6 +341,22 @@ StudioScene3DEnvPanel::StudioScene3DEnvPanel(Mode p_mode) {
 		_add_row("", "interior", TTR("Interior"), ROW_BOOL, false, 0, 1, 1, "", TTR("Leaves the sky out."));
 		_add_row("", "update_mode", TTR("Update"), ROW_OPTION, "once", 0, 1, 1, "once:Once (cheap),always:Always (expensive)");
 		_add_row("", "enable_shadows", TTR("Shadows In Capture"), ROW_BOOL, false);
+
+		_add_section(TTR("Decal"), true);
+		_add_row("", "albedo_path", TTR("Albedo (res://)"), ROW_PATH, "", 0, 1, 1, "", TTR("Projected along the box's -Y. Normal and ORM maps need it."));
+		_add_row("", "normal_path", TTR("Normal Map"), ROW_PATH, "");
+		_add_row("", "orm_path", TTR("ORM Map"), ROW_PATH, "", 0, 1, 1, "", TTR("Occlusion, roughness, metallic."));
+		_add_row("", "emission_path", TTR("Emission Map"), ROW_PATH, "");
+		_add_row("", "emission_energy", TTR("Emission Energy"), ROW_NUMBER, 1.0, 0, 16, 0.05);
+		_add_row("", "modulate", TTR("Modulate"), ROW_COLOR, "#ffffffff", 0, 1, 1, "alpha");
+		_add_row("", "albedo_mix", TTR("Albedo Mix"), ROW_NUMBER, 1.0, 0, 1, 0.01, "", TTR("0: only the normal and ORM maps change the surface."));
+		_add_row("", "normal_fade", TTR("Normal Fade"), ROW_NUMBER, 0.0, 0, 0.999, 0.001, "", TTR("Fades on surfaces turned away from the projection."));
+		_add_row("", "upper_fade", TTR("Upper Fade"), ROW_NUMBER, 0.3, 0, 8, 0.01);
+		_add_row("", "lower_fade", TTR("Lower Fade"), ROW_NUMBER, 0.3, 0, 8, 0.01);
+		_add_row("distance_fade", "enabled", TTR("Distance Fade"), ROW_BOOL, false);
+		_add_row("distance_fade", "begin", TTR("Fade Begin (m)"), ROW_NUMBER, 40.0, 0, 4096, 0.1);
+		_add_row("distance_fade", "length", TTR("Fade Length (m)"), ROW_NUMBER, 10.0, 0, 4096, 0.1);
+		_add_row("", "cull_mask", TTR("Cull Mask (layer bits)"), ROW_NUMBER, 1048575.0, 0, 1048575, 1, "", TTR("Which render layers receive the decal. Everything is on layer 1 today, sprites included."));
 		return;
 	}
 

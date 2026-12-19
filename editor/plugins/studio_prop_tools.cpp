@@ -69,6 +69,20 @@ Dictionary StudioPropTools::mirrored_part(const Dictionary &p_part, int p_axis) 
 		basis = mirror * StudioPropBuilder::part_transform(p_part).basis * Basis::from_scale(own);
 	}
 	set_vec3(copy, "rotation_deg", basis_degrees(basis));
+	if (shape == "path") {
+		// The points themselves are reflected across X, and the outline with them.
+		Dictionary params = StudioPropShapes::params(shape, p_part.get("shape_params", Variant()));
+		const Array points = params["points"];
+		for (int i = 0; i < points.size(); i++) {
+			Dictionary point = points[i];
+			for (const char *key : { "p", "in", "out" }) {
+				Array value = point[key];
+				value[0] = -double(value[0]);
+			}
+		}
+		params["flip_profile"] = !bool(params["flip_profile"]);
+		copy["shape_params"] = StudioPropShapes::normalize_params(shape, params);
+	}
 
 	// Face textures follow the faces they were on.
 	Dictionary part_mat = copy.get("material", Dictionary());
@@ -152,7 +166,7 @@ bool StudioPropTools::raycast_part(const Dictionary &p_part, const Vector3 &p_or
 		const Variant shape_params = p_part.get("shape_params", Variant());
 		bool hit = false;
 		Vector3 hit_normal;
-		for (const StudioPropShapes::Piece &piece : StudioPropShapes::pieces(shape, size, shape_params)) {
+		for (const StudioPropShapes::Piece &piece : StudioPropShapes::pick_pieces(shape, size, shape_params)) {
 			Vector<Vector<Vector3>> faces = piece.faces;
 			if (piece.type != StudioPropShapes::Piece::HULL) {
 				// Boxes, and a cylinder as its box's ring of 12.
@@ -342,7 +356,7 @@ Dictionary StudioPropTools::part_on_surface(const String &p_shape, const String 
 	const Basis basis = align_vectors(axis, p_normal);
 	const Vector3 size = StudioPropBuilder::part_size(part);
 	// A quad is lifted a hair off the surface so the two don't fight for the same pixels.
-	const real_t lift = p_shape == "quad" ? size.z * real_t(0.5) + real_t(0.001) : size.y * real_t(0.5);
+	const real_t lift = p_shape == "quad" ? size.z * real_t(0.5) + real_t(0.001) : -StudioPropBuilder::part_local_aabb(part).position.y;
 	set_vec3(part, "rotation_deg", basis_degrees(basis));
 	set_vec3(part, "position", p_point + p_normal * lift);
 	return part;
@@ -360,7 +374,7 @@ Array StudioPropTools::parts_snapped_to_surface(const Array &p_parts, int p_prim
 	const Basis new_basis = align_vectors(axis, p_normal);
 	const Basis turn = new_basis * old_basis.inverse();
 	const Vector3 size = StudioPropBuilder::part_size(primary);
-	const real_t half = shape == "quad" ? size.z * real_t(0.5) + real_t(0.001) : size.y * real_t(0.5);
+	const real_t half = shape == "quad" ? size.z * real_t(0.5) + real_t(0.001) : -StudioPropBuilder::part_local_aabb(primary).position.y;
 	const Vector3 old_foot = get_vec3(primary, "position") - old_basis.xform(axis * half);
 	for (int i = 0; i < p_parts.size(); i++) {
 		Dictionary copy = Dictionary(p_parts[i]).duplicate(true);

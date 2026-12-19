@@ -51,7 +51,7 @@ static constexpr double GRID_SNAPS[] = { 0.05, 0.1, 0.25 };
 static constexpr double ROTATION_SNAPS[] = { 15.0, 45.0 };
 static constexpr int UNDO_LIMIT = 100;
 static constexpr uint64_t UNDO_COALESCE_MSEC = 800;
-static constexpr const char *SHAPE_LABELS[] = { TTRC("Box"), TTRC("Wedge"), TTRC("Cylinder"), TTRC("Sphere"), TTRC("Cone"), TTRC("Quad"), TTRC("Frame"), TTRC("Tube"), TTRC("Elbow"), TTRC("Arch"), TTRC("Stairs"), TTRC("Railing") };
+static constexpr const char *SHAPE_LABELS[] = { TTRC("Box"), TTRC("Wedge"), TTRC("Cylinder"), TTRC("Sphere"), TTRC("Cone"), TTRC("Quad"), TTRC("Frame"), TTRC("Tube"), TTRC("Elbow"), TTRC("Arch"), TTRC("Stairs"), TTRC("Railing"), TTRC("Path") };
 static constexpr const char *PIVOT_LABELS[] = { TTRC("Bottom-Center"), TTRC("Center"), TTRC("Back-Center") };
 static constexpr const char *PIVOT_VALUES[] = { "bottom_center", "center", "back_center" };
 
@@ -759,6 +759,7 @@ void StudioAssetsPage::_update_overlays() {
 			_add_line(outline, p - Vector3(0, 0.1, 0), p + Vector3(0, 0.1, 0), color);
 			_add_line(outline, p - Vector3(0, 0, 0.1), p + Vector3(0, 0, 0.1), color);
 		}
+		_path_overlay(outline);
 		outline->surface_end();
 	}
 	selection_box->set_transform(Transform3D());
@@ -778,6 +779,9 @@ void StudioAssetsPage::_set_mode(int p_mode) {
 
 StudioGizmo3D::State StudioAssetsPage::gizmo_get_state() const {
 	StudioGizmo3D::State state;
+	if (_path_gizmo_state(state)) {
+		return state;
+	}
 	if (_has_light()) {
 		if (_is_light_locked(selected_light)) {
 			return state;
@@ -799,6 +803,13 @@ StudioGizmo3D::State StudioAssetsPage::gizmo_get_state() const {
 	state.extent = StudioPropBuilder::part_size(primary);
 	state.size = _get_vec3(primary, "scale");
 	state.lock_xz = _is_round_shape(String(primary["shape"]));
+	if (String(primary["shape"]) == "path") {
+		// Its box is what's swept, which needn't be centred; "scale" multiplies the points.
+		const AABB bounds = StudioPropBuilder::part_local_aabb(primary);
+		state.extent = bounds.size;
+		state.center_offset = bounds.get_center();
+		state.relative = true;
+	}
 	return state;
 }
 
@@ -825,7 +836,7 @@ void StudioAssetsPage::gizmo_set_state(const StudioGizmo3D::State &p_state) {
 		_fill_light_fields();
 		return;
 	}
-	if (!_has_selection()) {
+	if (!_has_selection() || _path_drag(p_state.position)) {
 		return;
 	}
 	const Vector3 offset = p_state.position - group_start_state.position;
@@ -874,7 +885,14 @@ void StudioAssetsPage::gizmo_set_state(const StudioGizmo3D::State &p_state) {
 			follower.extent = StudioPropBuilder::part_size(start_part);
 			Dictionary resized = start_part.duplicate();
 			_set_vec3(resized, "scale", new_size);
-			const Vector3 grown = StudioPropBuilder::part_size(resized); // A quad's thickness never changes.
+			Vector3 grown = StudioPropBuilder::part_size(resized); // A quad's thickness never changes.
+			if (String(start_part.get("shape", "")) == "path") {
+				const AABB bounds = StudioPropBuilder::part_local_aabb(start_part);
+				follower.extent = bounds.size;
+				follower.center_offset = bounds.get_center();
+				follower.relative = true;
+				grown = StudioPropBuilder::part_local_aabb(resized).size;
+			}
 			_set_vec3(target_part, "scale", new_size);
 			_set_vec3(target_part, "position", gizmo.resize_position(follower, Vector3(grown.x / MAX(follower.extent.x, 0.0001), grown.y / MAX(follower.extent.y, 0.0001), grown.z / MAX(follower.extent.z, 0.0001))));
 		}
@@ -1021,6 +1039,10 @@ void StudioAssetsPage::_viewport_input(const Ref<InputEvent> &p_event) {
 			viewport->accept_event();
 			return;
 		}
+		if (button->is_pressed() && tool == TOOL_NONE && _path_press(button->get_position())) {
+			viewport->accept_event();
+			return;
+		}
 		if (button->is_pressed() && _tool_press(button)) {
 			marquee_pending = false;
 			marquee_active = false;
@@ -1156,7 +1178,9 @@ void StudioAssetsPage::shortcut_input(const Ref<InputEvent> &p_event) {
 	} else if (command) {
 		handled = false;
 	} else if (code == Key::KEY_DELETE || code == Key::BACKSPACE) {
-		_delete_selected();
+		if (!_path_delete_point()) {
+			_delete_selected();
+		}
 	} else if (code == Key::T) {
 		_set_mode(StudioGizmo3D::MODE_FACE);
 	} else if (code == Key::V) {
@@ -1260,7 +1284,7 @@ void StudioAssetsPage::_snap_to_floor() {
 
 void StudioAssetsPage::_fill_add_items(PopupMenu *p_menu) {
 	const PackedStringArray shapes = StudioPropBuilder::get_shapes();
-	for (int i = 0; i < shapes.size() && i <= MENU_ADD_RAILING - MENU_ADD_BOX; i++) {
+	for (int i = 0; i < shapes.size() && i <= MENU_ADD_PATH - MENU_ADD_BOX; i++) {
 		p_menu->add_item(vformat(TTR("Add %s"), TTRGET(SHAPE_LABELS[i])), MENU_ADD_BOX + i);
 	}
 	p_menu->add_separator();
@@ -1315,7 +1339,7 @@ void StudioAssetsPage::_popup_context_menu(const Vector2 &p_screen_position) {
 }
 
 void StudioAssetsPage::_menu_id_pressed(int p_id) {
-	if (p_id >= MENU_ADD_BOX && p_id <= MENU_ADD_RAILING) {
+	if (p_id >= MENU_ADD_BOX && p_id <= MENU_ADD_PATH) {
 		const PackedStringArray shapes = StudioPropBuilder::get_shapes();
 		const int shape_index = p_id - MENU_ADD_BOX;
 		if (shape_index < shapes.size()) {

@@ -13,6 +13,7 @@
 #include "editor/plugins/studio_tiles_3d.h"
 #include "editor/plugins/studio_weather_3d.h"
 #include "scene/3d/camera_3d.h"
+#include "scene/3d/decal.h"
 #include "scene/3d/light_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/multimesh_instance_3d.h"
@@ -70,7 +71,7 @@ static Basis _euler_basis(const Vector3 &p_degrees) {
 }
 
 bool StudioScene3D::is_box_kind(const String &p_kind) {
-	return p_kind == "trigger_3d" || p_kind == "crowd_zone_3d" || p_kind == "reflection_probe";
+	return p_kind == "trigger_3d" || p_kind == "crowd_zone_3d" || p_kind == "reflection_probe" || p_kind == "decal_3d";
 }
 
 bool StudioScene3D::has_inline_prop(const Dictionary &p_object) {
@@ -195,6 +196,24 @@ Dictionary StudioScene3D::default_object(const String &p_kind) {
 		object["interior"] = false;
 		object["update_mode"] = "once"; // Or "always", which re-renders six views every frame.
 		object["enable_shadows"] = false;
+	} else if (p_kind == "decal_3d") {
+		object["name"] = "Decal";
+		object["albedo_path"] = "";
+		object["normal_path"] = "";
+		object["orm_path"] = "";
+		object["emission_path"] = "";
+		object["emission_energy"] = 1.0;
+		object["modulate"] = "#ffffffff";
+		object["albedo_mix"] = 1.0;
+		object["normal_fade"] = 0.0;
+		object["upper_fade"] = 0.3;
+		object["lower_fade"] = 0.3;
+		Dictionary fade;
+		fade["enabled"] = false;
+		fade["begin"] = 40.0;
+		fade["length"] = 10.0;
+		object["distance_fade"] = fade;
+		object["cull_mask"] = 1048575; // Every render layer.
 	} else {
 		object["name"] = p_kind == "npc" ? "NPC" : (p_kind == "player_spawn" ? "Player" : "Sprite");
 		if (p_kind == "npc") {
@@ -221,7 +240,7 @@ Dictionary StudioScene3D::default_object(const String &p_kind) {
 	if (p_kind != "trigger_3d") {
 		// Crowd zones fade their walkers with it. A probe has nothing to fade: its 0 keeps a build from before
 		// probes, which draws unknown kinds as sprites, from showing a placeholder there.
-		object["opacity"] = p_kind == "reflection_probe" ? 0.0 : 1.0;
+		object["opacity"] = (p_kind == "reflection_probe" || p_kind == "decal_3d") ? 0.0 : 1.0; // As a probe: hidden in older builds.
 	}
 	if (p_kind == "trigger_3d") {
 		object["size"] = _vec_array(Vector3(1, 2, 1));
@@ -229,6 +248,8 @@ Dictionary StudioScene3D::default_object(const String &p_kind) {
 		object["size"] = _vec_array(Vector3(6, 2, 3));
 	} else if (p_kind == "reflection_probe") {
 		object["size"] = _vec_array(Vector3(8, 4, 8));
+	} else if (p_kind == "decal_3d") {
+		object["size"] = _vec_array(Vector3(1, 1, 1));
 	} else {
 		object["scale"] = _vec_array(Vector3(1, 1, 1));
 	}
@@ -508,6 +529,46 @@ static bool _is_numeric(const Variant &p_value) {
 static double _setting(const Dictionary &p_dict, const char *p_key, double p_fallback, double p_min, double p_max) {
 	const Variant value = p_dict.get(p_key, Variant());
 	return CLAMP(_is_numeric(value) ? double(value) : p_fallback, p_min, p_max);
+}
+
+// A decal projects along its local -Y onto what's inside its box. A missing albedo file shows magenta; other
+// missing maps are left out. Keep in step with scene3d_builder.gd.
+static Decal *_make_decal(const Dictionary &p_object, const Vector3 &p_size) {
+	Decal *decal = memnew(Decal);
+	decal->set_name("Decal");
+	decal->set_size(p_size);
+	static const char *PATH_KEYS[] = { "albedo_path", "normal_path", "orm_path", "emission_path" };
+	for (int slot = 0; slot < Decal::TEXTURE_MAX; slot++) {
+		const String path = String(p_object.get(PATH_KEYS[slot], ""));
+		if (path.is_empty()) {
+			continue;
+		}
+		Ref<Texture2D> texture;
+		if (ResourceLoader::exists(path)) {
+			texture = ResourceLoader::load(path);
+		}
+		if (texture.is_null() && slot == Decal::TEXTURE_ALBEDO) {
+			Ref<Image> image = Image::create_empty(4, 4, false, Image::FORMAT_RGBA8);
+			image->fill(Color(1, 0, 1));
+			texture = ImageTexture::create_from_image(image);
+		}
+		if (texture.is_valid()) {
+			decal->set_texture(Decal::DecalTexture(slot), texture);
+		}
+	}
+	decal->set_emission_energy(_setting(p_object, "emission_energy", 1.0, 0.0, 16.0));
+	decal->set_modulate(Color::from_string(String(p_object.get("modulate", "#ffffffff")), Color(1, 1, 1)));
+	decal->set_albedo_mix(_setting(p_object, "albedo_mix", 1.0, 0.0, 1.0));
+	decal->set_normal_fade(_setting(p_object, "normal_fade", 0.0, 0.0, 0.999));
+	decal->set_upper_fade(_setting(p_object, "upper_fade", 0.3, 0.0, 8.0));
+	decal->set_lower_fade(_setting(p_object, "lower_fade", 0.3, 0.0, 8.0));
+	const Variant stored_fade = p_object.get("distance_fade", Variant());
+	const Dictionary fade = stored_fade.get_type() == Variant::DICTIONARY ? Dictionary(stored_fade) : Dictionary();
+	decal->set_enable_distance_fade(fade.get("enabled", false).booleanize());
+	decal->set_distance_fade_begin(_setting(fade, "begin", 40.0, 0.0, 4096.0));
+	decal->set_distance_fade_length(_setting(fade, "length", 10.0, 0.0, 4096.0));
+	decal->set_cull_mask(uint32_t(_setting(p_object, "cull_mask", 1048575.0, 0.0, 1048575.0)));
+	return decal;
 }
 
 static Dictionary _block(const Dictionary &p_dict, const char *p_key) {
@@ -1888,6 +1949,24 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 			lines->surface_end();
 			holder->add_child(_make_lines(Transform3D(), lines));
 		}
+	} else if (kind == "decal_3d") {
+		const Vector3 size = StudioScene3D::get_vec3(p_object, "size", Vector3(1, 1, 1)).maxf(0.01).minf(500);
+		holder->add_child(_make_decal(p_object, size));
+		if (p_editor) {
+			Ref<ImmediateMesh> lines;
+			lines.instantiate();
+			lines->surface_begin(Mesh::PRIMITIVE_LINES);
+			const Color color(1.0, 0.6, 0.3);
+			_line_box(lines, AABB(-size * 0.5, size), color);
+			// The arrow points where it projects (local -Y).
+			const real_t tip = -size.y * 0.5;
+			const real_t head = MIN(size.x, size.z) * 0.12;
+			_line(lines, Vector3(0, size.y * 0.5, 0), Vector3(0, tip, 0), color);
+			_line(lines, Vector3(0, tip, 0), Vector3(-head, tip + head, 0), color);
+			_line(lines, Vector3(0, tip, 0), Vector3(head, tip + head, 0), color);
+			lines->surface_end();
+			holder->add_child(_make_lines(Transform3D(), lines));
+		}
 	} else if (kind == "tile_3d") {
 		if (!p_batched) {
 			holder->add_child(StudioTiles::make_tile(p_object));
@@ -1929,7 +2008,7 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 			holder->add_child(StudioScene3D::make_character_shadow());
 		}
 	}
-	if (kind != "trigger_3d" && kind != "crowd_zone_3d" && kind != "reflection_probe") {
+	if (kind != "trigger_3d" && kind != "crowd_zone_3d" && kind != "reflection_probe" && kind != "decal_3d") {
 		const real_t opacity = StudioPropBuilder::read_opacity(p_object);
 		StudioPropBuilder::apply_opacity(holder, opacity);
 		if (GeometryInstance3D *shadow = Object::cast_to<GeometryInstance3D>(holder->get_node_or_null(NodePath("Shadow")))) {

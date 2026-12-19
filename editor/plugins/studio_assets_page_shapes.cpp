@@ -66,6 +66,12 @@ void StudioAssetsPage::_fill_shape_fields(const Dictionary &p_part) {
 			shape_grid->add_child(control);
 			shape_controls.insert(key, control);
 		}
+		path_size_spins[0] = path_size_spins[1] = nullptr;
+		path_outline = nullptr;
+		path_edit_button = nullptr;
+		if (shape == "path") {
+			_build_path_fields();
+		}
 	}
 	const Dictionary params = StudioPropShapes::params(shape, p_part.get("shape_params", Variant()));
 	for (const KeyValue<String, Control *> &entry : shape_controls) {
@@ -84,6 +90,7 @@ void StudioAssetsPage::_fill_shape_fields(const Dictionary &p_part) {
 			spin->set_editable(entry.key != "bevel_segments" || double(params["bevel"]) > 0);
 		}
 	}
+	_fill_path_fields(p_part);
 }
 
 void StudioAssetsPage::_shape_number_changed(double p_value, const String &p_key) {

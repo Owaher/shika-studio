@@ -61,7 +61,10 @@ if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI materials test FAILED" }
 & $Godot --headless --path $scratch -s res://runtime/tests/ai_environment_test.gd -- @materialArgs
 if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI environment test FAILED" }
 
-if (-not $Baseline) { $Baseline = Join-Path $Project ".tmp\phase3a_geometry_baseline.json" }
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_decals_test.gd -- @captureArgs
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI decals test FAILED" }
+
+if (-not $Baseline) { $Baseline = Join-Path $Project ".tmp\phase3b_geometry_baseline.json" }
 $geometryArgs = @("--scratch")
 if (Test-Path -LiteralPath $Baseline) { $geometryArgs += "--baseline=" + (Resolve-Path -LiteralPath $Baseline).Path.Replace("\", "/") }
 & $Godot --headless --path $scratch -s res://runtime/tests/ai_geometry_test.gd -- @geometryArgs

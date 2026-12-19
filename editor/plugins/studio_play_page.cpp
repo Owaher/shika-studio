@@ -4595,7 +4595,7 @@ bool StudioPlayPage::_enter_area_3d(const String &p_kind, const String &p_id, co
 		const Vector3 position = StudioScene3D::get_vec3(object, "position");
 		Node3D *node = StudioScene3D::find_object_node(world_3d_root, _get_string(object, "id"));
 		const AABB box = StudioScene3D::object_transform(object).xform(StudioScene3D::object_local_bounds(object, area));
-		if (kind != "crowd_zone_3d" && kind != "reflection_probe") {
+		if (kind != "crowd_zone_3d" && kind != "reflection_probe" && kind != "decal_3d") {
 			grow_box(box);
 		}
 		object_start_3d[_get_string(object, "id")] = position; // attach_to offsets are measured from here.

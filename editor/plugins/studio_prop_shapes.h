@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/math/aabb.h"
 #include "core/math/transform_3d.h"
 #include "core/string/ustring.h"
 #include "core/templates/vector.h"
@@ -42,7 +43,7 @@ struct Piece {
 	Vector<Vector<Vector3>> faces; // HULL.
 };
 
-PackedStringArray get_shapes(); // frame, tube, elbow, arch, stairs, railing.
+PackedStringArray get_shapes(); // frame, tube, elbow, arch, stairs, railing, path.
 bool is_round(const String &p_shape); // One diameter: z == x.
 // The parameters a shape takes ("box": the bevel); nullptr and 0 for one without any.
 const Spec *get_specs(const String &p_shape, int &r_count);
@@ -63,5 +64,21 @@ Vector<Vector3> piece_points(const Piece &p_piece); // A cylinder as 12 sides.
 // The physics shape of a piece; r_offset is where it sits in the part's space.
 Ref<Shape3D> piece_shape(const Piece &p_piece, Vector3 &r_offset);
 void clear_cache();
+
+// The box a part fills in its own space: its size, except a path, whose box is what's swept.
+AABB local_aabb(const String &p_shape, const Vector3 &p_size, const Variant &p_stored);
+// What a click hits: pieces(), but also for a path whose collision is "none".
+Vector<Piece> pick_pieces(const String &p_shape, const Vector3 &p_size, const Variant &p_stored);
+
+struct PathInfo {
+	int samples = 0;
+	double length = 0;
+	bool tight_bend = false; // The profile folds over on the inside of a bend.
+	bool custom_fallback = false; // An unusable custom outline is drawn as "rect".
+};
+PathInfo path_info(const Vector3 &p_size, const Variant &p_stored);
+Vector<Vector3> path_line(const Vector3 &p_size, const Variant &p_stored); // The sampled centreline.
+// Off while a point is dragged, so the drag doesn't flush the cache.
+void set_caching(bool p_caching);
 
 } // namespace StudioPropShapes

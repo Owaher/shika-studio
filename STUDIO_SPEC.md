@@ -1177,3 +1177,38 @@ Rules:
 - **Walking:** an opening needs to be wider than 0.5 m and taller than 1.6 m.
 - New shapes have no face slots; materials, linked presets and triplanar apply to the whole part. New meshes carry tangents and UVs in metres.
 - Studio builds before Phase 3A read a new shape as a box, and saving there drops it.
+
+### Extruded paths (Phase 3B)
+
+A part with `"shape": "path"` sweeps a 2D profile along Bezier control points. It uses the same `shape_params`, C++ and GDScript twins and cache as the shapes above, with these differences:
+
+- **Scale and pivot:** `points` are metres from the part's origin and `scale` multiplies them (and their handles). The profile doesn't scale, so a molding keeps its thickness. The part's box is what's swept, possibly off-centre; pivot, floor snap, gizmo, picking and Surface Snap use it.
+- **Parameters:** `points` (2..64 of `{"p", "in", "out"}`, handles relative to `p`, each coordinate -500..500; always stored), `profile` circle / rect / l_molding / custom, `profile_size` [0.1, 0.1] (0.005..10), `profile_sides` 8 (3..16, circle), `profile_points` (3..16 x,y in -0.5..0.5 of `profile_size`), `flip_profile` false, `sample_length` 0.2 (0.02..5), `closed` false (needs 3 points), `caps` true, `collision` pieces / none.
+- **Profiles:** x is sideways (+Z on a path heading +X), y is up. `circle` uses the width as its diameter. `l_molding` is a floor leg and a back leg, each a quarter of the smaller side. A custom outline that crosses itself or has under 3 corners is drawn as `rect`.
+- **Sampling:** each span by `Curve3D.sample`, about one sample per `sample_length`; a straight span of an open path is one segment. At most 256 samples (the spacing is stretched). Points under 1 mm apart are dropped.
+- **Frames:** carried from segment to segment by the smallest rotation (rotation-minimizing, no Frenet flips); a loop's leftover twist is spread along its length. Corners get one mitred ring, stretched at most 3x.
+- **UVs:** U is metres along the path, V metres around the profile; caps are planar. Triplanar works as for any part.
+- **Collision:** convex hulls between rings along runs that follow the path within 1 cm, at most 32 (two per run for `l_molding`). A concave custom outline collides as its convex hull. `none` still picks in the editor.
+- **Mirror:** negates the points' x and toggles `flip_profile`, so asymmetric profiles mirror truly.
+- **Editing (Prop Maker, also "Edit Parts..."):** Edit Points, then click a point or handle and drag it with the Move gizmo; Insert, Delete (or the Delete key), Smooth, Corner; "Closed" closes the loop; all undoable.
+- Studio builds before Phase 3B read a path as a box, and saving there drops its points.
+
+### Decals (Phase 3B)
+
+A Scene3D object of `"kind": "decal_3d"`: a box (`size`, 0.01..500) that projects textures along its local -Y onto what's inside it. Rotate it 90 degrees for a wall. Inspector: the Decal section of the lighting panel.
+
+| Key | Default | Limits |
+|---|---|---|
+| `albedo_path`, `normal_path`, `orm_path`, `emission_path` | "" | `res://` textures |
+| `emission_energy` | 1 | 0..16 |
+| `modulate` | "#ffffffff" | RGBA |
+| `albedo_mix` | 1 | 0..1 |
+| `normal_fade` | 0 | 0..0.999 |
+| `upper_fade`, `lower_fade` | 0.3 | 0..8 |
+| `distance_fade` | enabled false, begin 40, length 10 | 0..4096 |
+| `cull_mask` | 1048575 | 20 layer bits |
+
+- A missing albedo file shows magenta; other missing maps are left out. The validator reports both.
+- No collision, support or sightline, and no part in automatic walk limits. `opacity` is 0 so builds before 3B draw nothing for it.
+- **Sprites:** decals do project onto `Sprite3D` cutouts inside the box (checked in a Forward+ capture). `cull_mask` can't separate them today: everything is on render layer 1. Keep boxes clear of sprites; separate layers are Phase 5.
+- **Renderer:** nothing is drawn with Compatibility (`RENDERER_UNSUPPORTED`). Texture filtering follows the project-wide decal filter setting, not the material settings.

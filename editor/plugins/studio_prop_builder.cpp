@@ -33,7 +33,7 @@
 #include "scene/resources/texture.h"
 
 // The last five are procedural (studio_prop_shapes.h).
-static constexpr const char *PROP_SHAPES[] = { "box", "wedge", "cylinder", "sphere", "cone", "quad", "frame", "tube", "elbow", "arch", "stairs", "railing" };
+static constexpr const char *PROP_SHAPES[] = { "box", "wedge", "cylinder", "sphere", "cone", "quad", "frame", "tube", "elbow", "arch", "stairs", "railing", "path" };
 static constexpr const char *PROP_PIVOTS[] = { "bottom_center", "center", "back_center" };
 static constexpr const char *PROP_FOLDER = "res://props";
 static constexpr double QUAD_THICKNESS = 0.02;
@@ -251,6 +251,10 @@ Dictionary StudioPropBuilder::default_part(const String &p_shape, const String &
 	part["material"] = default_material();
 	part["opacity"] = 1.0;
 	part["editor_locked"] = false;
+	if (p_shape == "path") { // Its points, lying on the floor.
+		part["position"] = _vec3_array(Vector3(0, 0.05, 0));
+		part["shape_params"] = StudioPropShapes::normalize_params(p_shape, Dictionary());
+	}
 	return part;
 }
 
@@ -710,8 +714,7 @@ Vector3 StudioPropBuilder::part_size(const Dictionary &p_part) {
 }
 
 AABB StudioPropBuilder::part_local_aabb(const Dictionary &p_part) {
-	const Vector3 size = part_size(p_part);
-	return AABB(-size * 0.5, size);
+	return StudioPropShapes::local_aabb(_str(p_part.get("shape", Variant()), "box"), part_size(p_part), p_part.get("shape_params", Variant()));
 }
 
 bool StudioPropBuilder::is_model_prop(const Dictionary &p_prop) {

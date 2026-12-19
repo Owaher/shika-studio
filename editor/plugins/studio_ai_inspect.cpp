@@ -264,6 +264,13 @@ Dictionary _describe(const Item &p_item, const PackedStringArray &p_include, con
 		}
 		result["probe"] = probe;
 	}
+	if (p_item.kind == "decal_3d") {
+		Dictionary decal;
+		for (const char *key : { "size", "albedo_path", "normal_path", "orm_path", "emission_path", "emission_energy", "modulate", "albedo_mix", "normal_fade", "upper_fade", "lower_fade", "distance_fade", "cull_mask" }) {
+			decal[key] = p_item.object.get(key, Variant());
+		}
+		result["decal"] = decal;
+	}
 	result["kind"] = p_item.kind;
 	result["name"] = p_item.object.get("name", String());
 	const Transform3D transform = StudioScene3D::object_transform(p_item.object);

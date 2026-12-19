@@ -1391,3 +1391,13 @@ Branch `phase3a-geometry` from `main` (3a77dac1); the game runtime is on its `ma
 - Manual checklist after the build: add each new shape; edit its parameters and undo; Mirror X / Y / Z on stairs, elbow and a frame with a panel; symmetry mode while editing a parameter; click through a doorway; a dynamic prop made of the new shapes in Play.
 - Later: Phase 3B (decals, paths) and, with it, the walk-bounds drift (`game_runner.gd` ignores only `crowd_zone_3d`; Play also ignores `reflection_probe`).
 - Future cleanup: `game_runner.gd` calls a game-specific `_rm_is_trio_cart()` check, against the game-agnostic runtime rule. Not changed here.
+
+## Phase 3B: decals, extruded paths, walk-limit fix (C++ not compiled yet)
+
+Branch `phase3b-decals-paths` from `main` (03fc4d46); the game runtime is on its `main`, uncommitted.
+
+- `path` part shape in both shape libraries, with point editing in the Prop Maker (`studio_assets_page_path.cpp`).
+- `decal_3d` object in both builders, the 3D editor's Add menu and lighting panel, AI schema / validate / inspect.
+- `game_runner.gd`: automatic walk limits now skip `reflection_probe` and `decal_3d`, as Play in the Studio does.
+- Tests: path parity and limits in `ai_geometry_test.gd` (baseline `.tmp/phase3b_geometry_baseline.json`, now with the 3A variants), new `ai_decals_test.gd`, a walk-limit check in `smoke_test.gd`. The 3A editor parity passed against the 3A build before these changes.
+- Manual checklist after the build: add a Path, Edit Points, drag a point and a handle, insert / delete / smooth / corner, close the loop, undo; mirror an L molding; symmetry mode while dragging; click through a path's bend. Add a Decal, set its albedo, rotate it onto a wall, check the panel rows and undo.

@@ -109,3 +109,9 @@ reload_scene_live path=res://scenes/my_scene.json dry_run=true
 ## Procedural part shapes
 
 Prop parts can be `frame`, `tube`, `elbow`, `arch`, `stairs` and `railing` besides the six basic shapes, and a `box` can be beveled, through the part's optional `shape_params`. `get_prop_schema` lists every parameter with its default and limits. `scale` is always the part's outer box. Leave `shape_params` out, or write only the values you change. `validate_prop` warns about unknown or out-of-range parameters and stairs that can't be climbed (`STAIRS_STEEP_RAMP`, `STAIRS_STEP_TOO_HIGH`). `inspect_scene_3d` with `include: ["geometry"]` returns each part's mesh and collision numbers (large: ask for one object).
+
+## Paths and decals
+
+A prop part `"shape": "path"` extrudes a profile (circle, rect, l_molding, custom) along `shape_params.points` (`{"p","in","out"}`): use it for rails, pipes, cables, moldings and curbs. Points are metres, `scale` multiplies them, `profile_size` is in metres. `validate_prop` warns `PATH_TIGHT_BEND`, `PATH_PROFILE_INVALID`, `PATH_NOT_CLOSED` and `INVALID_PATH`.
+
+A scene object `"kind": "decal_3d"` projects textures along its -Y inside its `size` box: stains, signs, cracks, markings. Always give `albedo_path`. Keep the box away from sprites, which it would paint too. `validate_scene` reports `DECAL_NEEDS_ALBEDO`, `DECAL_EMPTY`, `DECAL_VALUE_CLAMPED`, `DECAL_CULL_MASK_EMPTY`, `INVALID_DECAL` and `TOO_MANY_DECALS`.

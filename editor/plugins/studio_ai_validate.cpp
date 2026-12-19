@@ -310,6 +310,30 @@ void _check_shape_params(Report &r_report, const Dictionary &p_part, const Strin
 			r_report.add(false, "SHAPE_PARAM_CLAMPED", vformat("Part \"%s\": \"%s\" is used as %s (%s).", part_name, specs[i].key, String(Variant(full[specs[i].key])), limits), p_object);
 		}
 	}
+	if (shape == "path") {
+		const Array points = _array(params.get("points", Variant()));
+		if (points.size() > 64) {
+			r_report.add(false, "SHAPE_PARAM_CLAMPED", vformat("Part \"%s\": only the first 64 path points are used.", part_name), p_object);
+		} else if (points.size() < 2) {
+			r_report.add(true, "INVALID_PATH", vformat("Part \"%s\": a path needs at least two points; a straight metre is shown.", part_name), p_object);
+		} else if (bool(full["closed"]) && points.size() < 3) {
+			r_report.add(false, "PATH_NOT_CLOSED", vformat("Part \"%s\": closing a path needs three points.", part_name), p_object);
+		}
+		for (const Variant &entry : _array(params.get("profile_points", Variant()))) {
+			const Array corner = _array(entry);
+			if (corner.size() < 2 || !_is_number(corner[0]) || !_is_number(corner[1]) || Math::abs(double(corner[0])) > 0.5 || Math::abs(double(corner[1])) > 0.5) {
+				r_report.add(false, "SHAPE_PARAM_CLAMPED", vformat("Part \"%s\": profile_points are x,y pairs from -0.5 to 0.5.", part_name), p_object);
+				break;
+			}
+		}
+		const StudioPropShapes::PathInfo info = StudioPropShapes::path_info(StudioPropBuilder::part_size(p_part), params);
+		if (info.custom_fallback) {
+			r_report.add(false, "PATH_PROFILE_INVALID", vformat("Part \"%s\": the custom profile needs 3 to 16 corners that don't cross; \"rect\" is drawn.", part_name), p_object);
+		}
+		if (info.tight_bend) {
+			r_report.add(false, "PATH_TIGHT_BEND", vformat("Part \"%s\": a bend is tighter than the profile, so it folds over on the inside.", part_name), p_object);
+		}
+	}
 	if (shape == "stairs") {
 		const Vector3 size = StudioPropBuilder::part_size(p_part);
 		if (StudioPropShapes::stairs_collision(size, params) == "ramp") {
@@ -504,6 +528,7 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 	Vector<int> spawns;
 	Vector<int> exits;
 	int probes = 0;
+	int decals = 0;
 	for (int i = 0; i < objects.size(); i++) {
 		const Dictionary object = _dict(objects[i]);
 		const Dictionary raw = i < raw_objects.size() ? _dict(raw_objects[i]) : Dictionary();
@@ -546,6 +571,44 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 				r_report.add(false, "PROBE_ALWAYS_UPDATES", "An \"always\" probe re-renders six views every frame.", id, true);
 			}
 		}
+		if (kind == "decal_3d") {
+			decals++;
+			const Vector3 size = StudioScene3D::get_vec3(object, "size");
+			if (size.x <= 0 || size.y <= 0 || size.z <= 0) {
+				r_report.add(true, "INVALID_DECAL", "A Decal's size must be above zero on every axis.", id);
+			}
+			for (const char *key : { "albedo_path", "normal_path", "orm_path", "emission_path" }) {
+				_check_asset(r_report, object.get(key, String()), id, "Texture", statuses);
+			}
+			const bool albedo = !String(object.get("albedo_path", String())).is_empty();
+			const bool surface = !String(object.get("normal_path", String())).is_empty() || !String(object.get("orm_path", String())).is_empty();
+			if (!albedo && surface) {
+				r_report.add(false, "DECAL_NEEDS_ALBEDO", "Normal and ORM maps only show where an albedo texture is; set one (albedo_mix 0 keeps its colour off).", id);
+			} else if (!albedo && String(object.get("emission_path", String())).is_empty()) {
+				r_report.add(false, "DECAL_EMPTY", "A Decal without a texture draws nothing.", id);
+			}
+			const Dictionary fade = _dict(object.get("distance_fade", Variant()));
+			const auto range = [&](const Dictionary &p_from, const char *p_key, const String &p_name, double p_min, double p_max) {
+				const Variant value = p_from.get(p_key, Variant());
+				if (value.get_type() != Variant::NIL && (!_is_number(value) || double(value) < p_min || double(value) > p_max)) {
+					r_report.add(false, "DECAL_VALUE_CLAMPED", vformat("\"%s\" is used within %s to %s.", p_name, p_min, p_max), id);
+				}
+			};
+			range(object, "emission_energy", "emission_energy", 0, 16);
+			range(object, "albedo_mix", "albedo_mix", 0, 1);
+			range(object, "normal_fade", "normal_fade", 0, 0.999);
+			range(object, "upper_fade", "upper_fade", 0, 8);
+			range(object, "lower_fade", "lower_fade", 0, 8);
+			range(object, "cull_mask", "cull_mask", 0, 1048575);
+			range(fade, "begin", "distance_fade.begin", 0, 4096);
+			range(fade, "length", "distance_fade.length", 0, 4096);
+			if (int64_t(object.get("cull_mask", 1048575)) == 0) {
+				r_report.add(false, "DECAL_CULL_MASK_EMPTY", "cull_mask 0 means no surface receives the decal.", id);
+			}
+			if (renderer == "gl_compatibility") {
+				r_report.add(false, "RENDERER_UNSUPPORTED", "Decals don't render with the Compatibility renderer; use Forward+.", id);
+			}
+		}
 		if (kind == "player_spawn") {
 			spawns.push_back(i);
 		} else if (kind == "trigger_3d" && String(object.get("trigger_type", "")) == "exit") {
@@ -586,6 +649,9 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 		r_report.add(false, "TOO_MANY_LIGHTS", vformat("%d omni and spot lights (guideline: %d).", local_lights, LOCAL_LIGHT_BUDGET), String(), true);
 	}
 
+	if (decals > 64) {
+		r_report.add(false, "TOO_MANY_DECALS", vformat("%d decals (guideline: 64).", decals), String(), true);
+	}
 	if (probes > 4) {
 		r_report.add(false, "TOO_MANY_PROBES", vformat("%d reflection probes (guideline: 4).", probes), String(), true);
 	}
