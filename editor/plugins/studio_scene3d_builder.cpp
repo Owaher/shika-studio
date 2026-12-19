@@ -6,6 +6,7 @@
 #include "core/math/math_funcs.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
+#include "editor/plugins/studio_foliage.h"
 #include "editor/plugins/studio_god_rays.h"
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_prop_shapes.h"
@@ -71,7 +72,7 @@ static Basis _euler_basis(const Vector3 &p_degrees) {
 }
 
 bool StudioScene3D::is_box_kind(const String &p_kind) {
-	return p_kind == "trigger_3d" || p_kind == "crowd_zone_3d" || p_kind == "reflection_probe" || p_kind == "decal_3d";
+	return p_kind == "trigger_3d" || p_kind == "crowd_zone_3d" || p_kind == "reflection_probe" || p_kind == "decal_3d" || p_kind == "scatter_3d";
 }
 
 bool StudioScene3D::has_inline_prop(const Dictionary &p_object) {
@@ -214,6 +215,33 @@ Dictionary StudioScene3D::default_object(const String &p_kind) {
 		fade["length"] = 10.0;
 		object["distance_fade"] = fade;
 		object["cull_mask"] = 1048575; // Every render layer.
+	} else if (p_kind == "scatter_3d") {
+		object["name"] = "Scatter";
+		object["region_shape"] = "rect";
+		object["source"] = "grass_clump";
+		object["prop_id"] = "";
+		object["seed"] = 1337;
+		object["count"] = 120;
+		Array scale_range;
+		scale_range.push_back(0.8);
+		scale_range.push_back(1.25);
+		object["scale_range"] = scale_range;
+		Array yaw_range;
+		yaw_range.push_back(0);
+		yaw_range.push_back(360);
+		object["yaw_range_deg"] = yaw_range;
+		object["tilt_max_deg"] = 8.0;
+		object["min_spacing"] = 0.0;
+		object["max_slope_deg"] = 45.0;
+		object["align_to_normal"] = false;
+		object["ground_snap"] = true;
+		object["require_ground"] = false;
+		object["cast_shadow"] = false;
+		object["visibility_range_end"] = 0.0;
+		object["visibility_range_fade_margin"] = 0.0;
+		object["color_a"] = "#6ca14c";
+		object["color_b"] = "#8fbe58";
+		object["material"] = Dictionary();
 	} else {
 		object["name"] = p_kind == "npc" ? "NPC" : (p_kind == "player_spawn" ? "Player" : "Sprite");
 		if (p_kind == "npc") {
@@ -240,7 +268,7 @@ Dictionary StudioScene3D::default_object(const String &p_kind) {
 	if (p_kind != "trigger_3d") {
 		// Crowd zones fade their walkers with it. A probe has nothing to fade: its 0 keeps a build from before
 		// probes, which draws unknown kinds as sprites, from showing a placeholder there.
-		object["opacity"] = (p_kind == "reflection_probe" || p_kind == "decal_3d") ? 0.0 : 1.0; // As a probe: hidden in older builds.
+		object["opacity"] = (p_kind == "reflection_probe" || p_kind == "decal_3d" || p_kind == "scatter_3d") ? 0.0 : 1.0; // As a probe: hidden in older builds.
 	}
 	if (p_kind == "trigger_3d") {
 		object["size"] = _vec_array(Vector3(1, 2, 1));
@@ -250,6 +278,8 @@ Dictionary StudioScene3D::default_object(const String &p_kind) {
 		object["size"] = _vec_array(Vector3(8, 4, 8));
 	} else if (p_kind == "decal_3d") {
 		object["size"] = _vec_array(Vector3(1, 1, 1));
+	} else if (p_kind == "scatter_3d") {
+		object["size"] = _vec_array(Vector3(6, 2, 6));
 	} else {
 		object["scale"] = _vec_array(Vector3(1, 1, 1));
 	}
@@ -500,6 +530,10 @@ static const StudioScene3D::NumberRange NUMBER_RANGES[] = {
 	{ "environment.adjustments.brightness", 0.0, 8.0 },
 	{ "environment.adjustments.contrast", 0.0, 8.0 },
 	{ "environment.adjustments.saturation", 0.0, 8.0 },
+	{ "environment.wind.strength", 0.0, 2.0 },
+	{ "environment.wind.direction_deg", -360.0, 360.0 },
+	{ "environment.wind.speed", 0.0, 8.0 },
+	{ "environment.wind.gust", 0.0, 1.0 },
 	{ "camera.dof.amount", 0.0, 1.0 },
 	{ "camera.dof.near.distance", 0.01, 8192.0 },
 	{ "camera.dof.near.transition", 0.0, 8192.0 },
@@ -1967,6 +2001,30 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 			lines->surface_end();
 			holder->add_child(_make_lines(Transform3D(), lines));
 		}
+	} else if (kind == "scatter_3d") {
+		// The instances are added by fill_scatter(), once the scene's walk solids are known.
+		if (p_editor) {
+			const Vector3 size = StudioScene3D::get_vec3(p_object, "size", Vector3(6, 2, 6)).maxf(0.05);
+			const Color color(0.6, 0.9, 0.35);
+			Ref<ImmediateMesh> lines;
+			lines.instantiate();
+			lines->surface_begin(Mesh::PRIMITIVE_LINES);
+			if (String(p_object.get("region_shape", "rect")) == "circle") {
+				for (int i = 0; i < 32; i++) {
+					const double a = Math::TAU * i / 32.0;
+					const double b = Math::TAU * (i + 1) / 32.0;
+					for (const double y : { -0.5, 0.5 }) {
+						_line(lines, Vector3(Math::cos(a) * size.x * 0.5, y * size.y, Math::sin(a) * size.z * 0.5), Vector3(Math::cos(b) * size.x * 0.5, y * size.y, Math::sin(b) * size.z * 0.5), color);
+					}
+				}
+			} else {
+				_line_box(lines, AABB(-size * 0.5, size), color);
+			}
+			// The origin marker, which is what a click selects.
+			_line_box(lines, AABB(Vector3(-0.2, -0.2, -0.2), Vector3(0.4, 0.4, 0.4)), color);
+			lines->surface_end();
+			holder->add_child(_make_lines(Transform3D(), lines));
+		}
 	} else if (kind == "tile_3d") {
 		if (!p_batched) {
 			holder->add_child(StudioTiles::make_tile(p_object));
@@ -2008,7 +2066,7 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 			holder->add_child(StudioScene3D::make_character_shadow());
 		}
 	}
-	if (kind != "trigger_3d" && kind != "crowd_zone_3d" && kind != "reflection_probe" && kind != "decal_3d") {
+	if (kind != "trigger_3d" && kind != "crowd_zone_3d" && kind != "reflection_probe" && kind != "decal_3d" && kind != "scatter_3d") {
 		const real_t opacity = StudioPropBuilder::read_opacity(p_object);
 		StudioPropBuilder::apply_opacity(holder, opacity);
 		if (GeometryInstance3D *shadow = Object::cast_to<GeometryInstance3D>(holder->get_node_or_null(NodePath("Shadow")))) {
@@ -2016,6 +2074,80 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 		}
 	}
 	return holder;
+}
+
+Ref<Material> StudioScene3D::scatter_material(const Dictionary &p_object, const AABB &p_bounds) {
+	const String source = StudioFoliage::scatter_settings(p_object)["source"];
+	Dictionary material = StudioPropBuilder::effective_material(StudioPropBuilder::normalize_material(p_object.get("material", Variant())));
+	if (!material.has("foliage")) {
+		// Sways unless the material's own foliage block says otherwise.
+		material = material.duplicate();
+		Dictionary block = StudioFoliage::default_block(StudioFoliage::builtin_mode(source));
+		block["enabled"] = true;
+		material["foliage"] = block;
+	}
+	if (Dictionary(material["foliage"]).get("enabled", false).booleanize()) {
+		return StudioFoliage::make_material(material, String(), p_bounds);
+	}
+	const Ref<StandardMaterial3D> plain = StudioPropBuilder::make_standard_material(material, true);
+	plain->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
+	plain->set_flag(BaseMaterial3D::FLAG_SRGB_VERTEX_COLOR, true);
+	return plain;
+}
+
+Ref<ArrayMesh> StudioScene3D::scatter_prop_mesh(const String &p_prop_id, String &r_error) {
+	const String path = StudioPropBuilder::resolve_prop_id(p_prop_id);
+	if (path.is_empty()) {
+		r_error = "it wasn't found";
+		return Ref<ArrayMesh>();
+	}
+	if (path.get_extension().to_lower() != "glb") {
+		const Dictionary prop = StudioPropBuilder::read_prop(path);
+		if (prop.is_empty()) {
+			r_error = "it can't be read";
+			return Ref<ArrayMesh>();
+		}
+		if (StudioPropBuilder::is_model_prop(prop) && StudioPropBuilder::model_bounds(prop["model_path"], Dictionary(), String(prop.get("node_path", ""))).size == Vector3()) {
+			r_error = "its model can't be loaded";
+			return Ref<ArrayMesh>();
+		}
+	}
+	Node3D *node = StudioPropBuilder::build_by_id(p_prop_id);
+	if (!node) {
+		r_error = "it can't be built";
+		return Ref<ArrayMesh>();
+	}
+	const Ref<ArrayMesh> mesh = StudioFoliage::merge_meshes(node, r_error);
+	memdelete(node);
+	return mesh;
+}
+
+void StudioScene3D::fill_scatter(Node3D *p_holder, const Dictionary &p_object, const Vector<WalkSolid> &p_solids, real_t p_floor) {
+	const Dictionary settings = StudioFoliage::scatter_settings(p_object);
+	const String source = settings["source"];
+	const String id = p_object.get("id", "");
+	Ref<Mesh> mesh;
+	Ref<Material> material;
+	if (source == "prop") {
+		String error;
+		mesh = scatter_prop_mesh(settings["prop_id"], error);
+		if (mesh.is_null()) {
+			WARN_PRINT(vformat("Scatter \"%s\": prop \"%s\" is empty here, %s.", id, String(settings["prop_id"]), error));
+			return;
+		}
+	} else {
+		mesh = StudioFoliage::builtin_mesh(source);
+		material = scatter_material(p_object, mesh->get_aabb());
+	}
+	const int count = settings["count"];
+	if (count > StudioFoliage::WARN_COUNT) {
+		WARN_PRINT(vformat("Scatter \"%s\" asks for %d instances; above %d is heavy for a mid-range GPU.", id, count, StudioFoliage::WARN_COUNT));
+	}
+	if (bool(settings["cast_shadow"]) && count > StudioFoliage::WARN_SHADOW_COUNT) {
+		WARN_PRINT(vformat("Scatter \"%s\" casts shadows from more than %d instances.", id, StudioFoliage::WARN_SHADOW_COUNT));
+	}
+	const StudioFoliage::Instances data = StudioFoliage::generate(p_object, item_transform(p_object), p_solids, p_floor);
+	p_holder->add_child(StudioFoliage::make_instance(p_object, mesh, data, source != "prop", material));
 }
 
 Dictionary StudioScene3D::find_marker(const Dictionary &p_scene, const String &p_marker_id) {
@@ -2205,6 +2337,12 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 
 	Vector<WalkSolid> solids;
 	collect_walk_solids(scene, solids);
+	for (int i = 0; i < objects.size(); i++) {
+		if (String(Dictionary(objects[i]).get("kind", "")) == "scatter_3d") {
+			fill_scatter(holders[i], objects[i], solids, floor_height);
+		}
+	}
+	StudioFoliage::apply_wind(root, StudioFoliage::effective_wind(scene["environment"]));
 	if (has_character_shadows(scene)) {
 		for (int i = 0; i < objects.size(); i++) {
 			place_character_shadow(find_object_node(root, Dictionary(objects[i]).get("id", String())), solids, floor_height);

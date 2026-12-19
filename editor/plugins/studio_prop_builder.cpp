@@ -1,5 +1,7 @@
 #include "studio_prop_builder.h"
 
+#include "editor/plugins/studio_foliage.h"
+
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/json.h"
@@ -384,6 +386,10 @@ Dictionary StudioPropBuilder::normalize_material(const Variant &p_source) {
 		}
 		material["preset_overrides"] = overrides;
 	}
+	// Stored only when set: a material without it stays a StandardMaterial3D.
+	if (source.get("foliage", Variant()).get_type() == Variant::DICTIONARY) {
+		material["foliage"] = StudioFoliage::normalize_block(source["foliage"]);
+	}
 	const Variant face_preset_value = source.get("face_presets", Variant());
 	if (face_preset_value.get_type() == Variant::DICTIONARY) {
 		const Dictionary face_source = face_preset_value;
@@ -593,6 +599,7 @@ void StudioPropBuilder::clear_prop_cache() {
 	_prop_index_valid = false;
 	_prop_generation++;
 	StudioPropShapes::clear_cache();
+	StudioFoliage::clear_cache();
 	StudioMaterialPresets::clear_cache(); // Also on shutdown, while the parsed Dictionaries can still be freed.
 }
 
@@ -1465,6 +1472,19 @@ static Vector3 _scaled_part_size(const Vector3 &p_size, const Basis &p_rotation,
 // ---------------------------------------------------------------------------------------------
 // Building.
 
+Ref<StandardMaterial3D> StudioPropBuilder::make_standard_material(const Dictionary &p_material, bool p_double_sided) {
+	return _make_material(p_material, String(), p_double_sided);
+}
+
+// The foliage shader when the material's "foliage" block is enabled, else the StandardMaterial3D.
+static Ref<Material> _surface_material(const Dictionary &p_material, const String &p_texture_override, bool p_double_sided, const AABB &p_bounds) {
+	const Variant foliage = p_material.get("foliage", Variant());
+	if (foliage.get_type() == Variant::DICTIONARY && Dictionary(foliage).get("enabled", false).booleanize()) {
+		return StudioFoliage::make_material(p_material, p_texture_override, p_bounds);
+	}
+	return _make_material(p_material, p_texture_override, p_double_sided);
+}
+
 Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_options) {
 	const Dictionary prop = normalize(p_prop);
 	const Dictionary physics = resolve_physics(prop, p_options.physics_override);
@@ -1617,14 +1637,15 @@ Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_opti
 		instance->set_transform(xf);
 		instance->set_meta("part_index", i);
 		content->add_child(instance, true);
-		const Ref<StandardMaterial3D> base = _make_material(material, String(), shape == "quad");
+		const AABB bounds = mesh->get_aabb();
+		const Ref<Material> base = _surface_material(material, String(), shape == "quad", bounds);
 		if (faceted) {
 			for (int s = 0; s < faces.size(); s++) {
 				const String override_path = _str(face_textures.get(faces[s], Variant()));
 				// A face texture beats the face's preset, which beats the part's.
 				const bool linked = face_presets.has(faces[s]);
 				const Dictionary face_material = linked ? effective_material(stored, faces[s]) : material;
-				instance->set_surface_override_material(s, !linked && override_path.is_empty() ? base : _make_material(face_material, override_path, false));
+				instance->set_surface_override_material(s, !linked && override_path.is_empty() ? base : _surface_material(face_material, override_path, false, bounds));
 			}
 		} else {
 			instance->set_surface_override_material(0, base);

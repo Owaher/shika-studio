@@ -12,7 +12,7 @@ namespace StudioMaterialPresets {
 static const char *KEYS[] = { "tint", "texture_path", "triplanar", "uv_scale", "roughness", "metallic", "alpha", "uv_offset",
 	"emission_color", "emission_energy", "filter_nearest", "normal_texture_path", "normal_scale", "roughness_texture_path",
 	"metallic_texture_path", "ao_texture_path", "ao_light_affect", "emission_texture_path", "transparency",
-	"alpha_scissor_threshold", "cull_mode", "triplanar_sharpness" };
+	"alpha_scissor_threshold", "cull_mode", "triplanar_sharpness", "foliage" };
 
 // Texture-free surfaces. Keys left out (textures, mapping) stay the part's own.
 struct BuiltinSpec {

@@ -7,6 +7,7 @@
 #include "core/variant/array.h"
 #include "core/variant/dictionary.h"
 #include "core/variant/variant.h"
+#include "scene/resources/material.h"
 
 class Light3D;
 class MeshInstance3D;
@@ -59,6 +60,8 @@ Dictionary normalize_material(const Variant &p_source);
 Dictionary effective_material(const Dictionary &p_material, const String &p_face = String());
 PackedStringArray get_transparency_modes(); // auto, opaque, alpha, scissor, hash.
 PackedStringArray get_cull_modes(); // auto, back, front, disabled.
+// The StandardMaterial3D of a normalized part material (no foliage shader).
+Ref<StandardMaterial3D> make_standard_material(const Dictionary &p_material, bool p_double_sided);
 // Every texture a part renders with (face textures and linked presets included), without repeats.
 PackedStringArray part_texture_paths(const Dictionary &p_part);
 // Every preset ID the prop's parts and faces link to, without repeats.

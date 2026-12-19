@@ -1401,3 +1401,22 @@ Branch `phase3b-decals-paths` from `main` (03fc4d46); the game runtime is on its
 - `game_runner.gd`: automatic walk limits now skip `reflection_probe` and `decal_3d`, as Play in the Studio does.
 - Tests: path parity and limits in `ai_geometry_test.gd` (baseline `.tmp/phase3b_geometry_baseline.json`, now with the 3A variants), new `ai_decals_test.gd`, a walk-limit check in `smoke_test.gd`. The 3A editor parity passed against the 3A build before these changes.
 - Manual checklist after the build: add a Path, Edit Points, drag a point and a handle, insert / delete / smooth / corner, close the loop, undo; mirror an L molding; symmetry mode while dragging; click through a path's bend. Add a Decal, set its albedo, rotate it onto a wall, check the panel rows and undo.
+
+## Phase 4: foliage wind, backlit leaves, scatter_3d
+
+Branch `phase4-vegetation-wind` from `main` (e21bcebf); the game runtime is on its `main`.
+
+Design:
+- `environment.wind` is optional and per scene; omitted or disabled means still. It is set on each foliage material after the build, so `project.godot` gets no global shader uniforms.
+- A material's `foliage` block is stored only when present; `enabled` swaps its StandardMaterial3D for one cached shader per feature set (`studio_foliage.*` / `runtime/core/foliage_builder.gd`).
+- `scatter_3d` is a box object (`opacity` 0, so older builds show nothing) built into one MultiMeshInstance3D. Placement is a masked 32-bit xorshift with 8 draws per candidate, identical in C++ and GDScript.
+- Ground is the floor plus static walk solids, so it needs no physics server and works headless.
+- The 3D editor rebuilds its world on every edit, so a scatter is regenerated then (same seed, same result), not only on Resnap.
+
+Baseline on the pre-Phase-4 binary: everything passed except 4 checks in `ai_decals_test.gd`, a bug in the test itself (it read `errors` / `warnings` instead of `diagnostics`), now fixed. 41 authored-file hashes matched.
+
+- **Older builds:** they don't know `scatter_3d`. They hide it (`opacity` 0), but saving the scene from one can drop or alter its keys, so don't save scenes with vegetation from a pre-Phase-4 editor.
+- **RTX 3050 density:** keep a scatter under 1000 instances and a scene under 10000; turn `cast_shadow` on only up to about 250. `count` is capped at 5000. `validate_scene` warns past these.
+- **Compatibility renderer:** foliage uses alpha scissor and `BACKLIGHT` only; heavy scatters with backlight are slower there and should be checked by eye. The captures run on Forward+ only.
+- Not done: no Foliage section in the Prop Maker (optional in the plan); a prop part's `foliage` block is edited as JSON.
+- Manual checklist: Add > Add Vegetation Scatter; move, resize, change source / seed / count and undo; turn on Scene Wind and toggle Preview Wind; select a prop standing inside grass; point a scatter at a prop; a vine drape on a wall; backlit leaves against the sun; walk through grass in Play.

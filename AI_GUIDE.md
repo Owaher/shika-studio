@@ -115,3 +115,11 @@ Prop parts can be `frame`, `tube`, `elbow`, `arch`, `stairs` and `railing` besid
 A prop part `"shape": "path"` extrudes a profile (circle, rect, l_molding, custom) along `shape_params.points` (`{"p","in","out"}`): use it for rails, pipes, cables, moldings and curbs. Points are metres, `scale` multiplies them, `profile_size` is in metres. `validate_prop` warns `PATH_TIGHT_BEND`, `PATH_PROFILE_INVALID`, `PATH_NOT_CLOSED` and `INVALID_PATH`.
 
 A scene object `"kind": "decal_3d"` projects textures along its -Y inside its `size` box: stains, signs, cracks, markings. Always give `albedo_path`. Keep the box away from sprites, which it would paint too. `validate_scene` reports `DECAL_NEEDS_ALBEDO`, `DECAL_EMPTY`, `DECAL_VALUE_CLAMPED`, `DECAL_CULL_MASK_EMPTY`, `INVALID_DECAL` and `TOO_MANY_DECALS`.
+
+## Vegetation, wind and scatter
+
+- Greenery: add `"kind": "scatter_3d"` objects rather than many props. Set `size` to cover the ground (the box's height must reach it) and keep `count` under 1000 (hard cap 5000; under 10000 per area).
+- Sources: `grass_clump`, `shrub_cluster`, `vine_drape` (hangs from the box's top; place it at a wall or ledge), or `prop` with `prop_id`. `get_asset_catalog` with `type: "foliage_source"` lists the built-ins.
+- Motion needs `environment.wind.enabled`; without it foliage is still. Backlight (`material.foliage.backlight_strength`, 0.5..1.2) shows with a low sun behind the leaves.
+- `inspect_scene_3d` reports `effective_wind` and each scatter's instance count, bounds and first transforms. `render_camera_marker` and `render_all_camera_angles` take `wind_time` to freeze the sway.
+- `validate_scene` reports `INVALID_SCATTER`, `INVALID_ENUM`, `SCATTER_VALUE_CLAMPED`, `SCATTER_DENSE`, `SCATTER_SHADOWS`, `SCATTER_SCENE_BUDGET`, `SCATTER_MISSING_PROP`, `SCATTER_UNSUPPORTED_PROP`, `SCATTER_MATERIAL_IGNORED`, `SCATTER_COMPATIBILITY`, `FOLIAGE_VALUE_CLAMPED` and `FOLIAGE_MODE_MISMATCH`.

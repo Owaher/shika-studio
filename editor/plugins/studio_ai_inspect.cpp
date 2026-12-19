@@ -34,12 +34,14 @@
 #include "core/io/json.h"
 #include "core/math/projection.h"
 #include "editor/plugins/studio_camera_director.h"
+#include "editor/plugins/studio_foliage.h"
 #include "editor/plugins/studio_lighting_presets.h"
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_prop_shapes.h"
 #include "editor/plugins/studio_scene3d_builder.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/resources/material.h"
+#include "scene/resources/shader.h"
 
 // inspect_scene_3d: the area as StudioScene3D builds it, with spatial questions answered by the builder's own
 // math. Boxes are the builder's object boxes; visibility and sightlines test those boxes, not meshes.
@@ -252,6 +254,57 @@ Array _part_geometry(const Item &p_item) {
 		result.push_back(entry);
 	}
 	return result;
+}
+
+// A scatter_3d's placement, regenerated the same way the builder does it: enough to compare with the runtime.
+Dictionary _scatter_digest(const Dictionary &p_object, const Vector<StudioScene3D::WalkSolid> &p_solids, double p_floor) {
+	const Dictionary settings = StudioFoliage::scatter_settings(p_object);
+	const StudioFoliage::Instances data = StudioFoliage::generate(p_object, StudioScene3D::item_transform(p_object), p_solids, p_floor);
+	Array transforms;
+	Array colors;
+	Vector3 sum;
+	AABB bounds;
+	for (int i = 0; i < data.transforms.size(); i++) {
+		const Transform3D &xf = data.transforms[i];
+		sum += xf.origin;
+		if (i == 0) {
+			bounds.position = xf.origin;
+		} else {
+			bounds.expand_to(xf.origin);
+		}
+		if (i >= 32) {
+			continue;
+		}
+		PackedFloat32Array values;
+		for (int column = 0; column < 3; column++) {
+			const Vector3 axis = xf.basis.get_column(column);
+			values.push_back(axis.x);
+			values.push_back(axis.y);
+			values.push_back(axis.z);
+		}
+		values.push_back(xf.origin.x);
+		values.push_back(xf.origin.y);
+		values.push_back(xf.origin.z);
+		transforms.push_back(values);
+		colors.push_back("#" + data.colors[i].to_html(false));
+	}
+	Dictionary out;
+	out["source"] = settings["source"];
+	out["requested"] = settings["count"];
+	out["count"] = data.transforms.size();
+	out["seed"] = settings["seed"];
+	out["origin_sum"] = _xyz(sum);
+	out["bounds_min"] = _xyz(bounds.position);
+	out["bounds_max"] = _xyz(bounds.get_end());
+	out["transforms"] = transforms;
+	out["colors"] = colors;
+	if (String(settings["source"]) != "prop") {
+		const Ref<ShaderMaterial> material = StudioScene3D::scatter_material(p_object, StudioFoliage::builtin_mesh(settings["source"])->get_aabb());
+		if (material.is_valid() && material->get_shader().is_valid()) {
+			out["shader_hash"] = int64_t(material->get_shader()->get_code().hash());
+		}
+	}
+	return out;
 }
 
 Dictionary _describe(const Item &p_item, const PackedStringArray &p_include, const Vector<Plane> &p_frustum) {
@@ -512,7 +565,11 @@ Dictionary StudioAI::inspect_scene_3d(const Dictionary &p_args) {
 			if (include.has("materials")) {
 				item.node = StudioScene3D::editable_object_node(root, item.object); // A batched tile has no mesh of its own.
 			}
-			page.push_back(_describe(item, include, frustum));
+			Dictionary described = _describe(item, include, frustum);
+			if (item.kind == "scatter_3d") {
+				described["scatter"] = _scatter_digest(item.object, solids, double(scene.get("floor_height", 0.0)));
+			}
+			page.push_back(described);
 		}
 		total++;
 	}
@@ -553,6 +610,7 @@ Dictionary StudioAI::inspect_scene_3d(const Dictionary &p_args) {
 	result["items"] = page;
 	result["lights"] = lights;
 	result["environment"] = scene.get("environment", Dictionary());
+	result["effective_wind"] = StudioFoliage::effective_wind(scene.get("environment", Variant()));
 	result["queries"] = answers;
 	if (bool(p_args.get("effective_environment", false))) {
 		// The values the C++ builder produced, to compare with the runtime's.

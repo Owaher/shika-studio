@@ -8,6 +8,8 @@
 #include "core/variant/dictionary.h"
 #include "scene/resources/camera_attributes.h"
 #include "scene/resources/environment.h"
+#include "scene/resources/material.h"
+#include "scene/resources/mesh.h"
 #include "scene/resources/texture.h"
 
 class MeshInstance3D;
@@ -220,6 +222,12 @@ real_t shadow_height(const Vector<WalkSolid> &p_solids, const Vector3 &p_feet, r
 void place_character_shadow(Node3D *p_character, const Vector<WalkSolid> &p_solids, real_t p_floor);
 
 Ref<Environment> make_environment(const Dictionary &p_scene);
+// scatter_3d (studio_foliage.h). build() fills each scatter's holder once the walk solids are known.
+void fill_scatter(Node3D *p_holder, const Dictionary &p_object, const Vector<WalkSolid> &p_solids, real_t p_floor);
+// The merged mesh of a "prop" source (null with r_error for a missing, rigged or unreadable prop).
+Ref<ArrayMesh> scatter_prop_mesh(const String &p_prop_id, String &r_error);
+// A built-in source's material: the object's "material", swaying unless its foliage block says no.
+Ref<Material> scatter_material(const Dictionary &p_object, const AABB &p_bounds);
 Node3D *build(const Dictionary &p_scene, const BuildOptions &p_options = BuildOptions());
 
 } // namespace StudioScene3D

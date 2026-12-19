@@ -41,6 +41,7 @@ class AspectRatioContainer;
 class Button;
 class CheckBox;
 class StudioScene3DEnvPanel;
+class StudioScene3DFoliagePanel;
 class ConfirmationDialog;
 class EditorFileDialog;
 class GridContainer;
@@ -138,6 +139,7 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 		MENU_ADD_CROWD,
 		MENU_ADD_PROBE, // Reflection probe.
 		MENU_ADD_DECAL,
+		MENU_ADD_SCATTER,
 		MENU_LOCK,
 		MENU_UNLOCK,
 		MENU_UNLOCK_ALL,
@@ -303,6 +305,10 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	// Optional environment / DOF settings, and the selected light's or probe's extras.
 	StudioScene3DEnvPanel *environment_panel = nullptr;
 	StudioScene3DEnvPanel *item_panel = nullptr;
+	StudioScene3DFoliagePanel *wind_panel = nullptr;
+	StudioScene3DFoliagePanel *scatter_panel = nullptr;
+	bool preview_wind = true; // Editor only.
+	void _set_preview_wind(bool p_on);
 	ConfirmationDialog *preset_confirm_dialog = nullptr; // Overwrite and Delete.
 	bool preset_deleting = false;
 

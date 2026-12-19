@@ -35,6 +35,7 @@
 #include "studio_ai.h"
 
 #include "studio_problem_checker.h"
+#include "studio_foliage.h"
 #include "studio_material_presets.h"
 #include "studio_prop_builder.h"
 #include "studio_prop_shapes.h"
@@ -347,12 +348,92 @@ void _check_shape_params(Report &r_report, const Dictionary &p_part, const Strin
 }
 
 // On the file as written: normalize() would quietly turn a wrong value into "auto".
+// A material's "foliage" block as written.
+void _check_foliage(Report &r_report, const Dictionary &p_material, const String &p_object) {
+	if (!p_material.has("foliage")) {
+		return;
+	}
+	const Dictionary block = _dict(p_material["foliage"]);
+	_check_choice(r_report, block, "mode", "grass|leaf|vine", p_object);
+	const Dictionary normalized = StudioFoliage::normalize_block(block);
+	for (const char *key : { "sway_strength", "sway_speed", "sway_frequency", "gust_strength", "backlight_strength", "alpha_scissor_threshold" }) {
+		if (block.has(key) && (!_is_number(block[key]) || !Math::is_equal_approx(double(block[key]), double(normalized[key])))) {
+			r_report.add(false, "FOLIAGE_VALUE_CLAMPED", vformat("foliage.%s is used as %s.", key, String::num(double(normalized[key]))), p_object);
+		}
+	}
+}
+
+void _check_scatter(Report &r_report, const Dictionary &p_object, const String &p_id, const String &p_renderer, HashMap<String, String> &r_statuses) {
+	const Dictionary settings = StudioFoliage::scatter_settings(p_object);
+	const Vector3 size = StudioScene3D::get_vec3(p_object, "size", Vector3(6, 2, 6));
+	if (size.x <= 0 || size.y <= 0 || size.z <= 0) {
+		r_report.add(true, "INVALID_SCATTER", "A scatter's size must be above zero on every axis.", p_id);
+	}
+	_check_choice(r_report, p_object, "region_shape", "rect|circle", p_id);
+	_check_choice(r_report, p_object, "source", "grass_clump|shrub_cluster|vine_drape|prop", p_id);
+	for (const char *key : { "seed", "count", "tilt_max_deg", "min_spacing", "max_slope_deg", "visibility_range_end", "visibility_range_fade_margin" }) {
+		const Variant value = p_object.get(key, Variant());
+		if (value.get_type() != Variant::NIL && (!_is_number(value) || !Math::is_equal_approx(double(value), double(settings[key])))) {
+			r_report.add(false, "SCATTER_VALUE_CLAMPED", vformat("\"%s\" is used as %s.", key, String::num(double(settings[key]))), p_id);
+		}
+	}
+	for (const char *key : { "scale_range", "yaw_range_deg" }) {
+		const Variant value = p_object.get(key, Variant());
+		const Vector2 used = settings[key];
+		const Array pair = _array(value);
+		if (value.get_type() != Variant::NIL && (pair.size() != 2 || !_is_number(pair[0]) || !_is_number(pair[1]) || !Math::is_equal_approx(double(pair[0]), double(used.x)) || !Math::is_equal_approx(double(pair[1]), double(used.y)))) {
+			r_report.add(false, "SCATTER_VALUE_CLAMPED", vformat("\"%s\" is [min, max]; it is used as [%s, %s].", key, String::num(used.x), String::num(used.y)), p_id);
+		}
+	}
+	const int count = settings["count"];
+	if (count > StudioFoliage::WARN_COUNT) {
+		r_report.add(false, "SCATTER_DENSE", vformat("%d instances in one scatter (guideline for an RTX 3050: %d).", count, StudioFoliage::WARN_COUNT), p_id, true);
+	}
+	if (bool(settings["cast_shadow"]) && count > StudioFoliage::WARN_SHADOW_COUNT) {
+		r_report.add(false, "SCATTER_SHADOWS", vformat("Shadows from %d instances (guideline: %d).", count, StudioFoliage::WARN_SHADOW_COUNT), p_id, true);
+	}
+
+	const String source = settings["source"];
+	const Dictionary material = _dict(p_object.get("material", Variant()));
+	double backlight = 0.0;
+	if (source == "prop") {
+		const String prop_id = settings["prop_id"];
+		if (prop_id.is_empty() || StudioPropBuilder::resolve_prop_id(prop_id).is_empty()) {
+			r_report.add(true, "SCATTER_MISSING_PROP", vformat("Source is \"prop\" but there is no prop \"%s\"; the scatter is empty.", prop_id), p_id);
+		} else {
+			String error;
+			if (StudioScene3D::scatter_prop_mesh(prop_id, error).is_null()) {
+				r_report.add(true, "SCATTER_UNSUPPORTED_PROP", vformat("Prop \"%s\" can't be scattered: %s.", prop_id, error), p_id);
+			}
+		}
+		if (!material.is_empty()) {
+			r_report.add(false, "SCATTER_MATERIAL_IGNORED", "A prop source keeps its own materials; \"material\" is only used by the built-in sources.", p_id);
+		}
+	} else {
+		_check_foliage(r_report, material, p_id);
+		_check_asset(r_report, material.get("texture_path", String()), p_id, "Texture", r_statuses);
+		_check_asset(r_report, material.get("normal_texture_path", String()), p_id, "Texture", r_statuses);
+		if (material.has("foliage")) {
+			const Dictionary block = StudioFoliage::normalize_block(material["foliage"]);
+			backlight = block["backlight_strength"];
+			const String mode = block["mode"];
+			if (bool(block["enabled"]) && (source == "vine_drape") != (mode == "vine")) {
+				r_report.add(false, "FOLIAGE_MODE_MISMATCH", vformat("foliage.mode \"%s\" on %s sways from the wrong end.", mode, source), p_id);
+			}
+		}
+	}
+	if (p_renderer == "gl_compatibility" && (count > StudioFoliage::WARN_COUNT || backlight > 0.0)) {
+		r_report.add(false, "SCATTER_COMPATIBILITY", "Compatibility renderer: keep scatter counts low and check backlit foliage by eye.", p_id, true);
+	}
+}
+
 void _check_material_enums(Report &r_report, const Dictionary &p_prop, const String &p_object) {
 	for (const Variant &value : _array(p_prop.get("parts", Variant()))) {
 		const Dictionary part = _dict(value);
 		const Dictionary material = _dict(part.get("material", Variant()));
 		const String part_name = part.get("name", String());
 		_check_shape_params(r_report, part, p_object);
+		_check_foliage(r_report, material, p_object);
 		if (material.has("transparency") && !StudioPropBuilder::get_transparency_modes().has(String(material["transparency"]))) {
 			r_report.add(true, "INVALID_TRANSPARENCY", vformat("Part \"%s\": transparency is one of %s.", part_name, String(", ").join(StudioPropBuilder::get_transparency_modes())), p_object);
 		}
@@ -468,6 +549,7 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 	const Dictionary environment = _dict(p_raw.get("environment", Variant()));
 	Dictionary known_environment = Dictionary(defaults["environment"]).duplicate();
 	known_environment.merge(StudioScene3D::optional_environment());
+	known_environment["wind"] = StudioFoliage::effective_wind(Variant());
 	_unknown_fields(r_report, environment, known_environment, String(), String(), "Environment");
 	_check_optional_settings(r_report, p_raw, renderer);
 	for (const char *effect : { "ssao", "ssil" }) {
@@ -529,6 +611,7 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 	Vector<int> exits;
 	int probes = 0;
 	int decals = 0;
+	int scattered = 0;
 	for (int i = 0; i < objects.size(); i++) {
 		const Dictionary object = _dict(objects[i]);
 		const Dictionary raw = i < raw_objects.size() ? _dict(raw_objects[i]) : Dictionary();
@@ -609,6 +692,10 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 				r_report.add(false, "RENDERER_UNSUPPORTED", "Decals don't render with the Compatibility renderer; use Forward+.", id);
 			}
 		}
+		if (kind == "scatter_3d") {
+			scattered += int(StudioFoliage::scatter_settings(object)["count"]);
+			_check_scatter(r_report, raw, id, renderer, statuses);
+		}
 		if (kind == "player_spawn") {
 			spawns.push_back(i);
 		} else if (kind == "trigger_3d" && String(object.get("trigger_type", "")) == "exit") {
@@ -649,6 +736,9 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 		r_report.add(false, "TOO_MANY_LIGHTS", vformat("%d omni and spot lights (guideline: %d).", local_lights, LOCAL_LIGHT_BUDGET), String(), true);
 	}
 
+	if (scattered > StudioFoliage::WARN_SCENE_COUNT) {
+		r_report.add(false, "SCATTER_SCENE_BUDGET", vformat("%d scattered instances in this area (guideline: %d).", scattered, StudioFoliage::WARN_SCENE_COUNT), String(), true);
+	}
 	if (decals > 64) {
 		r_report.add(false, "TOO_MANY_DECALS", vformat("%d decals (guideline: 64).", decals), String(), true);
 	}

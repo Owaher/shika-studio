@@ -36,6 +36,7 @@
 #include "studio_ai.h"
 
 #include "studio_events_page.h"
+#include "studio_foliage.h"
 #include "studio_material_presets.h"
 #include "studio_prop_builder.h"
 #include "studio_prop_shapes.h"
@@ -51,7 +52,7 @@
 
 namespace {
 
-const char *OBJECT_KINDS[] = { "prop_3d", "tile_3d", "sprite_2d", "npc", "player_spawn", "trigger_3d", "crowd_zone_3d", "reflection_probe", "decal_3d" };
+const char *OBJECT_KINDS[] = { "prop_3d", "tile_3d", "sprite_2d", "npc", "player_spawn", "trigger_3d", "crowd_zone_3d", "reflection_probe", "decal_3d", "scatter_3d" };
 const char *LIGHT_TYPES[] = { "directional", "omni", "spot" };
 const char *SCHEMA_NAMES[] = { "engine_capabilities", "scene", "map", "prop", "material", "environment", "event_commands" };
 
@@ -183,7 +184,9 @@ void _add_fields(Dictionary &r_fields, const Dictionary &p_defaults, const Strin
 // The keys normalize() never adds: optional environment settings, the fog extras and camera.dof.
 void _add_optional_fields(Dictionary &r_fields, bool p_camera) {
 	Dictionary optional;
-	optional["environment"] = StudioScene3D::optional_environment();
+	Dictionary environment = StudioScene3D::optional_environment();
+	environment["wind"] = StudioFoliage::effective_wind(Variant());
+	optional["environment"] = environment;
 	if (p_camera) {
 		Dictionary camera;
 		camera["dof"] = StudioScene3D::default_dof();
@@ -257,6 +260,45 @@ void _add_material_ranges(Dictionary &r_fields, const String &p_prefix) {
 	}
 }
 
+// A material's "foliage" block: stored only when set.
+void _add_foliage_fields(Dictionary &r_fields, const String &p_prefix) {
+	Dictionary wrapper;
+	wrapper["foliage"] = StudioFoliage::default_block();
+	Dictionary added;
+	_add_fields(added, wrapper, String(), String(), "runtime");
+	for (const Variant &key : added.keys()) {
+		Dictionary field = added[key];
+		field["optional"] = true; // Omitted: the StandardMaterial3D as before.
+		r_fields[p_prefix + String(key)] = field;
+	}
+	Dictionary mode = r_fields[p_prefix + "foliage.mode"];
+	mode["enum"] = StudioFoliage::get_modes();
+	_set_range(r_fields, p_prefix + "foliage.sway_strength", 0.0, 2.0);
+	_set_range(r_fields, p_prefix + "foliage.sway_speed", 0.0, 10.0);
+	_set_range(r_fields, p_prefix + "foliage.sway_frequency", 0.0, 10.0);
+	_set_range(r_fields, p_prefix + "foliage.gust_strength", 0.0, 2.0);
+	_set_range(r_fields, p_prefix + "foliage.backlight_strength", 0.0, 4.0);
+	_set_range(r_fields, p_prefix + "foliage.alpha_scissor_threshold", 0.0, 1.0);
+}
+
+void _add_scatter_fields(Dictionary &r_fields) {
+	const char *choices[][2] = { { "region_shape", "rect|circle" }, { "source", "grass_clump|shrub_cluster|vine_drape|prop" } };
+	for (const auto &choice : choices) {
+		Dictionary field = r_fields[choice[0]];
+		field["enum"] = String(choice[1]).split("|");
+	}
+	_set_range(r_fields, "seed", 0, 2147483647);
+	_set_range(r_fields, "count", 1, StudioFoliage::MAX_COUNT);
+	_set_range(r_fields, "scale_range", 0.01, 20.0);
+	_set_range(r_fields, "yaw_range_deg", -360.0, 360.0);
+	_set_range(r_fields, "tilt_max_deg", 0.0, 90.0);
+	_set_range(r_fields, "min_spacing", 0.0, 10.0);
+	_set_range(r_fields, "max_slope_deg", 0.0, 90.0);
+	_set_range(r_fields, "visibility_range_end", 0.0, 4096.0);
+	_set_range(r_fields, "visibility_range_fade_margin", 0.0, 512.0);
+	_add_foliage_fields(r_fields, "material.");
+}
+
 // Light shadow bias: written only when set, so each light type keeps the engine's default.
 void _add_bias_fields(Dictionary &r_fields) {
 	for (const char *key : { "shadow_bias", "shadow_normal_bias" }) {
@@ -300,6 +342,9 @@ Dictionary _area_schema(const String &p_name, const Dictionary &p_defaults) {
 			_set_range(object_fields, "distance_fade.begin", 0.0, 4096.0);
 			_set_range(object_fields, "distance_fade.length", 0.0, 4096.0);
 			_set_range(object_fields, "cull_mask", 0.0, 1048575.0);
+		}
+		if (String(kind) == "scatter_3d") {
+			_add_scatter_fields(object_fields);
 		}
 		objects[kind] = object_fields;
 	}
@@ -359,6 +404,7 @@ Dictionary _prop_schema() {
 		_add_fields(part_fields, StudioPropBuilder::default_part(shape, shape.capitalize()), String(), String(), "runtime");
 		_set_range(part_fields, "opacity", 0.0, 1.0);
 		_add_material_ranges(part_fields, "material.");
+		_add_foliage_fields(part_fields, "material.");
 		// Optional: stored only when a value differs from its default.
 		int spec_count = 0;
 		const StudioPropShapes::Spec *specs = StudioPropShapes::get_specs(shape, spec_count);
@@ -510,6 +556,7 @@ Dictionary StudioAI::get_schema(const String &p_name) {
 		Dictionary fields;
 		_add_fields(fields, StudioPropBuilder::default_material(), String(), String(), "runtime");
 		_add_material_ranges(fields, String());
+		_add_foliage_fields(fields, String());
 		Dictionary schema = _schema(p_name, fields);
 		schema["material_links"] = _preset_link_fields();
 		return schema;

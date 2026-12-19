@@ -22,7 +22,9 @@
 #include "editor/plugins/studio_lighting_presets.h"
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_prop_viewport.h"
+#include "editor/plugins/studio_foliage.h"
 #include "editor/plugins/studio_scene3d_env_panel.h"
+#include "editor/plugins/studio_scene3d_foliage_panel.h"
 #include "scene/3d/camera_3d.h"
 #include "editor/plugins/studio_scene3d_builder.h"
 #include "editor/plugins/studio_snap_choice.h"
@@ -82,10 +84,11 @@ enum ItemClass {
 	CLS_MEDIA_SPRITE, // Only a field bit: a sprite_2d with media_type "sprite" (never returned by _selected_class).
 	CLS_PROBE, // A reflection probe.
 	CLS_DECAL,
+	CLS_SCATTER,
 };
 #define CLS_BIT(c) (1 << (c))
 static constexpr int MASK_SPRITES = CLS_BIT(CLS_SPRITE) | CLS_BIT(CLS_NPC) | CLS_BIT(CLS_SPAWN);
-static constexpr int MASK_OBJECTS = CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_CROWD) | CLS_BIT(CLS_TILE) | CLS_BIT(CLS_PROBE) | CLS_BIT(CLS_DECAL);
+static constexpr int MASK_OBJECTS = CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_CROWD) | CLS_BIT(CLS_TILE) | CLS_BIT(CLS_PROBE) | CLS_BIT(CLS_DECAL) | CLS_BIT(CLS_SCATTER);
 static constexpr int MASK_CONDITION = CLS_BIT(CLS_NPC) | CLS_BIT(CLS_TRIGGER);
 static constexpr int MASK_LIGHTS = CLS_BIT(CLS_LIGHT_DIR) | CLS_BIT(CLS_LIGHT_OMNI) | CLS_BIT(CLS_LIGHT_SPOT);
 static constexpr int MASK_NAMED = MASK_OBJECTS | MASK_LIGHTS | CLS_BIT(CLS_MARKER);
@@ -206,7 +209,7 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 3, "position", TTRC("Position"), 6, -1000, 1000, 0.01, "", MASK_TRANSFORM },
 	{ 3, "rotation_deg", TTRC("Rotation"), 6, -360, 360, 0.1, "", MASK_TRANSFORM },
 	{ 3, "scale", TTRC("Scale"), 6, 0.01, 100, 0.01, "", CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TILE) },
-	{ 3, "size", TTRC("Size (m)"), 6, 0.05, 500, 0.01, "", CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_CROWD) | CLS_BIT(CLS_PROBE) | CLS_BIT(CLS_DECAL) },
+	{ 3, "size", TTRC("Size (m)"), 6, 0.05, 500, 0.01, "", CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_CROWD) | CLS_BIT(CLS_PROBE) | CLS_BIT(CLS_DECAL) | CLS_BIT(CLS_SCATTER) },
 	{ 3, "color", TTRC("Light Color"), 4, 0, 0, 0, "", MASK_LIGHTS },
 	{ 3, "energy", TTRC("Energy"), 1, 0, 16, 0.05, "", MASK_LIGHTS },
 	{ 3, "range", TTRC("Range"), 1, 0.1, 200, 0.1, "", CLS_BIT(CLS_LIGHT_OMNI) | CLS_BIT(CLS_LIGHT_SPOT) },
@@ -298,6 +301,9 @@ int StudioScene3DEditor::_selected_class() const {
 	}
 	if (kind == "reflection_probe") {
 		return CLS_PROBE;
+	}
+	if (kind == "scatter_3d") {
+		return CLS_SCATTER;
 	}
 	if (kind == "decal_3d") {
 		return CLS_DECAL;
@@ -582,6 +588,8 @@ void StudioScene3DEditor::_close_scene() {
 	viewport->get_camera()->set_attributes(Ref<CameraAttributes>());
 	environment_panel->show_target(Dictionary());
 	item_panel->show_target(Dictionary());
+	wind_panel->show_target(Dictionary());
+	scatter_panel->show_target(Dictionary());
 	_rebuild_tree();
 	_set_dirty(false);
 }
@@ -798,6 +806,9 @@ void StudioScene3DEditor::_rebuild_world() {
 	options.show_camera = !camera_mode;
 	weather_fx.detach(); // The emitters go with the old world.
 	Node3D *world = build(scene, options);
+	if (!preview_wind) {
+		StudioFoliage::apply_wind(world, StudioFoliage::effective_wind(Variant())); // Held still.
+	}
 	viewport->set_prop(world);
 	viewport->set_environment_override(make_environment(scene));
 	_apply_outline_visibility();
@@ -807,6 +818,11 @@ void StudioScene3DEditor::_rebuild_world() {
 	weather_fx.attach(world);
 	weather_fx.update(0, _weather_focus());
 	weather_fx.set_weather(StudioWeather3D::scene_default(scene), 0);
+}
+
+void StudioScene3DEditor::_set_preview_wind(bool p_on) {
+	preview_wind = p_on;
+	_rebuild_world();
 }
 
 // In front of the viewport camera, at the Player Spawn's distance and height.
@@ -1107,7 +1123,9 @@ bool StudioScene3DEditor::_pick(const Point2 &p_pos, SelectionType &r_type, int 
 	const Array objects = _array("objects");
 	for (int i = 0; i < objects.size(); i++) {
 		const Dictionary object = objects[i];
-		if (String(object.get("kind", "")) != "crowd_zone_3d" && String(object.get("kind", "")) != "reflection_probe") {
+		if (String(object.get("kind", "")) == "scatter_3d") {
+			test_box(object_transform(object), AABB(Vector3(-0.2, -0.2, -0.2), Vector3(0.4, 0.4, 0.4)), SEL_OBJECT, i);
+		} else if (String(object.get("kind", "")) != "crowd_zone_3d" && String(object.get("kind", "")) != "reflection_probe") {
 			test_box(object_transform(object), _object_bounds(object), SEL_OBJECT, i);
 		}
 	}
@@ -1130,7 +1148,7 @@ bool StudioScene3DEditor::_pick(const Point2 &p_pos, SelectionType &r_type, int 
 	// Crowd zones are large boxes around other things: picked only when nothing else is under the mouse.
 	for (int i = 0; i < objects.size() && !found; i++) {
 		const Dictionary object = objects[i];
-		if (String(object.get("kind", "")) == "crowd_zone_3d" || String(object.get("kind", "")) == "reflection_probe") {
+		if (String(object.get("kind", "")) == "crowd_zone_3d" || String(object.get("kind", "")) == "reflection_probe" || String(object.get("kind", "")) == "scatter_3d") {
 			test_box(object_transform(object), _object_bounds(object), SEL_OBJECT, i);
 		}
 	}
@@ -1529,7 +1547,7 @@ void StudioScene3DEditor::_add_object(const String &p_kind, const String &p_prop
 		object["name"] = p_name;
 	}
 	// A zone or a probe box stands on the ground.
-	set_vec3(object, "position", p_kind == "crowd_zone_3d" ? at + Vector3(0, 1, 0) : (p_kind == "reflection_probe" ? at + Vector3(0, 2, 0) : at));
+	set_vec3(object, "position", p_kind == "crowd_zone_3d" ? at + Vector3(0, 1, 0) : (p_kind == "reflection_probe" ? at + Vector3(0, 2, 0) : (p_kind == "scatter_3d" ? at + Vector3(0, 1, 0) : at)));
 	objects.push_back(object);
 	scene["objects"] = objects;
 	_rebuild_tree();
@@ -1661,6 +1679,7 @@ void StudioScene3DEditor::_fill_add_items(PopupMenu *p_menu) {
 	p_menu->add_item(TTR("Add Crowd Zone"), MENU_ADD_CROWD);
 	p_menu->add_item(TTR("Add Reflection Probe"), MENU_ADD_PROBE);
 	p_menu->add_item(TTR("Add Decal"), MENU_ADD_DECAL);
+	p_menu->add_item(TTR("Add Vegetation Scatter"), MENU_ADD_SCATTER);
 	p_menu->add_item(TTR("Add Camera Angle Marker"), MENU_ADD_MARKER);
 }
 
@@ -1766,6 +1785,9 @@ void StudioScene3DEditor::_menu_id_pressed(int p_id) {
 			break;
 		case MENU_ADD_DECAL:
 			_add_object("decal_3d");
+			break;
+		case MENU_ADD_SCATTER:
+			_add_object("scatter_3d");
 			break;
 		case MENU_ADD_MARKER:
 			_marker_from_view();
@@ -2819,6 +2841,8 @@ void StudioScene3DEditor::_fill_fields() {
 	_update_preset_buttons(); // Apply and Overwrite need an open scene.
 	environment_panel->show_target(scene_open ? scene : Dictionary());
 	item_panel->show_target(_selected(), locked);
+	wind_panel->show_target(scene_open ? scene : Dictionary());
+	scatter_panel->show_target(_selected(), locked);
 	updating = false;
 }
 
@@ -3449,6 +3473,9 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	item_panel = memnew(StudioScene3DEnvPanel(StudioScene3DEnvPanel::ITEM));
 	item_panel->set_callbacks(callable_mp(this, &StudioScene3DEditor::_push_undo), callable_mp(this, &StudioScene3DEditor::_panel_changed));
 	inspector_box->add_child(item_panel);
+	scatter_panel = memnew(StudioScene3DFoliagePanel(StudioScene3DFoliagePanel::ITEM));
+	scatter_panel->set_callbacks(callable_mp(this, &StudioScene3DEditor::_push_undo), callable_mp(this, &StudioScene3DEditor::_panel_changed));
+	inspector_box->add_child(scatter_panel);
 
 	// Phase 2: under a selected prop.
 	VBoxContainer *tools = memnew(VBoxContainer);
@@ -3523,6 +3550,9 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	VBoxContainer *environment_body = memnew(VBoxContainer);
 	environment_body->add_child(environment_grid);
 	environment_body->add_child(environment_panel);
+	wind_panel = memnew(StudioScene3DFoliagePanel(StudioScene3DFoliagePanel::WIND));
+	wind_panel->set_callbacks(callable_mp(this, &StudioScene3DEditor::_push_undo), callable_mp(this, &StudioScene3DEditor::_panel_changed), callable_mp(this, &StudioScene3DEditor::_set_preview_wind));
+	environment_body->add_child(wind_panel);
 	environment_frame = StudioUI::frame(environment_body);
 	environment_box->add_child(environment_frame);
 	dock_canvas->add_window("environment", TTR("Environment & Lighting"), environment_box, Rect2(0.7, 0.65, 0.3, 0.35), Size2(220, 100));

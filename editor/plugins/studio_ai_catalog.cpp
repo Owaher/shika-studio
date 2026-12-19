@@ -34,6 +34,7 @@
 
 #include "studio_ai.h"
 
+#include "studio_foliage.h"
 #include "studio_lighting_presets.h"
 #include "studio_material_presets.h"
 #include "studio_prop_builder.h"
@@ -836,6 +837,26 @@ Dictionary StudioAI::get_asset_catalog(const Dictionary &p_args) {
 			listed["problem"] = problem;
 		}
 		return listed;
+	}
+	// Built-in scatter_3d sources: meshes made in code, listed on request only.
+	if (String(p_args.get("type", String())) == "foliage_source") {
+		const String wanted = p_args.get("name", String());
+		Array sources;
+		for (const String &id : StudioFoliage::get_sources()) {
+			if (id == "prop" || (!wanted.is_empty() && !id.containsn(wanted))) {
+				continue;
+			}
+			const Ref<ArrayMesh> mesh = StudioFoliage::builtin_mesh(id);
+			Dictionary entry;
+			entry["type"] = "foliage_source";
+			entry["id"] = id;
+			entry["mode"] = StudioFoliage::builtin_mode(id);
+			entry["triangles"] = mesh->surface_get_array_len(0) / 3;
+			entry["size"] = _vec(mesh->get_aabb().size);
+			entry["anchor"] = id == "vine_drape" ? "top" : "bottom";
+			sources.push_back(entry);
+		}
+		return _page(sources, p_args);
 	}
 	// Lighting presets likewise: the built-ins and res://data/lighting_presets.json.
 	if (String(p_args.get("type", String())) == "lighting_preset") {

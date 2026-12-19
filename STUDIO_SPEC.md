@@ -1122,6 +1122,24 @@ C++ is `StudioMaterialPresets` and `StudioPropBuilder`; GDScript is `runtime/cor
 
 Height/parallax maps are left out: Godot doesn't support them with triplanar mapping. Presets don't apply to tiles or imported glTF models.
 
+### Vegetation, wind and scatter (Phase 4)
+
+Code: `studio_foliage.*` / `runtime/core/foliage_builder.gd` (twins), panels in `studio_scene3d_foliage_panel.*`.
+
+**Wind** (`environment.wind`, optional; omitted = still):
+`{"enabled": false, "strength": 0.2, "direction_deg": 0, "speed": 1.0, "gust": 0.25}`. Ranges: strength 0..2, direction -360..360 (0 blows toward +Z, 90 toward +X), speed 0..8, gust 0..1. Only foliage materials move.
+
+**Foliage** (a part or scatter material's optional `foliage`; omitted = an unchanged StandardMaterial3D):
+`{"enabled": false, "mode": "grass", "sway_strength": 0.15, "sway_speed": 1.2, "sway_frequency": 1.5, "gust_strength": 0.3, "backlight_color": "#d8f09c", "backlight_strength": 0, "double_sided": true, "alpha_scissor_threshold": 0.5}`. Modes: `grass` (held at the base), `leaf` (edge flutter), `vine` (held at the top). Triplanar is ignored: the shader uses UVs. Transparency is alpha scissor, never blending.
+
+**Scatter** (`"kind": "scatter_3d"`, a box of `size`):
+`{"id", "name": "Scatter", "position", "rotation_deg", "size": [6, 2, 6], "opacity": 0.0, "region_shape": "rect"|"circle", "source": "grass_clump"|"shrub_cluster"|"vine_drape"|"prop", "prop_id": "", "seed": 1337, "count": 120, "scale_range": [0.8, 1.25], "yaw_range_deg": [0, 360], "tilt_max_deg": 8, "min_spacing": 0, "max_slope_deg": 45, "align_to_normal": false, "ground_snap": true, "require_ground": false, "cast_shadow": false, "visibility_range_end": 0, "visibility_range_fade_margin": 0, "color_a": "#6ca14c", "color_b": "#8fbe58", "material": {}}`
+- Built-in meshes: grass_clump (30 triangles), shrub_cluster (28), vine_drape (44, hangs from the box's top face, no ground snap). They are tinted between `color_a` and `color_b` and sway unless `material.foliage` says otherwise.
+- `prop` merges the prop's meshes and keeps its materials (`material` is ignored). Missing or rigged props leave the scatter empty with a warning.
+- Ground snap: the highest upward surface inside the box's height, from the floor and static collidable props and tiles. Surfaces steeper than `max_slope_deg` are skipped. With no hit the instance sits at the box's floor, or is dropped when `require_ground` is true.
+- Placement: xorshift32 seeded from `seed`, 8 draws per candidate; up to 4 candidates per instance, 8 with `min_spacing`.
+- No collision: not walkable, not supporting, not blocking sight, and left out of walk limits. In the 3D editor its origin marker is picked first and its box last, so things standing in grass stay selectable.
+
 ## AI tools
 
 Editor-only tools for AI authoring: `StudioAI` (`editor/plugins/studio_ai*.{h,cpp}`). Every tool takes and returns a Dictionary; `ok: false` with `error` means the call failed. They never change project sources. The only writes are caches in `res://.godot/studio_ai`, `write_schemas` and `get_texture_catalog` with `write`.
