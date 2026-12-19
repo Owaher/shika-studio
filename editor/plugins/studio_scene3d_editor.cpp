@@ -524,6 +524,7 @@ void StudioScene3DEditor::_open_file(const String &p_path) {
 	}
 	scene = normalize(info);
 	loaded_path = p_path;
+	disk_md5 = FileAccess::get_md5(p_path);
 	scene_open = true;
 	camera_target_id = String();
 	undo_stack.clear();
@@ -558,6 +559,7 @@ void StudioScene3DEditor::_close_scene() {
 	scene_open = false;
 	scene = Dictionary();
 	loaded_path = String();
+	disk_md5 = String();
 	camera_target_id = String();
 	selection.clear();
 	sel_type = SEL_NONE;
@@ -584,6 +586,10 @@ bool StudioScene3DEditor::_save() {
 		DirAccess::make_dir_recursive_absolute(area_folder);
 	}
 	const String path = area_folder.path_join(id + ".json");
+	if (path == loaded_path && _changed_on_disk(path)) {
+		_show_conflict();
+		return false;
+	}
 	Error err = OK;
 	Ref<FileAccess> file = FileAccess::open(path, FileAccess::WRITE, &err);
 	if (file.is_null() || !file->store_string(JSON::stringify(scene, "\t", false) + "\n")) {
@@ -592,6 +598,7 @@ bool StudioScene3DEditor::_save() {
 	}
 	file.unref();
 	loaded_path = path;
+	disk_md5 = FileAccess::get_md5(path); // Our own write is not an outside change.
 	_set_dirty(false);
 	if (EditorFileSystem::get_singleton()) {
 		EditorFileSystem::get_singleton()->scan();
@@ -3559,4 +3566,173 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	set_process(true);
 	set_process_shortcut_input(true);
 	set_process_input(true);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Files changed outside the editor.
+
+bool StudioScene3DEditor::_changed_on_disk(const String &p_path) const {
+	// A new file (nothing recorded) or a deleted one can't lose anybody's work.
+	return !disk_md5.is_empty() && FileAccess::exists(p_path) && FileAccess::get_md5(p_path) != disk_md5;
+}
+
+void StudioScene3DEditor::_show_conflict() {
+	if (!conflict_dialog) {
+		conflict_dialog = memnew(ConfirmationDialog);
+		conflict_dialog->set_ok_button_text(TTR("Overwrite"));
+		conflict_dialog->add_button(TTR("Reload from Disk"), false, "reload");
+		conflict_dialog->connect(SceneStringName(confirmed), callable_mp(this, &StudioScene3DEditor::_conflict_overwrite));
+		conflict_dialog->connect("custom_action", callable_mp(this, &StudioScene3DEditor::_conflict_action));
+		add_child(conflict_dialog);
+	}
+	conflict_dialog->set_text(vformat(TTR("%s changed on disk since it was opened.\n\nOverwrite it with this editor's version, or reload it (your edits stay on the undo stack)?"), loaded_path.get_file()));
+	conflict_dialog->popup_centered();
+}
+
+void StudioScene3DEditor::_conflict_overwrite() {
+	disk_md5 = FileAccess::get_md5(loaded_path);
+	_save();
+}
+
+void StudioScene3DEditor::_conflict_action(const String &p_action) {
+	if (p_action == "reload") {
+		conflict_dialog->hide();
+		reload_live("take_disk", false);
+	}
+}
+
+void StudioScene3DEditor::refresh_world() {
+	if (scene_open) {
+		bounds_cache.clear();
+		_rebuild_world();
+	}
+}
+
+void StudioScene3DEditor::ai_test_edit() {
+	if (scene_open) {
+		_push_undo();
+		scene["ai_test_edit"] = true;
+		_set_dirty(true);
+	}
+}
+
+Dictionary StudioScene3DEditor::reload_live(const String &p_mode, bool p_dry_run) {
+	Dictionary result;
+	result["ok"] = true;
+	result["path"] = loaded_path;
+	result["dirty"] = dirty;
+	if (!scene_open) {
+		result["status"] = "not_open";
+		return result;
+	}
+	if (!_changed_on_disk(loaded_path)) {
+		result["status"] = "unchanged";
+		return result;
+	}
+	Ref<JSON> json;
+	json.instantiate();
+	if (json->parse(FileAccess::get_file_as_string(loaded_path)) != OK || json->get_data().get_type() != Variant::DICTIONARY || !is_3d(json->get_data())) {
+		result["ok"] = false;
+		result["code"] = "INVALID_FILE";
+		result["error"] = vformat("%s on disk isn't a readable 3D area; nothing was changed.", loaded_path);
+		return result;
+	}
+	const Dictionary incoming = normalize(json->get_data());
+
+	// What differs, by object and light ID.
+	PackedStringArray added;
+	PackedStringArray removed;
+	PackedStringArray modified;
+	for (const String &key : String("objects,lights").split(",")) {
+		Dictionary mine;
+		const Array current = scene.get(key, Array());
+		for (int i = 0; i < current.size(); i++) {
+			mine[Dictionary(current[i]).get("id", String())] = current[i];
+		}
+		const Array theirs = incoming.get(key, Array());
+		for (int i = 0; i < theirs.size(); i++) {
+			const String id = Dictionary(theirs[i]).get("id", String());
+			if (!mine.has(id)) {
+				added.push_back(id);
+			} else if (Variant(mine[id]) != theirs[i]) {
+				modified.push_back(id);
+			}
+			mine.erase(id);
+		}
+		const Array gone = mine.keys();
+		for (const Variant &id : gone) {
+			removed.push_back(id);
+		}
+	}
+	Dictionary changed;
+	changed["added"] = added;
+	changed["removed"] = removed;
+	changed["modified"] = modified;
+	result["changed"] = changed;
+
+	if (p_mode == "keep_mine") {
+		if (!p_dry_run) {
+			disk_md5 = FileAccess::get_md5(loaded_path);
+		}
+		result["status"] = "kept_mine";
+		return result;
+	}
+	if (p_mode == "safe" && dirty) {
+		PackedStringArray options;
+		options.push_back("take_disk");
+		options.push_back("keep_mine");
+		result["ok"] = false;
+		result["code"] = "CONFLICT";
+		result["error"] = vformat("%s changed on disk and has unsaved edits in the editor; nothing was changed.", loaded_path);
+		result["options"] = options;
+		return result;
+	}
+	if (p_dry_run) {
+		result["status"] = "would_reload";
+		return result;
+	}
+
+	// Remember the selection by ID: indices may move.
+	Vector<Vector2i> types;
+	PackedStringArray ids;
+	for (const Vector2i &entry : selection) {
+		types.push_back(entry);
+		ids.push_back(_item(SelectionType(entry.x), entry.y).get("id", String()));
+	}
+	undo_stack.push_back(scene.duplicate(true)); // Undo brings the editor's version back.
+	if (undo_stack.size() > UNDO_LIMIT_3D) {
+		undo_stack.remove_at(0);
+	}
+	redo_stack.clear();
+	last_undo_key = String();
+	scene = incoming;
+	selection.clear();
+	for (int i = 0; i < types.size(); i++) {
+		const SelectionType type = SelectionType(types[i].x);
+		if (type == SEL_CAMERA) {
+			selection.push_back(types[i]);
+			continue;
+		}
+		const Array list = type == SEL_OBJECT ? _array("objects") : (type == SEL_LIGHT ? _array("lights") : Array(_camera().get("markers", Array())));
+		for (int j = 0; j < list.size(); j++) {
+			if (String(Dictionary(list[j]).get("id", String())) == ids[i]) {
+				selection.push_back(Vector2i(type, j));
+				break;
+			}
+		}
+	}
+	_validate_selection();
+	disk_md5 = FileAccess::get_md5(loaded_path);
+	_set_dirty(false);
+	bounds_cache.clear();
+	_load_choice_lists();
+	_rebuild_tree();
+	_fill_fields();
+	_rebuild_world(); // The viewport camera stays where it is.
+	_update_undo_buttons();
+	_set_status(vformat(TTR("Reloaded %s from disk."), loaded_path));
+	result["status"] = "reloaded";
+	result["dirty"] = false;
+	result["selected"] = selection.size();
+	return result;
 }

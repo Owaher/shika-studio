@@ -80,6 +80,20 @@ public:
 	static Dictionary render(const Dictionary &p_args, bool p_single);
 	static Dictionary get_job_status(const Dictionary &p_args); // Import and render jobs.
 	static Dictionary cancel_job(const Dictionary &p_args);
+	static String resolve_area(const String &p_area); // A scene or map ID or res:// path; "" when there is none.
+	static Dictionary fail(const String &p_code, const String &p_message); // {ok: false, code, error}.
+	// Writes the request and starts p_script in a windowed off-screen process; one such job at a time.
+	static Dictionary start_job(const String &p_prefix, const String &p_script, const Dictionary &p_request, const Vector<String> &p_engine_args);
+
+	// studio_ai_inspect.cpp
+	static Dictionary inspect_scene_3d(const Dictionary &p_args);
+
+	// studio_ai_preview.cpp
+	static Dictionary preview_event(const Dictionary &p_args);
+	static void remove_sandbox(const String &p_path); // A preview's temporary user:// folder.
+
+	// studio_ai_reload.cpp
+	static Dictionary reload_scene_live(const Dictionary &p_args);
 
 	// studio_ai_validate.cpp
 	static Dictionary validate_area(const Dictionary &p_args, const String &p_folder); // p_folder "" accepts scenes and maps.

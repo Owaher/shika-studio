@@ -154,6 +154,12 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	// Data. scene is the whole 3D scene file; undo snapshots are deep copies.
 	Dictionary scene;
 	String loaded_path;
+	String disk_md5; // loaded_path as this editor last read or wrote it; "" for a file not on disk yet.
+	ConfirmationDialog *conflict_dialog = nullptr; // Save over a file that changed outside: built when first needed.
+	bool _changed_on_disk(const String &p_path) const;
+	void _show_conflict();
+	void _conflict_overwrite();
+	void _conflict_action(const String &p_action);
 	// Milestone 3 Part 2: res://scenes (Side Scroll) or res://maps (Maps' 3D view), and "scene" or "map".
 	String area_folder = "res://scenes";
 	StudioDockCanvas *dock_canvas = nullptr;
@@ -529,6 +535,12 @@ public:
 	bool has_unsaved_edits_to(const String &p_path) const { return dirty && !loaded_path.is_empty() && loaded_path == p_path; }
 	bool save_if_dirty(String &r_summary);
 	void set_dirty_callback(const Callable &p_callback) { dirty_callback = p_callback; }
+	// Live reload (StudioAI). mode "safe" refuses over unsaved edits, "take_disk" moves them to the undo stack,
+	// "keep_mine" keeps them and accepts the file on disk as seen.
+	String get_loaded_path() const { return scene_open ? loaded_path : String(); }
+	Dictionary reload_live(const String &p_mode, bool p_dry_run);
+	void refresh_world(); // Rebuilds the view after props or textures changed on disk.
+	void ai_test_edit(); // An unsaved edit, for the editor tests.
 	void set_installment_id(const String &p_installment_id) { installment_id = p_installment_id; }
 	// Called with (event_id, legacy dialogue_id) by the event picker's Open in Events (Side Scroll and Maps pass
 	// their trigger Edit Event callback).

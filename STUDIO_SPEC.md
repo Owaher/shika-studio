@@ -1097,3 +1097,11 @@ Import and capture (1B):
 - `render_camera_marker` / `render_all_camera_angles` start `runtime/tools/ai/render_area.gd` in a windowed off-screen process and write images, `contact_sheet.png` and `diagnostics.json` under `res://.tmp/review/<area>/`. A missing, unimported or stale referenced asset refuses the render (`STALE_ASSETS`). Headless, blank and unreadable images fail. UI and the screen overlay are not captured.
 - `get_job_status` / `cancel_job {job_id}` follow a job. `runtime/tools/render_snapshot.gd` is a wrapper over `runtime/tools/ai/capture.gd`.
 - `get_asset_catalog` re-hashes unchanged files only with `verify_checksums: true`.
+
+Inspection, preview and reload (1C; how to use them: AI_GUIDE.md):
+- `inspect_scene_3d` builds the area with `StudioScene3D::build()` and answers support, visible, region, sightline, walkable and floor queries with the builder's own bounds and walk solids. Boxes, not meshes; frustums are 16:9. 50 items a page, 200 at most.
+- `preview_event` `backend: "game"` runs `runtime/tools/ai/preview_run.gd`: the real runner off-screen at a fixed 60 fps, started like a loaded save, without the area's triggers. `user://` is redirected to a temporary folder through `APPDATA` / `LOCALAPPDATA` / `XDG_DATA_HOME`, checked by the child before anything runs, and removed when the job ends. `backend: "studio"` drives a hidden `StudioEventPreviewer` (trace only). `parity_gaps` comes from `StudioEventPreviewer::is_previewed_command()`: keep it beside `_exec()`.
+- `reload_scene_live` calls `StudioScene3DEditor::reload_live()`. `safe` refuses over unsaved edits (`CONFLICT`); `take_disk` puts the editor's version on the undo stack; `keep_mine` keeps it. Selection (by ID) and the view camera stay. Nothing polls.
+- Saving a scene or map that changed on disk since it was opened or saved asks: Overwrite, Reload from Disk or Cancel. Save All reports it as not saved.
+- Prop files are no longer hashed by the catalog; `verify_checksums` reads them again. Models and textures are still checked.
+- Tests: `ai_inspect_test.gd`, `ai_preview_test.gd` and `ai_reload_test.gd` (in the headless editor, through a throwaway plugin) are part of `tools/studio_ai_test.ps1`.

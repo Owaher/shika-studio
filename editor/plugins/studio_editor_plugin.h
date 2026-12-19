@@ -215,6 +215,7 @@ class StudioEditorPlugin : public EditorPlugin {
 	bool studio_active = false;
 	bool distraction_free_before_studio = false;
 
+	static inline StudioEditorPlugin *singleton = nullptr;
 	void _nav_tab_changed(int p_tab);
 	void _refresh_tab_titles();
 	bool _is_page_unsaved(int p_page) const;
@@ -258,6 +259,9 @@ public:
 	virtual void make_visible(bool p_visible) override;
 	virtual void edit(Object *p_object) override {}
 	virtual bool handles(Object *p_object) const override { return false; }
+
+	static StudioEditorPlugin *get_singleton() { return singleton; }
+	Dictionary ai_reload(const Dictionary &p_args); // reload_scene_live.
 
 	StudioEditorPlugin();
 	~StudioEditorPlugin();

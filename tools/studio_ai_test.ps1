@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
 Runs the runtime smoke test and the AI tool tests on a scratch copy of a game project.
-The capture tests open off-screen windows; -SkipRender leaves them out and reports them as skipped.
+The capture, preview and editor reload tests open off-screen windows; -SkipRender leaves them out and reports
+them as skipped. Run one at a time.
 
 .EXAMPLE
 .\tools\studio_ai_test.ps1 -Project "C:\path\to\game"
@@ -33,6 +34,46 @@ $captureArgs = @("--scratch")
 if ($SkipRender) { $captureArgs += "--skip-render"; Write-Host "Render tests SKIPPED (-SkipRender)" }
 & $Godot --headless --path $scratch -s res://runtime/tests/ai_capture_test.gd -- @captureArgs
 if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI capture test FAILED" }
+
+# Headless checks first, then the ones that open windows, one at a time so they don't share GPU memory.
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_inspect_test.gd -- --scratch
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI inspect test FAILED" }
+if ($SkipRender) {
+	Write-Host "Preview and reload tests SKIPPED (-SkipRender)"
+} else {
+	& $Godot --headless --path $scratch -s res://runtime/tests/ai_preview_test.gd -- --scratch
+	if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI preview test FAILED" }
+
+	# The reload test needs the open editor: a throwaway plugin, only in the scratch copy.
+	$addon = Join-Path $scratch "addons\ai_reload_test"
+	New-Item -ItemType Directory -Force $addon | Out-Null
+	Set-Content -Encoding ascii (Join-Path $addon "plugin.cfg") @('[plugin]', 'name="AI reload test"', 'description=""', 'author=""', 'version="1"', 'script="plugin.gd"')
+	Set-Content -Encoding ascii (Join-Path $addon "plugin.gd") @('@tool', 'extends EditorPlugin', '', 'func _enter_tree() -> void:', "`tadd_child(load(`"res://runtime/tests/ai_reload_test.gd`").new())")
+	$projectFile = Join-Path $scratch "project.godot"
+	$text = [System.IO.File]::ReadAllText($projectFile)
+	$enabled = 'enabled=PackedStringArray("res://addons/ai_reload_test/plugin.cfg")'
+	if ($text -match '(?m)^enabled=PackedStringArray\(.*\)') {
+		$text = $text -replace '(?m)^enabled=PackedStringArray\(.*\)', $enabled
+	} else {
+		$text += "`n[editor_plugins]`n`n$enabled`n"
+	}
+	[System.IO.File]::WriteAllText($projectFile, $text)
+	$env:STUDIO_AI_TEST = "1"
+	$editor = Start-Process -FilePath $Godot -ArgumentList "--headless", "--editor", "--path", "`"$scratch`"" -PassThru -NoNewWindow
+	if (-not $editor.WaitForExit(300000)) {
+		Stop-Process -Id $editor.Id -Force
+		Write-Host "The editor didn't close within 5 minutes"
+	}
+	Remove-Item Env:STUDIO_AI_TEST
+	$report = Join-Path $scratch ".tmp\ai_reload_result.txt"
+	if (Test-Path -LiteralPath $report) {
+		Get-Content -LiteralPath $report
+		if (-not (Select-String -LiteralPath $report -Pattern ", 0 failed\." -Quiet)) { $failed = 1; Write-Host "AI reload test FAILED" }
+	} else {
+		$failed = 1
+		Write-Host "AI reload test FAILED: the editor wrote no result"
+	}
+}
 
 if ($failed -eq 0) {
 	Remove-Item -LiteralPath $scratch -Recurse -Force

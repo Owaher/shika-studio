@@ -495,6 +495,9 @@ Array _index_assets(int &r_rebuilt, bool p_verify) {
 		}
 		return md5s[p_file];
 	};
+	if (p_verify) {
+		gltf_cache.clear(); // A model can change under an unchanged stamp.
+	}
 	const Dictionary cache = _load_cache("asset_cache.json");
 	Dictionary next;
 	Array entries;
@@ -512,8 +515,8 @@ Array _index_assets(int &r_rebuilt, bool p_verify) {
 		const String stamp = _stamp(path);
 		const Dictionary old = _dict(cache.get(path, Variant()));
 		Dictionary record;
-		if (!old.is_empty() && String(old.get("stamp", "")) == stamp && String(old.get("model_stamp", "")) == _stamp(old.get("model", String())) &&
-				(!p_verify || (String(old.get("md5", "")) == md5(path) && String(old.get("model_md5", "")) == md5(old.get("model", String()))))) {
+		// Small prop files are read again when verifying, so they are never hashed.
+		if (!p_verify && !old.is_empty() && String(old.get("stamp", "")) == stamp && String(old.get("model_stamp", "")) == _stamp(old.get("model", String()))) {
 			record = old;
 		} else {
 			record["stamp"] = stamp;
@@ -521,8 +524,6 @@ Array _index_assets(int &r_rebuilt, bool p_verify) {
 			const String model = _dict(entry.get("source", Variant())).get("glb", String());
 			record["model"] = model;
 			record["model_stamp"] = _stamp(model);
-			record["md5"] = md5(path);
-			record["model_md5"] = md5(model);
 			record["entry"] = entry;
 			r_rebuilt++;
 			changed = true;

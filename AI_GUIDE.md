@@ -1,0 +1,92 @@
+# AI guide: authoring Shika scenes with the Studio's tools
+
+For an AI (or a person) writing scenes, maps and props as JSON. The tools are editor-only and never change
+project sources; you edit the JSON yourself and use them to check the result.
+
+## Calling a tool
+
+Command line (from any folder; needs a Studio editor build):
+
+```powershell
+& "<studio>\bin\godot.windows.editor.x86_64.console.exe" --headless --path "<game>" -s res://runtime/tools/ai/studio_cli.gd -- inspect_scene_3d area=my_scene
+```
+
+Arguments are `key=value`; a value that parses as JSON is used as JSON. For anything with quotes use
+`args_file=res://.tmp/args.json` (a JSON object). Exit 0 done, 1 failed, 2 validation errors.
+
+Through MCP (editor open, `addons/studio_ai` and Godot AI enabled): the same names and parameters.
+
+## Tools
+
+| Tool | Parameters |
+| --- | --- |
+| `get_engine_capabilities` | none |
+| `get_scene_schema`, `get_map_schema`, `get_prop_schema` | none |
+| `get_schema` | `name`: scene, map, prop, material, environment, event_commands |
+| `write_schemas` | `folder` (default `res://data/ai`) |
+| `get_asset_catalog`, `get_texture_catalog` | filters, `offset`, `limit` |
+| `validate_scene`, `validate_map`, `validate_prop` | `target` |
+| `import_assets` (`refresh_assets`) | `paths`, `force` |
+| `inspect_scene_3d` | `area`, `ids`, `kinds`, `name`, `region`, `marker_id`, `visible_only`, `include`, `offset`, `limit`, `queries` |
+| `render_camera_marker`, `render_all_camera_angles` | `area`, `marker_id` or `camera`, `resolution`, `output_dir` |
+| `preview_event` | `area`, `event` or `commands`, `backend`, `seed`, `capture`, `choices`, `dialogue_frames`, `state`, `inspect_ids`, `max_frames`, `resolution`, `include_ui` |
+| `get_job_status`, `cancel_job` | `job_id` |
+| `reload_scene_live` | `path`, `mode`, `dry_run`, `open` |
+
+## The loop
+
+1. `get_schema` / catalogs: use only fields and assets that exist.
+2. Write the JSON. `validate_scene` / `validate_map` until there are no errors.
+3. `inspect_scene_3d` for spatial checks; `render_all_camera_angles` to look at it.
+4. `preview_event` for each event of the area.
+5. With the Studio open, `reload_scene_live` so it shows your file.
+
+```text
+inspect_scene_3d area=my_scene queries=[{"type":"support","id":"crate_1"},{"type":"sightline","from":[0,1,5],"to":[4,1,0]}]
+preview_event    area=my_scene event=intro capture={"after_commands":[0,3],"at_end":true} inspect_ids=["player"]
+reload_scene_live path=res://scenes/my_scene.json dry_run=true
+```
+
+## Authoring conventions
+
+- A 3D area has `"world": "3d"`; scenes live in `res://scenes`, maps in `res://maps`, the file name is the ID.
+- Every object, light and marker has a unique `id`. Keep IDs stable: events, reload and selection use them.
+- Units are metres. +Y is up. The default camera looks towards -Z.
+- Characters and sprites stand on their `position` (feet). A prop's `position` is its origin, usually its base.
+- `tile_3d` `size` is `[width, height]`; `trigger_3d` and crowd boxes are invisible volumes.
+- Give every tile and sprite a texture: an untextured one draws magenta.
+
+## Spatial rules
+
+- `support`: the highest surface under an object's box; `gap` > 0 means floating, < 0 sunken.
+- `walkable`: in bounds, not blocked for a 0.25 m radius, 1.6 m tall body, and on ground. Steps up to 0.45 m.
+- `visible`, `sightline`, `visible_only` test object boxes, not meshes: a window frame blocks like a wall.
+- Frustums assume 16:9.
+
+## Camera and renderer
+
+- `camera.rotation_deg` is pitch, yaw, roll; negative pitch looks down. `fov` is vertical.
+- Camera Angle Markers are in `camera.markers`; `camera_move` takes a `marker_id` or its own position.
+- Captures need a real window and use the project's renderer. A D3D12 project built with `d3d12=no` draws with
+  Vulkan; `diagnostics.json` reports the difference.
+- Run one render or preview at a time.
+
+## Events in preview
+
+- `backend: "game"` (default) plays the real game runner and can capture. Time is fixed at 60 frames a second;
+  the same `seed` gives the same trace. Images aren't promised to be byte-identical.
+- It starts as a loaded save does: no autorun, on-enter or touch triggers. `state` overrides the new game's state.
+- Dialogue advances every `dialogue_frames`; `choices` picks options in order.
+- It runs in a temporary `user://`: no save is read or written.
+- `backend: "studio"` (open editor) traces the Studio's Event Previewer. `parity_gaps` lists commands it skips
+  or simplifies; trust the game backend for those.
+
+## Known limits
+
+- 3D areas only, for inspection, capture and preview.
+- Cutscenes, save screens and minigames may wait for a player: the preview reports `stalled_on`.
+- The `capture.after_commands` index counts the event's own commands, and capture happens on the first frame
+  after it finishes waiting.
+- `reload_scene_live` reloads scenes and maps. For props and assets it refreshes caches and the 3D views; a prop
+  open in the Prop Maker isn't reloaded.
+- No path finding check.

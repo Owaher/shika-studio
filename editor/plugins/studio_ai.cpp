@@ -57,7 +57,10 @@ const ToolInfo TOOLS[] = {
 	{ "render_camera_marker", "Captures a scene or map from its camera, a marker or a temporary camera. Returns a job.", "area:string,marker_id:string,camera:object,resolution:array,output_dir:string,settle_frames:integer,include_post_processing:boolean,include_player:boolean,include_ui:boolean,include_weather:boolean,rendering_method:string,rendering_driver:string,allow_uniform:boolean,timeout_sec:integer" },
 	{ "render_all_camera_angles", "Captures main, top, front, side, marker and contact sheet images. Returns a job.", "area:string,marker_id:string,camera:object,resolution:array,output_dir:string,settle_frames:integer,include_post_processing:boolean,include_player:boolean,include_ui:boolean,include_weather:boolean,rendering_method:string,rendering_driver:string,allow_uniform:boolean,timeout_sec:integer,views:array,bounds_mode:string,bounds:object" },
 	{ "get_job_status", "State, progress and result of an import or render job.", "job_id:string" },
-	{ "cancel_job", "Stops an import or render job.", "job_id:string" },
+	{ "cancel_job", "Stops an import, render or preview job.", "job_id:string" },
+	{ "inspect_scene_3d", "Objects, boxes, materials, lights and spatial queries of a 3D scene or map.", "area:string,ids:array,kinds:array,name:string,region:object,marker_id:string,visible_only:boolean,include:array,offset:integer,limit:integer,queries:array" },
+	{ "preview_event", "Plays an event in a 3D area and returns a trace and captures. Returns a job.", "area:string,event:string,commands:array,backend:string,seed:integer,max_frames:integer,capture:object,choices:array,dialogue_frames:integer,state:object,inspect_ids:array,resolution:array,include_ui:boolean,output_dir:string" },
+	{ "reload_scene_live", "Takes a file changed on disk into the open Studio without losing unsaved edits.", "path:string,mode:string,dry_run:boolean,open:boolean" },
 };
 
 Dictionary _fail(const String &p_error) {
@@ -133,6 +136,15 @@ Dictionary StudioAI::run_tool(const String &p_tool, const Dictionary &p_args) {
 	}
 	if (p_tool == "cancel_job") {
 		return cancel_job(p_args);
+	}
+	if (p_tool == "inspect_scene_3d") {
+		return inspect_scene_3d(p_args);
+	}
+	if (p_tool == "preview_event") {
+		return preview_event(p_args);
+	}
+	if (p_tool == "reload_scene_live") {
+		return reload_scene_live(p_args);
 	}
 	return _fail(vformat("Unknown tool \"%s\".", p_tool));
 }

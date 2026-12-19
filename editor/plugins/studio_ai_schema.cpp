@@ -359,7 +359,7 @@ Dictionary StudioAI::get_engine_capabilities() {
 	result["renderer_dependent"] = renderer_dependent;
 
 	result["tools"] = list_tools();
-	result["planned_tools"] = String("inspect_scene_3d,preview_event,reload_scene_live").split(",");
+	result["planned_tools"] = PackedStringArray();
 	result["editor_only"] = true;
 	return result;
 }

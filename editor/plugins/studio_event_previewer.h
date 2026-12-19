@@ -118,6 +118,8 @@ class StudioEventPreviewer : public VBoxContainer {
 	// file on every Play, Restart and Stop, so props go back to where they were placed.
 	HashMap<String, StudioPropMotion::Motion> prop_motions;
 	PackedStringArray log_lines;
+	bool automating = false;
+	PackedStringArray automation_log; // Every log line of an automated run.
 
 	// Dialogue box: one speaker and text per line, shown for a time or until clicked.
 	PackedStringArray dialogue_speakers;
@@ -209,6 +211,15 @@ public:
 	void set_commands_callback(const Callable &p_callback) { commands_callback = p_callback; }
 	void set_selected_callback(const Callable &p_callback) { selected_callback = p_callback; }
 	void set_command_started_callback(const Callable &p_callback) { command_started_callback = p_callback; }
+
+	// Automation (StudioAI preview_event, backend "studio"): nothing processes by itself; the caller advances
+	// the time. automation_start() is false when the area isn't a 3D one.
+	bool automation_start(const String &p_scene_id, const Array &p_commands);
+	void automation_step(real_t p_delta, real_t p_dialogue_seconds);
+	bool automation_finished() const { return play_state != PLAY_RUNNING; }
+	Dictionary automation_state(const PackedStringArray &p_object_ids) const;
+	PackedStringArray get_automation_log() const { return automation_log; }
+	static bool is_previewed_command(const String &p_cmd); // Whether _exec() does something with it.
 
 	StudioEventPreviewer();
 };

@@ -1349,3 +1349,11 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - `import_status` can verify checksums; validation reports `asset_problems` and checks the floor texture; material limits in the schema are read from the builder.
 - Exports leave out the AI addon, tools, tests and `data/ai`.
 - Next: compile (scons), run `tools\studio_ai_test.ps1`, rerun `write_schemas`, check the import job and MCP tools in the editor.
+
+## Phase 1C: inspection, event preview, live reload (C++ not compiled yet)
+
+- New: `studio_ai_inspect.cpp`, `studio_ai_preview.cpp`, `studio_ai_reload.cpp`, `AI_GUIDE.md`; game side `runtime/tools/ai/preview_run.gd`, `runtime/tests/ai_inspect_test.gd`, `ai_preview_test.gd`, `ai_reload_test.gd`.
+- Hooks: `StudioEventPreviewer` automation, `StudioScene3DEditor` disk stamp / conflict prompt / `reload_live()`, `StudioEditorPlugin::ai_reload()`.
+- Checked without compiling: the new GDScript parses; `preview_run.gd` played a fixture event twice with the same trace, captured it, and refused to run outside its sandbox.
+- Next: compile (scons), run `tools\studio_ai_test.ps1`, rerun `write_schemas`, try the save conflict prompt and the MCP tools in the editor.
+- After the first build: `get_job_status` reported `UNKNOWN_JOB` when a poll landed while the job process was replacing its status file; a job with a request file now reads as running (needs a rebuild). Check in `ai_preview_test.gd`.
