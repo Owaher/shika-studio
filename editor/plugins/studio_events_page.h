@@ -378,6 +378,9 @@ public:
 	// Milestone 3 QoL (StudioEventPicker's preview): a command's row label ("Camera Move", "Text", ...), or the
 	// command name when it isn't a known command.
 	static String command_label(const String &p_cmd);
+	// The command and parameter tables as data, for StudioAI: {cmd: {label, category, params: {key: {type,
+	// default, min, max, enum}}}}.
+	static Dictionary get_command_schema();
 	// Called with (title) when "Open in Dialogue Editor" is pressed.
 	void set_open_dialogue_callback(const Callable &p_callback);
 	// Opens res://events/<p_event_id>.json, or prepares a new unsaved event with that ID (a trigger's

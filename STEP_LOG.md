@@ -1334,3 +1334,11 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - New `studio_split_dialog.{h,cpp}`; Prop Library multi-select Delete and Manage / Delete by Source GLB.
 - Smoke test: `_check_prop_cache()`.
 - Next: compile (scons), run `smoke_cli.gd` on a scratch copy of the RM project, then try: opening and dragging in a big scene, right-click in docked and floating panels, backtick, F5 / F6, and Split GLB on a large pack (whole-pack click, filters, more than 50 saved, bulk delete).
+
+## AI tools, Phase 1 Milestone 1A (C++ not compiled yet)
+- New `studio_ai.{h,cpp}`, `studio_ai_schema.cpp`, `studio_ai_catalog.cpp`, `studio_ai_validate.cpp`; `StudioAI` registered in `register_editor_types.cpp`.
+- Hooks: `StudioScene3D::get_number_ranges()` (now used by `normalize()`), `StudioEventsPage::get_command_schema()`, `StudioProblemChecker::scan_area()`.
+- Game project: `addons/studio_ai/` (enabled), `runtime/tools/ai/studio_cli.gd`, `runtime/tests/ai_test.gd`. Studio repo: `tools/studio_ai_test.ps1`. See STUDIO_SPEC.md, "AI tools".
+- Checked without compiling: the new GDScript parses; smoke test 232 checks, 0 failed; runtime clamps match the range table; the glTF bounds method matches all 11 model blueprints (checked in a Python port).
+- Fixes after the first build: scripts call `StudioAI`'s static methods (`ClassDB.class_call_static`), since a `-s` run can't instantiate an editor class; the test script finds the editor under PowerShell 5.1; tile sizes are checked as two numbers (needs a rebuild).
+- Next: compile (scons), run `tools\studio_ai_test.ps1`, then `studio_cli.gd -- write_schemas` to create `data/ai/`.

@@ -1078,3 +1078,16 @@ New keys, all optional so older files load as before. C++ is `StudioScene3D` / `
 ## Status
 
 Draft for review. Items here are decisions from the worksheet. Open items are not decided.
+
+## AI tools
+
+Editor-only tools for AI authoring: `StudioAI` (`editor/plugins/studio_ai*.{h,cpp}`). Every tool takes and returns a Dictionary; `ok: false` with `error` means the call failed. They never change project sources. The only writes are caches in `res://.godot/studio_ai`, `write_schemas` and `get_texture_catalog` with `write`.
+
+- Tools: `get_engine_capabilities`, `get_scene_schema`, `get_map_schema`, `get_prop_schema`, `get_schema` (name: scene, map, prop, material, environment, event_commands), `write_schemas` (folder, default `res://data/ai`), `get_asset_catalog`, `get_texture_catalog`, `validate_scene`, `validate_map`, `validate_prop`.
+- Through MCP: the project addon `addons/studio_ai` registers them with Godot AI (the editor must be open).
+- Command line: `godot --headless --path <project> -s res://runtime/tools/ai/studio_cli.gd -- <tool> [key=value ...] [--out=<file>]`; `list_tools` lists them. Exit 0 done, 1 failed, 2 validation errors.
+- Schemas come from the `default_*()` functions, `StudioScene3D::get_number_ranges()` (the limits `normalize()` applies) and the Event Manager's tables (`StudioEventsPage::get_command_schema()`). Enums, units and renderer needs are listed in `studio_ai_schema.cpp`; prop and material limits there repeat `StudioPropBuilder`'s clamps.
+- Asset catalog: props, unwrapped models and (with `include_nodes` or `type=glb_node`) every node inside them. Models are read from the glTF JSON, never instantiated. `approximate` marks skinned, quantized or renamed nodes. Thumbnails aren't made yet. `limit` is 100 by default, 500 at most.
+- Validation: the Problem Checker's findings for that file, plus (3D areas) unknown fields, transforms, markers, asset import state, spawn and exit placement, floating, sunken and coincident objects, and light counts. Heuristic findings are warnings. Path reachability isn't checked. 2D areas get the Problem Checker's checks only.
+- Tests: `.\tools\studio_ai_test.ps1 -Project "<game project>"` runs the smoke test and `runtime/tests/ai_test.gd` on a scratch copy.
+- Exporting a game: exclude `addons/studio_ai/*` and `runtime/tools/ai/*` in the export preset.

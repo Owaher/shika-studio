@@ -1,0 +1,496 @@
+/**************************************************************************/
+/*  studio_ai_validate.cpp                                                */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+// Read-only diagnostics. Links, missing files and IDs come from the Problem Checker; the spatial checks use
+// the same bounds and walk solids Play does. An "error" is definitely wrong; a "warning" with "heuristic"
+// true may be intended (overlaps and floating scenery are legitimate, above all in Side Scroll).
+
+#include "studio_ai.h"
+
+#include "studio_problem_checker.h"
+#include "studio_prop_builder.h"
+#include "studio_scene3d_builder.h"
+
+#include "core/config/project_settings.h"
+#include "core/io/file_access.h"
+#include "core/io/json.h"
+#include "core/templates/hash_map.h"
+#include "core/templates/hash_set.h"
+
+namespace {
+
+constexpr int MAX_DIAGNOSTICS = 500;
+constexpr real_t CONTACT = 0.05; // Metres of gap or penetration that still counts as touching.
+constexpr real_t GRID_CELL = 4.0;
+constexpr int GRID_MAX_CELLS = 64; // Larger objects are compared with everything instead.
+constexpr int SHADOW_LIGHT_BUDGET = 8;
+constexpr int LOCAL_LIGHT_BUDGET = 32;
+
+struct Report {
+	Array diagnostics;
+	String path;
+	int errors = 0;
+	int warnings = 0;
+
+	void add(bool p_error, const String &p_code, const String &p_message, const String &p_object = String(), bool p_heuristic = false, const String &p_path = String()) {
+		(p_error ? errors : warnings)++;
+		if (diagnostics.size() >= MAX_DIAGNOSTICS) {
+			return;
+		}
+		Dictionary entry;
+		entry["severity"] = p_error ? "error" : "warning";
+		entry["code"] = p_code;
+		entry["object_id"] = p_object;
+		entry["path"] = p_path.is_empty() ? path : p_path;
+		entry["message"] = p_message;
+		entry["heuristic"] = p_heuristic;
+		diagnostics.push_back(entry);
+	}
+
+	Dictionary result(const String &p_target) const {
+		Dictionary out;
+		out["ok"] = true;
+		out["schema_version"] = StudioAI::SCHEMA_VERSION;
+		out["target"] = p_target;
+		out["passed"] = errors == 0;
+		out["errors"] = errors;
+		out["warnings"] = warnings;
+		out["truncated"] = errors + warnings > diagnostics.size();
+		out["diagnostics"] = diagnostics;
+		out["renderer"] = GLOBAL_GET("rendering/renderer/rendering_method");
+		return out;
+	}
+};
+
+Dictionary _fail(const String &p_error) {
+	Dictionary result;
+	result["ok"] = false;
+	result["error"] = p_error;
+	return result;
+}
+
+Dictionary _dict(const Variant &p_value) {
+	return p_value.get_type() == Variant::DICTIONARY ? Dictionary(p_value) : Dictionary();
+}
+
+Array _array(const Variant &p_value) {
+	return p_value.get_type() == Variant::ARRAY ? Array(p_value) : Array();
+}
+
+bool _is_number(const Variant &p_value) {
+	return (p_value.get_type() == Variant::INT || p_value.get_type() == Variant::FLOAT) && Math::is_finite(double(p_value));
+}
+
+// Parses p_path into r_data, reporting why not.
+bool _read(Report &r_report, const String &p_path, Dictionary &r_data) {
+	Ref<JSON> json;
+	json.instantiate();
+	if (json->parse(FileAccess::get_file_as_string(p_path)) != OK) {
+		r_report.add(true, "INVALID_JSON", vformat("Line %d: %s.", json->get_error_line(), json->get_error_message()));
+		return false;
+	}
+	if (json->get_data().get_type() != Variant::DICTIONARY) {
+		r_report.add(true, "INVALID_JSON", "The file isn't a JSON object.");
+		return false;
+	}
+	r_data = json->get_data();
+	return true;
+}
+
+// Keys of p_item that nothing reads: not a key of p_known and not in the comma-separated p_extra.
+void _unknown_fields(Report &r_report, const Dictionary &p_item, const Dictionary &p_known, const String &p_extra, const String &p_object, const String &p_where) {
+	const PackedStringArray extra = p_extra.split(",", false);
+	const Array keys = p_item.keys();
+	for (const Variant &key_value : keys) {
+		const String key = key_value;
+		if (!p_known.has(key) && !extra.has(key)) {
+			r_report.add(false, "UNKNOWN_FIELD", vformat("%s has a field the Studio doesn't read: \"%s\".", p_where, key), p_object, true);
+		}
+	}
+}
+
+void _check_vector(Report &r_report, const Dictionary &p_item, const String &p_key, const String &p_object) {
+	if (!p_item.has(p_key)) {
+		return;
+	}
+	const Array value = _array(p_item[p_key]);
+	if (value.size() != 3 || !_is_number(value[0]) || !_is_number(value[1]) || !_is_number(value[2])) {
+		r_report.add(true, "INVALID_TRANSFORM", vformat("\"%s\" must be three finite numbers.", p_key), p_object);
+	}
+}
+
+// A referenced source file: missing, unimported, stale or failed. Each path is reported once per p_object.
+void _check_asset(Report &r_report, const String &p_asset, const String &p_object, const String &p_what, HashMap<String, String> &r_statuses) {
+	if (p_asset.is_empty()) {
+		return;
+	}
+	if (!r_statuses.has(p_asset)) {
+		r_statuses[p_asset] = StudioAI::import_status(p_asset);
+	}
+	const String status = r_statuses[p_asset];
+	if (status == "missing") {
+		r_report.add(true, "MISSING_ASSET", vformat("%s %s is missing.", p_what, p_asset), p_object);
+	} else if (status == "unimported") {
+		r_report.add(true, "UNIMPORTED_ASSET", vformat("%s %s hasn't been imported.", p_what, p_asset), p_object);
+	} else if (status == "error") {
+		r_report.add(true, "IMPORT_FAILED", vformat("%s %s failed to import.", p_what, p_asset), p_object);
+	} else if (status == "stale") {
+		r_report.add(false, "STALE_IMPORT", vformat("%s %s changed since it was imported.", p_what, p_asset), p_object);
+	}
+}
+
+void _check_prop_assets(Report &r_report, const Dictionary &p_prop, const String &p_object, HashMap<String, String> &r_statuses) {
+	if (StudioPropBuilder::is_model_prop(p_prop)) {
+		_check_asset(r_report, p_prop.get("model_path", String()), p_object, "Model", r_statuses);
+	}
+	for (const Variant &part : _array(p_prop.get("parts", Variant()))) {
+		const Dictionary material = _dict(_dict(part).get("material", Variant()));
+		Array textures = _dict(material.get("face_textures", Variant())).values();
+		textures.push_back(material.get("texture_path", String()));
+		textures.push_back(material.get("normal_texture_path", String()));
+		textures.push_back(material.get("roughness_texture_path", String()));
+		for (const Variant &texture : textures) {
+			if (texture.get_type() == Variant::STRING) {
+				_check_asset(r_report, texture, p_object, "Texture", r_statuses);
+			}
+		}
+	}
+}
+
+struct Placed {
+	String id;
+	AABB box;
+	bool moves = false;
+};
+
+bool _overlaps_xz(const AABB &p_a, const AABB &p_b) {
+	return p_a.position.x < p_b.get_end().x - CONTACT && p_b.position.x < p_a.get_end().x - CONTACT &&
+			p_a.position.z < p_b.get_end().z - CONTACT && p_b.position.z < p_a.get_end().z - CONTACT;
+}
+
+// Floating, sunken and coincident objects, through a coarse grid on X/Z so big areas stay fast.
+void _check_placement(Report &r_report, const Vector<Placed> &p_placed, real_t p_floor) {
+	HashMap<Vector2i, Vector<int>> cells;
+	Vector<int> large;
+	Vector<Rect2i> spans;
+	spans.resize(p_placed.size());
+	for (int i = 0; i < p_placed.size(); i++) {
+		const AABB &box = p_placed[i].box;
+		const Vector2i from(int(Math::floor(box.position.x / GRID_CELL)), int(Math::floor(box.position.z / GRID_CELL)));
+		const Vector2i to(int(Math::floor(box.get_end().x / GRID_CELL)), int(Math::floor(box.get_end().z / GRID_CELL)));
+		spans.write[i] = Rect2i(from, to - from);
+		if (int64_t(to.x - from.x + 1) * int64_t(to.y - from.y + 1) > GRID_MAX_CELLS) {
+			large.push_back(i);
+			continue;
+		}
+		for (int x = from.x; x <= to.x; x++) {
+			for (int z = from.y; z <= to.y; z++) {
+				cells[Vector2i(x, z)].push_back(i);
+			}
+		}
+	}
+	for (int i = 0; i < p_placed.size(); i++) {
+		const Placed &item = p_placed[i];
+		HashSet<int> near;
+		for (int index : large) {
+			near.insert(index);
+		}
+		if (large.has(i)) {
+			for (int j = 0; j < p_placed.size(); j++) {
+				near.insert(j);
+			}
+		} else {
+			const Vector2i from = spans[i].position;
+			const Vector2i to = from + spans[i].size;
+			for (int x = from.x; x <= to.x; x++) {
+				for (int z = from.y; z <= to.y; z++) {
+					for (int index : cells[Vector2i(x, z)]) {
+						near.insert(index);
+					}
+				}
+			}
+		}
+		const real_t bottom = item.box.position.y;
+		bool supported = bottom <= p_floor + CONTACT;
+		for (int j : near) {
+			if (j == i) {
+				continue;
+			}
+			const Placed &other = p_placed[j];
+			// Resting on, or set into, something below or around it.
+			if (!supported && _overlaps_xz(item.box, other.box) && other.box.position.y < bottom && other.box.get_end().y >= bottom - CONTACT) {
+				supported = true;
+			}
+			if (j < i) {
+				continue;
+			}
+			const bool same_box = item.box.position.distance_to(other.box.position) < 0.01 && item.box.size.distance_to(other.box.size) < 0.01;
+			const bool flat_pair = item.box.size.y < CONTACT && other.box.size.y < CONTACT && Math::abs(item.box.position.y - other.box.position.y) < 0.002 && _overlaps_xz(item.box, other.box);
+			if (same_box || flat_pair) {
+				r_report.add(false, "Z_FIGHT_RISK", vformat("%s and %s occupy the same %s.", item.id, other.id, same_box ? "space" : "plane"), item.id, true);
+			}
+		}
+		if (!supported && !item.moves) {
+			r_report.add(false, "FLOATING", vformat("%s is %.2f m above the floor with nothing under it.", item.id, bottom - p_floor), item.id, true);
+		}
+		if (item.box.get_end().y < p_floor - CONTACT) {
+			r_report.add(false, "SUNKEN", vformat("%s is entirely below the floor.", item.id), item.id, true);
+		} else if (bottom < p_floor - MAX(real_t(0.1), item.box.size.y * real_t(0.25))) {
+			r_report.add(false, "SUNKEN", vformat("%s reaches %.2f m into the floor.", item.id, p_floor - bottom), item.id, true);
+		}
+	}
+}
+
+void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
+	const Dictionary defaults = p_map ? StudioScene3D::default_map("", "") : StudioScene3D::default_scene("", "");
+	const Dictionary scene = StudioScene3D::normalize(p_raw.duplicate(true));
+	const real_t floor_height = scene["floor_height"];
+	const String renderer = GLOBAL_GET("rendering/renderer/rendering_method");
+
+	_unknown_fields(r_report, p_raw, defaults, "atmo_blur,atmo_grain,atmo_heat,created,floor_texture,folder,folders,god_rays,mood,start", String(), "The area");
+	const Dictionary environment = _dict(p_raw.get("environment", Variant()));
+	_unknown_fields(r_report, environment, defaults["environment"], String(), String(), "Environment");
+	for (const char *effect : { "ssao", "ssil" }) {
+		if (renderer != "forward_plus" && bool(_dict(environment.get(effect, Variant())).get("enabled", false))) {
+			r_report.add(false, "RENDERER_UNSUPPORTED", vformat("environment.%s only renders with Forward+; the project uses %s.", effect, renderer));
+		}
+	}
+
+	const Dictionary camera = _dict(p_raw.get("camera", Variant()));
+	_check_vector(r_report, camera, "position", String());
+	_check_vector(r_report, camera, "rotation_deg", String());
+	for (const Variant &value : _array(camera.get("markers", Variant()))) {
+		const Dictionary marker = _dict(value);
+		const String id = marker.get("id", String());
+		if (!marker.has("position") || !marker.has("rotation_deg")) {
+			r_report.add(true, "INVALID_MARKER", "A Camera Angle Marker needs position and rotation_deg.", id);
+		}
+		_check_vector(r_report, marker, "position", id);
+		_check_vector(r_report, marker, "rotation_deg", id);
+		const Variant fov = marker.get("fov", 30.0);
+		if (!_is_number(fov) || double(fov) < 1.0 || double(fov) > 179.0) {
+			r_report.add(true, "INVALID_MARKER", "fov must be from 1 to 179.", id);
+		}
+	}
+
+	const bool use_bounds = scene["use_bounds"];
+	const Vector3 bounds_min = StudioScene3D::get_vec3(scene, "bounds_min");
+	const Vector3 bounds_max = StudioScene3D::get_vec3(scene, "bounds_max");
+	if (use_bounds && (bounds_min.x >= bounds_max.x || bounds_min.z >= bounds_max.z)) {
+		r_report.add(true, "INVALID_BOUNDS", "bounds_min must be below bounds_max on X and Z.");
+	}
+
+	int shadow_lights = 0;
+	int local_lights = 0;
+	for (const Variant &value : _array(scene.get("lights", Variant()))) {
+		const Dictionary light = _dict(value);
+		shadow_lights += bool(light.get("shadow_enabled", false)) || bool(light.get("god_ray", false)) ? 1 : 0;
+		local_lights += String(light.get("type", "")) != "directional" ? 1 : 0;
+		_check_vector(r_report, light, "position", light.get("id", String()));
+	}
+
+	// The objects, read from the file as written so normalize()'s repairs don't hide a problem.
+	const Array raw_objects = _array(p_raw.get("objects", Variant()));
+	const Array objects = scene["objects"];
+	Vector<Placed> placed;
+	Vector<StudioScene3D::WalkSolid> solids;
+	HashMap<String, String> statuses;
+	HashSet<String> checked_props;
+	Vector<int> spawns;
+	Vector<int> exits;
+	for (int i = 0; i < objects.size(); i++) {
+		const Dictionary object = _dict(objects[i]);
+		const Dictionary raw = i < raw_objects.size() ? _dict(raw_objects[i]) : Dictionary();
+		const String kind = object.get("kind", String());
+		const String id = object.get("id", String());
+		const Dictionary known = StudioScene3D::default_object(kind);
+		_unknown_fields(r_report, raw, known, "folder_id,editor_locked,condition_switch,collision_override,prop,physics_mode,mass,friction,bounce,gravity_scale,push_impulse,media_type,media_hframes,media_vframes,media_frames,media_fps,media_loop,pixel_size", id, id);
+		_check_vector(r_report, raw, "position", id);
+		_check_vector(r_report, raw, "rotation_deg", id);
+		_check_vector(r_report, raw, "scale", id);
+		// A tile's size is [width, height]; a box object's is [x, y, z].
+		if (kind != "tile_3d") {
+			_check_vector(r_report, raw, "size", id);
+		} else if (raw.has("size")) {
+			const Array size = _array(raw["size"]);
+			if (size.size() != 2 || !_is_number(size[0]) || !_is_number(size[1])) {
+				r_report.add(true, "INVALID_TRANSFORM", "A tile's \"size\" must be two finite numbers.", id);
+			}
+		}
+		const Vector3 scale = StudioScene3D::get_vec3(object, object.has("size") && StudioScene3D::is_box_kind(kind) ? "size" : "scale", Vector3(1, 1, 1));
+		if (Math::is_zero_approx(scale.x * scale.y * scale.z)) {
+			r_report.add(true, "INVALID_TRANSFORM", "Scale or size is zero on an axis.", id);
+		}
+		_check_asset(r_report, object.get("texture_path", String()), id, "Texture", statuses);
+		if (object.has("media_type")) {
+			const int columns = object.get("media_hframes", 1);
+			const int rows = object.get("media_vframes", 1);
+			if (columns < 1 || rows < 1) {
+				r_report.add(true, "INVALID_ANIMATION", "media_hframes and media_vframes must be at least 1.", id);
+			}
+		}
+		if (kind == "player_spawn") {
+			spawns.push_back(i);
+		} else if (kind == "trigger_3d" && String(object.get("trigger_type", "")) == "exit") {
+			exits.push_back(i);
+		}
+		if (kind == "prop_3d") {
+			const Dictionary prop = StudioScene3D::object_prop(object);
+			const String prop_id = object.get("prop_id", String());
+			if (!prop.is_empty() && (StudioScene3D::has_inline_prop(object) || !checked_props.has(prop_id))) {
+				_check_prop_assets(r_report, prop, id, statuses);
+				checked_props.insert(prop_id);
+			}
+			for (const Variant &value : _array(prop.get("lights", Variant()))) {
+				const Dictionary light = _dict(value);
+				shadow_lights += bool(light.get("shadow_enabled", false)) || bool(light.get("god_ray", false)) ? 1 : 0;
+				local_lights++;
+			}
+		}
+		if (kind == "prop_3d" || kind == "tile_3d") {
+			const AABB local = StudioScene3D::object_local_bounds(object, scene);
+			if (local.size != Vector3()) {
+				Placed item;
+				item.id = id;
+				item.box = StudioScene3D::object_transform(object).xform(local);
+				item.moves = StudioScene3D::object_moves(object);
+				placed.push_back(item);
+			}
+			StudioScene3D::append_walk_solids(object, solids);
+		}
+	}
+	if (shadow_lights > SHADOW_LIGHT_BUDGET) {
+		r_report.add(false, "TOO_MANY_SHADOW_LIGHTS", vformat("%d lights cast shadows or rays (guideline: %d).", shadow_lights, SHADOW_LIGHT_BUDGET), String(), true);
+	}
+	if (local_lights > LOCAL_LIGHT_BUDGET) {
+		r_report.add(false, "TOO_MANY_LIGHTS", vformat("%d omni and spot lights (guideline: %d).", local_lights, LOCAL_LIGHT_BUDGET), String(), true);
+	}
+
+	_check_placement(r_report, placed, floor_height);
+
+	// Walkability: the spawn and each exit. Whether a path joins them isn't checked.
+	for (int index : spawns) {
+		const Dictionary object = objects[index];
+		const String id = object.get("id", String());
+		const Vector3 feet = StudioScene3D::get_vec3(object, "position");
+		if (StudioScene3D::probe_walk(solids, feet, floor_height).blocked) {
+			r_report.add(true, "SPAWN_BLOCKED", "Solid geometry intersects the Player Spawn.", id);
+		}
+		if (use_bounds && (feet.x < bounds_min.x || feet.x > bounds_max.x || feet.z < bounds_min.z || feet.z > bounds_max.z)) {
+			r_report.add(true, "SPAWN_OUT_OF_BOUNDS", "The Player Spawn is outside the walk bounds.", id);
+		}
+	}
+	for (int index : exits) {
+		const Dictionary object = objects[index];
+		const String id = object.get("id", String());
+		const Vector3 at = StudioScene3D::get_vec3(object, "position");
+		const Vector3 half = StudioScene3D::get_vec3(object, "size", Vector3(1, 2, 1)) * 0.5;
+		if (use_bounds && (at.x + half.x < bounds_min.x || at.x - half.x > bounds_max.x || at.z + half.z < bounds_min.z || at.z - half.z > bounds_max.z)) {
+			r_report.add(false, "EXIT_UNREACHABLE", "This exit lies wholly outside the walk bounds.", id, true);
+		}
+	}
+}
+
+} // namespace
+
+Dictionary StudioAI::validate_area(const Dictionary &p_args, const String &p_folder) {
+	const String target = p_args.get("target", String());
+	if (target.is_empty()) {
+		return _fail("\"target\" is required: an area ID or its res:// path.");
+	}
+	const String path = target.begins_with("res://") ? target.simplify_path() : p_folder.path_join(target + ".json");
+	if (!p_folder.is_empty() && !path.begins_with(p_folder + "/")) {
+		return _fail(vformat("%s isn't in %s.", path, p_folder));
+	}
+	if (!FileAccess::exists(path)) {
+		return _fail(vformat("%s doesn't exist.", path));
+	}
+	Report report;
+	report.path = path;
+	Dictionary data;
+	if (_read(report, path, data)) {
+		const bool three_d = StudioScene3D::is_3d(data);
+		for (const Variant &value : StudioProblemChecker::scan_area(path)) {
+			const Dictionary problem = value;
+			report.add(String(problem["severity"]) == "error", "PROBLEM_CHECKER", problem["message"], problem.get("entity_id", String()));
+		}
+		if (three_d) {
+			_check_3d_area(report, data, path.begins_with("res://maps/"));
+		}
+		// 2D areas get the Problem Checker's link and file checks only.
+	}
+	return report.result(path);
+}
+
+Dictionary StudioAI::validate_prop(const Dictionary &p_args) {
+	const String target = p_args.get("target", String());
+	if (target.is_empty()) {
+		return _fail("\"target\" is required: a prop ID or its res:// path.");
+	}
+	const String path = target.begins_with("res://") ? target.simplify_path() : StudioPropBuilder::resolve_prop_id(target);
+	if (!path.begins_with("res://props/") || !FileAccess::exists(path)) {
+		return _fail(vformat("No prop \"%s\" in res://props.", target));
+	}
+	Report report;
+	report.path = path;
+	Dictionary data;
+	if (path.get_extension().to_lower() != "json" || !_read(report, path, data)) {
+		return report.result(path);
+	}
+	const Dictionary prop = StudioPropBuilder::normalize(data);
+	if (prop.is_empty()) {
+		report.add(true, "INVALID_PROP", "A prop needs a \"parts\" array or a \"model_path\".");
+		return report.result(path);
+	}
+	_unknown_fields(report, data, prop, "lights,model_path,node_path,base_scale,collision_mode,collision_size,collision_offset,tint,model_aabb,physics_mode,mass,friction,bounce,gravity_scale,push_impulse", String(), "The prop");
+	const Array parts = _array(data.get("parts", Variant()));
+	PackedStringArray names;
+	for (int i = 0; i < parts.size(); i++) {
+		const Dictionary part = _dict(parts[i]);
+		const String name = part.get("name", String());
+		if (!name.is_empty() && names.has(name)) {
+			report.add(false, "DUPLICATE_PART_NAME", vformat("Two parts are called \"%s\".", name), name);
+		}
+		names.push_back(name);
+		if (!StudioPropBuilder::get_shapes().has(String(part.get("shape", "")))) {
+			report.add(true, "UNKNOWN_SHAPE", vformat("Part %d has an unknown shape.", i + 1), name);
+		}
+		_check_vector(report, part, "position", name);
+		_check_vector(report, part, "rotation_deg", name);
+		_check_vector(report, part, "scale", name);
+	}
+	HashMap<String, String> statuses;
+	_check_prop_assets(report, prop, String(), statuses);
+	const String node_path = prop.get("node_path", String());
+	if (StudioPropBuilder::is_model_prop(prop) && !node_path.is_empty() && !StudioPropBuilder::model_has_node(prop["model_path"], node_path)) {
+		report.add(true, "MISSING_NODE", vformat("node_path \"%s\" isn't inside the model.", node_path));
+	}
+	return report.result(path);
+}

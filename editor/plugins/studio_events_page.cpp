@@ -330,6 +330,41 @@ static const ParamSpec PARAMS[] = {
 	{ "hide_image", "wait", TTRC("Wait Until Done"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
 };
 
+Dictionary StudioEventsPage::get_command_schema() {
+	// In ParamType order.
+	static const char *TYPE_NAMES[] = { "string", "text", "boolean", "integer", "number", "enum", "switch_id", "variable_id", "quest_id", "quest_step_id", "item_id", "mood_preset_id", "condition_key", "who", "event_id", "res_path", "string_list", "color", "npc_pool", "light_id", "music_path", "sfx_path", "vector3", "camera_marker_id", "character_id", "vector2", "screen_offset", "balloon_id", "object_id" };
+	static_assert(std::size(TYPE_NAMES) == PARAM_PROP + 1);
+	Dictionary commands;
+	for (const CommandSpec &command : COMMANDS) {
+		Dictionary entry;
+		entry["label"] = command.row_label;
+		entry["category"] = int(command.category);
+		entry["params"] = Dictionary();
+		commands[command.cmd] = entry;
+	}
+	for (const ParamSpec &param : PARAMS) {
+		Dictionary entry = commands.get(param.cmd, Dictionary());
+		if (entry.is_empty()) {
+			entry["params"] = Dictionary();
+			commands[param.cmd] = entry;
+		}
+		Dictionary field;
+		field["type"] = TYPE_NAMES[param.type];
+		field["label"] = param.label;
+		field["default"] = param.def_text;
+		if (param.min != 0 || param.max != 0) {
+			field["min"] = param.min;
+			field["max"] = param.max;
+		}
+		if (param.type == PARAM_ENUM) {
+			field["enum"] = String(param.choices).split("|");
+		}
+		Dictionary params = entry["params"];
+		params[param.key] = field;
+	}
+	return commands;
+}
+
 static String _get_string(const Dictionary &p_dict, const String &p_key) {
 	const Variant value = p_dict.get(p_key, String());
 	return value.get_type() == Variant::STRING ? String(value) : String();

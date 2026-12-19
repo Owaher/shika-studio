@@ -361,6 +361,36 @@ Dictionary StudioScene3D::default_map(const String &p_id, const String &p_title)
 	return map;
 }
 
+static const StudioScene3D::NumberRange NUMBER_RANGES[] = {
+	{ "walk_speed", 0.1, 50.0 },
+	{ "floor_height", -10000.0, 10000.0 },
+	{ "weather_intensity", 0.0, 3.0 },
+	{ "environment.sky.energy", 0.0, 16.0 },
+	{ "environment.glow.intensity", 0.0, 8.0 },
+	{ "environment.glow.strength", 0.0, 2.0 },
+	{ "environment.glow.bloom", 0.0, 1.0 },
+	{ "environment.glow.hdr_threshold", 0.0, 4.0 },
+	{ "environment.tonemap_exposure", 0.1, 4.0 },
+	{ "environment.ssao.radius", 0.01, 16.0 },
+	{ "environment.ssao.intensity", 0.0, 16.0 },
+	{ "environment.ssil.radius", 0.01, 16.0 },
+	{ "environment.ssil.intensity", 0.0, 16.0 },
+};
+
+const StudioScene3D::NumberRange *StudioScene3D::get_number_ranges(int &r_count) {
+	r_count = int(std::size(NUMBER_RANGES));
+	return NUMBER_RANGES;
+}
+
+static double _in_range(const char *p_path, double p_value) {
+	for (const StudioScene3D::NumberRange &range : NUMBER_RANGES) {
+		if (strcmp(range.path, p_path) == 0) {
+			return CLAMP(p_value, range.min, range.max);
+		}
+	}
+	return p_value;
+}
+
 Dictionary StudioScene3D::normalize(const Dictionary &p_scene) {
 	Dictionary scene = p_scene;
 	scene["world"] = "3d";
@@ -386,15 +416,15 @@ Dictionary StudioScene3D::normalize(const Dictionary &p_scene) {
 	const String sprite_sheet = String(scene.get("sprite_sheet", "auto"));
 	scene["sprite_sheet"] = (sprite_sheet == "side" || sprite_sheet == "rpg") ? sprite_sheet : String("auto");
 	const Variant walk_speed = scene.get("walk_speed", Variant());
-	scene["walk_speed"] = (walk_speed.get_type() == Variant::INT || walk_speed.get_type() == Variant::FLOAT) ? CLAMP(double(walk_speed), 0.1, 50.0) : 4.2;
+	scene["walk_speed"] = (walk_speed.get_type() == Variant::INT || walk_speed.get_type() == Variant::FLOAT) ? _in_range("walk_speed", double(walk_speed)) : 4.2;
 	// The baseline floor, and the weather the area starts with.
 	const Variant floor_height = scene.get("floor_height", Variant());
-	scene["floor_height"] = (floor_height.get_type() == Variant::INT || floor_height.get_type() == Variant::FLOAT) ? CLAMP(double(floor_height), -10000.0, 10000.0) : 0.0;
+	scene["floor_height"] = (floor_height.get_type() == Variant::INT || floor_height.get_type() == Variant::FLOAT) ? _in_range("floor_height", double(floor_height)) : 0.0;
 	scene["character_shadows"] = has_character_shadows(scene);
 	const String weather_preset = String(scene.get("weather_preset", "none"));
 	scene["weather_preset"] = StudioWeather3D::is_preset(weather_preset) ? weather_preset : String("none");
 	const Variant weather_intensity = scene.get("weather_intensity", Variant());
-	scene["weather_intensity"] = (weather_intensity.get_type() == Variant::INT || weather_intensity.get_type() == Variant::FLOAT) ? CLAMP(double(weather_intensity), 0.0, 3.0) : 1.0;
+	scene["weather_intensity"] = (weather_intensity.get_type() == Variant::INT || weather_intensity.get_type() == Variant::FLOAT) ? _in_range("weather_intensity", double(weather_intensity)) : 1.0;
 	// Milestone 3 Part 2: the Play camera keeps its offset from the player; walk bounds are used only when
 	// use_bounds is on (else Play limits walking to the objects' box plus 1 m).
 	if (!scene.has("camera_follow_player")) {
@@ -424,21 +454,21 @@ Dictionary StudioScene3D::normalize(const Dictionary &p_scene) {
 		environment[block_key] = block;
 	}
 	Dictionary sky = environment["sky"];
-	sky["energy"] = CLAMP(double(sky.get("energy", 1.0)), 0.0, 16.0);
+	sky["energy"] = _in_range("environment.sky.energy", double(sky.get("energy", 1.0)));
 	Dictionary glow = environment["glow"];
-	glow["intensity"] = CLAMP(double(glow.get("intensity", 0.8)), 0.0, 8.0);
-	glow["strength"] = CLAMP(double(glow.get("strength", 1.0)), 0.0, 2.0);
-	glow["bloom"] = CLAMP(double(glow.get("bloom", 0.0)), 0.0, 1.0);
-	glow["hdr_threshold"] = CLAMP(double(glow.get("hdr_threshold", 1.0)), 0.0, 4.0);
+	glow["intensity"] = _in_range("environment.glow.intensity", double(glow.get("intensity", 0.8)));
+	glow["strength"] = _in_range("environment.glow.strength", double(glow.get("strength", 1.0)));
+	glow["bloom"] = _in_range("environment.glow.bloom", double(glow.get("bloom", 0.0)));
+	glow["hdr_threshold"] = _in_range("environment.glow.hdr_threshold", double(glow.get("hdr_threshold", 1.0)));
 	const String tonemap_mode = String(environment.get("tonemap_mode", "linear"));
 	environment["tonemap_mode"] = (tonemap_mode == "filmic" || tonemap_mode == "aces" || tonemap_mode == "agx") ? tonemap_mode : String("linear");
-	environment["tonemap_exposure"] = CLAMP(double(environment.get("tonemap_exposure", 1.0)), 0.1, 4.0);
+	environment["tonemap_exposure"] = _in_range("environment.tonemap_exposure", double(environment.get("tonemap_exposure", 1.0)));
 	Dictionary ssao = environment["ssao"];
-	ssao["radius"] = CLAMP(double(ssao.get("radius", 1.0)), 0.01, 16.0);
-	ssao["intensity"] = CLAMP(double(ssao.get("intensity", 2.0)), 0.0, 16.0);
+	ssao["radius"] = _in_range("environment.ssao.radius", double(ssao.get("radius", 1.0)));
+	ssao["intensity"] = _in_range("environment.ssao.intensity", double(ssao.get("intensity", 2.0)));
 	Dictionary ssil = environment["ssil"];
-	ssil["radius"] = CLAMP(double(ssil.get("radius", 5.0)), 0.01, 16.0);
-	ssil["intensity"] = CLAMP(double(ssil.get("intensity", 1.0)), 0.0, 16.0);
+	ssil["radius"] = _in_range("environment.ssil.radius", double(ssil.get("radius", 5.0)));
+	ssil["intensity"] = _in_range("environment.ssil.intensity", double(ssil.get("intensity", 1.0)));
 	environment["sky_radiance"] = environment.get("sky_radiance", false).booleanize();
 	scene["environment"] = environment;
 
