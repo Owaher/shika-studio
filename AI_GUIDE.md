@@ -147,3 +147,10 @@ A scene object `"kind": "decal_3d"` projects textures along its -Y inside its `s
 - Use `res://` paths only; `ABSOLUTE_PATH` means a path works on one computer.
 - `UNSUPPORTED_FEATURE`: a newer build made the file. Don't rewrite what you don't understand.
 - To move content between projects, use `runtime/tools/interchange.gd` (preview the import before `--apply`). See STUDIO_SPEC.md, "Interchange".
+
+## Video renders (Phase 7B)
+
+- Call `render_event_video` with `dry_run: true` first: it checks the settings, unsupported commands and disk space.
+- Then start it and poll `get_job_status`; `cancel_job` stops it. It reads the saved event file.
+- Test with a small size (`resolution: [320, 180]`, a few `max_seconds`). Use `output_dir` on another drive for long 1080p renders.
+- Schema: `get_schema` `event_render`. See STUDIO_SPEC.md, "Prerendered video".

@@ -92,6 +92,10 @@ public:
 	static Dictionary preview_event(const Dictionary &p_args);
 	static void remove_sandbox(const String &p_path); // A preview's temporary user:// folder.
 
+	// studio_ai_video.cpp. runtime/tools/ai/video_run.gd renders an event to PNG frames and an .ogv.
+	static Dictionary render_event_video(const Dictionary &p_args);
+	static Dictionary get_video_schema(); // The event "render" block.
+
 	// studio_ai_reload.cpp
 	static Dictionary reload_scene_live(const Dictionary &p_args);
 

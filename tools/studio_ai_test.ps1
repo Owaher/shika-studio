@@ -80,6 +80,8 @@ if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI terrain test FAILED" }
 
 & $Godot --headless --path $scratch -s res://runtime/tests/ai_interchange_test.gd -- --scratch
 if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI interchange test FAILED" }
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_video_test.gd -- @captureArgs
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI video test FAILED" }
 
 if (-not $Baseline) { $Baseline = Join-Path $Project ".tmp\phase3b_geometry_baseline.json" }
 $geometryArgs = @("--scratch")

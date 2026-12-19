@@ -92,7 +92,8 @@ void _sweep_sandboxes() {
 } // namespace
 
 void StudioAI::remove_sandbox(const String &p_path) {
-	if (!p_path.get_file().begins_with(SANDBOX_PREFIX)) {
+	// "studio_vid_" is a video render's (studio_ai_video.cpp); the sweep above never matches it.
+	if (!p_path.get_file().begins_with(SANDBOX_PREFIX) && !p_path.get_file().begins_with("studio_vid_")) {
 		return;
 	}
 	Ref<DirAccess> dir = DirAccess::open(p_path);

@@ -60,6 +60,7 @@ const ToolInfo TOOLS[] = {
 	{ "cancel_job", "Stops an import, render or preview job.", "job_id:string" },
 	{ "inspect_scene_3d", "Objects, boxes, materials, lights and spatial queries of a 3D scene or map.", "area:string,ids:array,kinds:array,name:string,region:object,marker_id:string,visible_only:boolean,include:array,offset:integer,limit:integer,queries:array" },
 	{ "preview_event", "Plays an event in a 3D area and returns a trace and captures. Returns a job.", "area:string,event:string,commands:array,backend:string,seed:integer,max_frames:integer,capture:object,choices:array,dialogue_frames:integer,state:object,inspect_ids:array,resolution:array,include_ui:boolean,output_dir:string" },
+	{ "render_event_video", "Renders an event to PNG frames and an .ogv video. Returns a job.", "event:string,area:string,fps:integer,resolution:array,start_command:integer,end_command:integer,max_seconds:number,include_ui:boolean,seed:integer,dialogue_seconds:number,choices:array,output_dir:string,dry_run:boolean" },
 	{ "reload_scene_live", "Takes a file changed on disk into the open Studio without losing unsaved edits.", "path:string,mode:string,dry_run:boolean,open:boolean" },
 };
 
@@ -142,6 +143,9 @@ Dictionary StudioAI::run_tool(const String &p_tool, const Dictionary &p_args) {
 	}
 	if (p_tool == "preview_event") {
 		return preview_event(p_args);
+	}
+	if (p_tool == "render_event_video") {
+		return render_event_video(p_args);
 	}
 	if (p_tool == "reload_scene_live") {
 		return reload_scene_live(p_args);

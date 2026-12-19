@@ -55,7 +55,7 @@ namespace {
 
 const char *OBJECT_KINDS[] = { "prop_3d", "tile_3d", "sprite_2d", "npc", "player_spawn", "trigger_3d", "crowd_zone_3d", "reflection_probe", "decal_3d", "scatter_3d", "terrain_3d" };
 const char *LIGHT_TYPES[] = { "directional", "omni", "spot" };
-const char *SCHEMA_NAMES[] = { "engine_capabilities", "scene", "map", "prop", "material", "environment", "event_commands" };
+const char *SCHEMA_NAMES[] = { "engine_capabilities", "scene", "map", "prop", "material", "environment", "event_commands", "event_render" };
 
 struct Extra {
 	const char *path;
@@ -675,6 +675,9 @@ Dictionary StudioAI::get_schema(const String &p_name) {
 		schema["commands"] = StudioEventsPage::get_command_schema();
 		schema["block_rows"] = "if / choice / random_branch blocks close with {\"cmd\": \"end\"}; else and when rows divide them.";
 		return schema;
+	}
+	if (p_name == "event_render") {
+		return get_video_schema();
 	}
 	Dictionary result;
 	result["ok"] = false;

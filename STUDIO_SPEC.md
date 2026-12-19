@@ -1379,3 +1379,38 @@ godot --headless --path <project> -s res://runtime/tools/interchange.gd -- impor
 ### Validator codes
 
 `validate_scene`, `validate_map` and `validate_prop` add three warnings: `UNSUPPORTED_FEATURE`, `INVALID_REQUIRES`, `ABSOLUTE_PATH` (drive letter, UNC, `file://`, `/home/`, `/Users/`). 3D areas and props only.
+
+## Prerendered video (Phase 7B)
+
+**Render Video...** (Events tab) and the `render_event_video` tool play a saved event in the real game runner (`runtime/tools/ai/video_run.gd`, sandboxed `user://`, `--fixed-fps`) and save PNG frames; `ffmpeg`, if installed, makes an `.ogv`. No sound, no transparency. Nothing is copied into `res://cutscenes`.
+
+### The event's `render` block
+
+Every key is optional; tool arguments override it.
+
+| Key | Default | Bounds |
+|---|---|---|
+| `area` | the event's `preview_scene` | a 3D scene or map |
+| `fps` | 12 | 10-60 |
+| `resolution` | `[1920, 1080]` | both even, 320-1920 by 180-1080 |
+| `start_command` | 0 | a command index |
+| `end_command` | -1 (to the end) | -1 or at least `start_command` |
+| `max_seconds` | 120 | 1-300 |
+| `include_ui` | true | |
+| `seed` | 1 | |
+| `dialogue_seconds` | 2.5 | 0.1-30 |
+| `choices` | `[]` (first option) | option numbers from 0, in order |
+
+The event always runs from its first command, so a range shows the same frames as the full video. Frames are numbered from `frame_00000.png`.
+
+### Tool
+
+`render_event_video`: `event` (required), the keys above, `output_dir` (default `res://.tmp/video/<event>`; under `res://.tmp/` or an absolute folder outside the project), `dry_run`. Returns a `vid_` job for `get_job_status` / `cancel_job`. Codes: `UNKNOWN_EVENT`, `INVALID_EVENT`, `INVALID_RENDER`, `UNKNOWN_AREA`, `NOT_3D`, `BAD_RANGE`, `BAD_ARGUMENTS`, `UNSUPPORTED_COMMAND`, `INSUFFICIENT_DISK`, `STALE_ASSETS`, `NO_VIDEO_SCRIPT`, `WRITE_FAILED`, `BUSY`, `SPAWN_FAILED`; from the job: `FOLDER_NOT_EMPTY`, `CAPTURE_FAILED`, `ENCODE_FAILED`, `NO_FRAMES`, `STALLED`, `TIMEOUT`, `PROCESS_EXITED`. Warnings: `WALL_CLOCK`, `CHANGE_AREA`, `UNKNOWN_FIELD`, `TRUNCATED`, `FFMPEG_MISSING`.
+
+- **Unsupported:** `cutscene`, `minigame`, `save_screen`, `title_screen`, also inside common events.
+- **Disk:** refused unless free space on the target drive covers 1.2 x (`max_seconds` x `fps` x width x height x 3 x 0.75) plus 1 GB.
+- **One render at a time** (`res://.tmp/video/render.lock`). Cancel keeps the frames written so far.
+- **Folder:** `video_meta.json` marks it; a new render replaces only the tool's own files.
+- **`video_meta.json`:** `schema_version`, `event`, `area`, `fps`, `resolution`, `frame_count`, `first_simulated_frame`, `last_simulated_frame`, `start_command`, `end_command`, `seed`, `dialogue_seconds`, `include_ui`, `complete`, `truncated`, `video`, `ffmpeg_command`.
+- **Encoding:** `ffmpeg -framerate <fps> -start_number 0 -i frame_%05d.png -fps_mode cfr -c:v libtheora -q:v 7 -g:v 64 -pix_fmt yuv420p -an`, to `<event>.ogv.part`, renamed on success. Without ffmpeg the command is in `encode_command.txt`.
+- **Determinism:** foliage wind is set from the frame number; `wait` counts seconds. Anything a game add-on animates from the wall clock can differ between renders.

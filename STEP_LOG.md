@@ -1453,3 +1453,10 @@ Baseline on the pre-Phase-4 binary: everything passed except 4 checks in `ai_dec
 - Test: `runtime/tests/ai_interchange_test.gd` (C++ parity and validator checks skipped on older builds). The runner's SHA-256 guard now covers `events` and `dialogue`.
 - Kimya (read-only check): keeps unknown top-level and object keys, so `studio_requires` passes through unchecked, but its prop save drops unknown part and material keys and `shape_params`, and rewrites unknown shapes (all Phase 3 shapes) to `box`. Its builder has none of the decal, scatter, terrain or probe kinds.
 - Not done: 7B (video).
+
+## Phase 7B: prerendered video (branch phase7-interchange-video; C++ not compiled yet)
+
+- New `runtime/tools/ai/video_run.gd` (extends `preview_run.gd`), `studio_ai_video.cpp` (`render_event_video`, `event_render` schema) and `studio_video_render_dialog.{h,cpp}`.
+- `studio_events_page.{h,cpp}`: one "Render Video..." button and its handler.
+- `vid_` jobs: up to 4 hours, `studio_vid_` sandboxes the preview sweep never matches, a lock file, a stall check.
+- Test: `runtime/tests/ai_video_test.gd` (tool checks skipped on builds without 7B), added to `studio_ai_test.ps1`.
