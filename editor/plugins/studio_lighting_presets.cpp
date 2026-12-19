@@ -10,6 +10,13 @@ namespace StudioLightingPresets {
 
 static const char *ENVIRONMENT_KEYS[] = { "background_color", "ambient_color", "ambient_energy", "fog", "sky", "glow", "tonemap_mode", "tonemap_exposure", "ssao", "ssil", "sky_radiance" };
 static const char *SUN_KEYS[] = { "rotation_deg", "color", "energy", "shadow_enabled", "shadow_blur" };
+// Optional settings: copied only where present, so a preset without them leaves the scene's own alone.
+static const char *OPTIONAL_KEYS[] = { "ambient_source", "reflected_light_source", "ssr", "sdfgi", "volumetric_fog", "adjustments" };
+static const char *FOG_EXTRA_KEYS[] = { "sky_affect", "height", "height_density", "depth_curve", "sun_scatter", "aerial_perspective" };
+
+static Variant _copy(const Variant &p_value) {
+	return p_value.get_type() == Variant::DICTIONARY ? Variant(Dictionary(p_value).duplicate(true)) : p_value;
+}
 
 static Array _vec(double p_x, double p_y, double p_z) {
 	Array v;
@@ -48,6 +55,9 @@ static const BuiltinSpec BUILTINS[] = {
 	{ "overcast_foggy", "Overcast / Foggy", "#9aa0a8", "#b4b8c0", 0.9, "#a8adb4", 0.045, "#7d848e", "#b0b5bc", "#50545a", 0.8, 0.0, 0.0, -70, -20, "#d8dde4", 0.4, false },
 	{ "moonlit_night", "Moonlit Night", "#0a0f1e", "#2a3a60", 0.35, "#101a30", 0.015, "#02040c", "#18264a", "#05070d", 0.5, 0.6, 0.05, -40, 150, "#8fa8ff", 0.35, true },
 	{ "indoor_warm", "Indoor Warm", "#1a120c", "#ffcf9a", 0.5, nullptr, 0.0, nullptr, nullptr, nullptr, 1.0, 0.7, 0.0, -60, -30, "#ffd8a8", 0.25, false },
+	{ "overcast_rain", "Overcast Rain", "#6f7883", "#9aa6b4", 0.8, "#7f8894", 0.03, "#5b6470", "#9aa2ac", "#3c4046", 0.7, 0.0, 0.0, -65, -25, "#c5cfdc", 0.35, false },
+	{ "fluorescent_interior", "Fluorescent Interior", "#1c2220", "#dfeee6", 0.85, nullptr, 0.0, nullptr, nullptr, nullptr, 1.0, 0.4, 0.0, -85, 0, "#eef8f2", 0.35, false },
+	{ "dramatic_interior", "Dramatic Interior", "#07070a", "#2a2f45", 0.2, nullptr, 0.0, nullptr, nullptr, nullptr, 1.0, 0.6, 0.05, -35, -70, "#ffd2a0", 1.6, true },
 };
 
 static Dictionary _builtin(const BuiltinSpec &p_spec) {
@@ -200,10 +210,21 @@ Dictionary capture(const Dictionary &p_scene, const String &p_id, const String &
 		const Variant value = scene_environment.get(key, defaults[key]);
 		environment[key] = value.get_type() == Variant::DICTIONARY ? Variant(Dictionary(value).duplicate(true)) : value;
 	}
+	for (const char *key : OPTIONAL_KEYS) {
+		if (scene_environment.has(key)) {
+			environment[key] = _copy(scene_environment[key]);
+		}
+	}
 	Dictionary preset;
 	preset["id"] = p_id;
 	preset["name"] = p_name;
 	preset["environment"] = environment;
+	const Dictionary scene_camera = p_scene.get("camera", Dictionary());
+	if (scene_camera.has("dof")) {
+		Dictionary camera;
+		camera["dof"] = _copy(scene_camera["dof"]);
+		preset["camera"] = camera;
+	}
 	const Array lights = p_scene.get("lights", Array());
 	const int sun_index = _first_sun(lights);
 	if (sun_index >= 0) {
@@ -219,10 +240,12 @@ Dictionary capture(const Dictionary &p_scene, const String &p_id, const String &
 	return preset;
 }
 
-void apply(Dictionary &r_scene, const Dictionary &p_preset) {
+void apply(Dictionary &r_scene, const Dictionary &p_preset, bool p_reset_missing) {
 	const Dictionary in = p_preset.get("environment", Dictionary());
 	const Dictionary defaults = StudioScene3D::default_environment();
 	Dictionary environment = r_scene.get("environment", Dictionary());
+	// The fog block is replaced below: keep the scene's fog extras to carry over.
+	const Dictionary old_fog = Dictionary(environment.get("fog", Dictionary())).duplicate(true);
 	for (const char *key : ENVIRONMENT_KEYS) {
 		const Variant fallback = defaults[key];
 		const Variant value = in.get(key, fallback);
@@ -237,7 +260,35 @@ void apply(Dictionary &r_scene, const Dictionary &p_preset) {
 			environment[key] = value;
 		}
 	}
+	if (!p_reset_missing) {
+		Dictionary fog = environment["fog"];
+		const Variant preset_fog = in.get("fog", Variant());
+		for (const char *key : FOG_EXTRA_KEYS) {
+			if (old_fog.has(key) && !(preset_fog.get_type() == Variant::DICTIONARY && Dictionary(preset_fog).has(key))) {
+				fog[key] = old_fog[key];
+			}
+		}
+	}
+	for (const char *key : OPTIONAL_KEYS) {
+		if (in.has(key)) {
+			environment[key] = _copy(in[key]);
+		} else if (p_reset_missing) {
+			environment.erase(key);
+		}
+	}
 	r_scene["environment"] = environment;
+
+	const Variant preset_camera = p_preset.get("camera", Variant());
+	const bool has_dof = preset_camera.get_type() == Variant::DICTIONARY && Dictionary(preset_camera).has("dof");
+	if (has_dof || p_reset_missing) {
+		Dictionary camera = r_scene.get("camera", Dictionary());
+		if (has_dof) {
+			camera["dof"] = _copy(Dictionary(preset_camera)["dof"]);
+			r_scene["camera"] = camera;
+		} else {
+			camera.erase("dof");
+		}
+	}
 
 	const Variant sun_value = p_preset.get("sun", Variant());
 	if (sun_value.get_type() != Variant::DICTIONARY) {

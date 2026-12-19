@@ -1368,3 +1368,14 @@ Branch `phase2a-materials-lighting` (game runtime on its `main`, uncommitted).
 - AI: schema, `get_asset_catalog` type `material_preset`, validation codes, inspect fields, cache clearing.
 - Tests: smoke checks, `ai_materials_test.gd`, and SHA-256 checks of authored files in `tools/studio_ai_test.ps1`.
 - Note for 2B: applying an old lighting preset must not silently reset newly enabled effects.
+
+## Phase 2B + 2C: lighting, reflections, atmosphere, post-processing, folders (C++ not compiled yet)
+
+Branch `phase2b-2c-lighting-post` from `phase2a-materials-lighting` (game runtime on its `main`, uncommitted).
+
+- Optional environment keys (ambient / reflection source, fog extras, SSR, SDFGI, volumetric fog, adjustments), `camera.dof`, light shadow bias, `reflection_probe` object, Kelvin helper, three built-in presets, non-destructive preset apply.
+- Database Registries: Expand All / Collapse All with remembered folds.
+- AI: schema, catalog type `lighting_preset`, validation codes, inspect effective values and preset preview, capture options.
+- Tests: smoke checks and `ai_environment_test.gd`; `studio_folders.json` added to the authored-file check.
+- Manual checklist after the build: folders fold, Expand All and stay folded after a restart; Kelvin writes a hex colour; depth of field in Camera Mode, sharp in Free Roam, back again; applying an old preset keeps SSR and fog extras.
+- Known: in the game (not Play), a probe outside all geometry widens automatic walk limits to its position (`game_runner.gd` left untouched).

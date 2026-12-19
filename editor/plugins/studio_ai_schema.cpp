@@ -50,7 +50,7 @@
 
 namespace {
 
-const char *OBJECT_KINDS[] = { "prop_3d", "tile_3d", "sprite_2d", "npc", "player_spawn", "trigger_3d", "crowd_zone_3d" };
+const char *OBJECT_KINDS[] = { "prop_3d", "tile_3d", "sprite_2d", "npc", "player_spawn", "trigger_3d", "crowd_zone_3d", "reflection_probe" };
 const char *LIGHT_TYPES[] = { "directional", "omni", "spot" };
 const char *SCHEMA_NAMES[] = { "engine_capabilities", "scene", "map", "prop", "material", "environment", "event_commands" };
 
@@ -76,6 +76,16 @@ const Extra EXTRAS[] = {
 	{ "environment.ssil.radius", "", "m", "environment.ssil.enabled", "forward_plus" },
 	{ "environment.ssil.intensity", "", "", "environment.ssil.enabled", "forward_plus" },
 	{ "environment.sky_radiance", "", "", "environment.sky.enabled", "" },
+	{ "environment.ambient_source", "background|disabled|color|sky", "", "", "" },
+	{ "environment.reflected_light_source", "background|disabled|sky", "", "", "" },
+	{ "environment.fog.height", "", "m", "environment.fog.enabled", "" },
+	{ "environment.ssr.max_steps", "", "", "environment.ssr.enabled", "forward_plus" },
+	{ "environment.sdfgi.min_cell_size", "", "m", "environment.sdfgi.enabled", "forward_plus" },
+	{ "environment.volumetric_fog.density", "", "", "environment.volumetric_fog.enabled", "forward_plus" },
+	{ "environment.volumetric_fog.length", "", "m", "environment.volumetric_fog.enabled", "forward_plus" },
+	{ "camera.dof.near.distance", "", "m", "camera.dof.near.enabled", "forward_plus" },
+	{ "camera.dof.far.distance", "", "m", "camera.dof.far.enabled", "forward_plus" },
+	{ "update_mode", "once|always", "", "", "" },
 	{ "camera.fov", "", "deg", "", "" },
 	{ "position", "", "m", "", "" },
 	{ "rotation_deg", "", "deg", "", "" },
@@ -169,6 +179,27 @@ void _add_fields(Dictionary &r_fields, const Dictionary &p_defaults, const Strin
 	}
 }
 
+// The keys normalize() never adds: optional environment settings, the fog extras and camera.dof.
+void _add_optional_fields(Dictionary &r_fields, bool p_camera) {
+	Dictionary optional;
+	optional["environment"] = StudioScene3D::optional_environment();
+	if (p_camera) {
+		Dictionary camera;
+		camera["dof"] = StudioScene3D::default_dof();
+		optional["camera"] = camera;
+	}
+	Dictionary added;
+	_add_fields(added, optional, String(), String(), "runtime");
+	for (const Variant &key : added.keys()) {
+		Dictionary field = added[key];
+		field["optional"] = true; // Omitted means off (or the engine's default).
+		if (String(key) == "environment.fog.depth_curve") {
+			field["note"] = "Linear (depth) fog mode only; exponential fog ignores it.";
+		}
+		r_fields[key] = field;
+	}
+}
+
 // The link keys normalize() stores only when set, and the preset file format.
 Dictionary _preset_link_fields() {
 	Dictionary links;
@@ -225,12 +256,27 @@ void _add_material_ranges(Dictionary &r_fields, const String &p_prefix) {
 	}
 }
 
+// Light shadow bias: written only when set, so each light type keeps the engine's default.
+void _add_bias_fields(Dictionary &r_fields) {
+	for (const char *key : { "shadow_bias", "shadow_normal_bias" }) {
+		Dictionary field;
+		field["type"] = "number";
+		field["min"] = 0.0;
+		field["max"] = 10.0;
+		field["required"] = false;
+		field["optional"] = true;
+		field["scope"] = "runtime";
+		r_fields[key] = field;
+	}
+}
+
 Dictionary _area_schema(const String &p_name, const Dictionary &p_defaults) {
 	Dictionary top = p_defaults.duplicate(true);
 	top.erase("lights");
 	top.erase("objects");
 	Dictionary fields;
 	_add_fields(fields, top, String(), String(), "runtime");
+	_add_optional_fields(fields, true);
 	Dictionary schema = _schema(p_name, fields);
 
 	Dictionary weather = fields["weather_preset"];
@@ -240,6 +286,10 @@ Dictionary _area_schema(const String &p_name, const Dictionary &p_defaults) {
 	for (const char *kind : OBJECT_KINDS) {
 		Dictionary object_fields;
 		_add_fields(object_fields, StudioScene3D::default_object(kind), String(), String(), "runtime");
+		if (String(kind) == "reflection_probe") {
+			_set_range(object_fields, "intensity", 0.0, 1.0);
+			_set_range(object_fields, "max_distance", 0.0, 16384.0);
+		}
 		objects[kind] = object_fields;
 	}
 	schema["objects"] = objects;
@@ -250,6 +300,7 @@ Dictionary _area_schema(const String &p_name, const Dictionary &p_defaults) {
 		_add_fields(light_fields, StudioScene3D::default_light(type), String(), String(), "runtime");
 		_set_range(light_fields, "shadow_blur", 0.0, 10.0);
 		_set_range(light_fields, "ray_opacity", 0.0, 1.0);
+		_add_bias_fields(light_fields);
 		lights[type] = light_fields;
 	}
 	schema["lights"] = lights;
@@ -307,6 +358,7 @@ Dictionary _prop_schema() {
 	_set_range(light_fields, "spot_angle", 1.0, 89.0);
 	_set_range(light_fields, "ray_opacity", 0.0, 1.0);
 	_set_range(light_fields, "shadow_blur", 0.0, 10.0);
+	_add_bias_fields(light_fields);
 	schema["prop_light"] = light_fields;
 
 	Dictionary physics_fields;
@@ -374,6 +426,7 @@ Dictionary StudioAI::get_engine_capabilities() {
 	features["transparency_modes"] = StudioPropBuilder::get_transparency_modes();
 	features["cull_modes"] = StudioPropBuilder::get_cull_modes();
 	features["material_presets"] = "get_asset_catalog with type material_preset.";
+	features["lighting_presets"] = "get_asset_catalog with type lighting_preset.";
 	features["weather_presets"] = StudioWeather3D::get_presets();
 	const Dictionary events = get_schema("event_commands");
 	features["event_commands"] = Dictionary(events["commands"]).keys();
@@ -383,6 +436,9 @@ Dictionary StudioAI::get_engine_capabilities() {
 	Dictionary renderer_dependent;
 	renderer_dependent["environment.ssao"] = "forward_plus";
 	renderer_dependent["environment.ssil"] = "forward_plus";
+	for (const char *effect : { "environment.ssr", "environment.sdfgi", "environment.volumetric_fog", "camera.dof" }) {
+		renderer_dependent[effect] = "forward_plus";
+	}
 	result["renderer_dependent"] = renderer_dependent;
 
 	result["tools"] = list_tools();
@@ -417,6 +473,7 @@ Dictionary StudioAI::get_schema(const String &p_name) {
 		wrapper["environment"] = StudioScene3D::default_environment();
 		Dictionary fields;
 		_add_fields(fields, wrapper, String(), String(), "runtime");
+		_add_optional_fields(fields, false);
 		return _schema(p_name, fields);
 	}
 	if (p_name == "event_commands") {

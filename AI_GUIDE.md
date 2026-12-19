@@ -63,6 +63,14 @@ reload_scene_live path=res://scenes/my_scene.json dry_run=true
 - A new preset is `res://data/materials/<id>.json` (`{schema_version: 1, id, name, material}`), holding only the keys it decides. Call `reload_scene_live` with that path to refresh open views.
 - `validate_prop` reports unknown presets and override keys, bad `transparency` / `cull_mode` values and missing maps.
 
+## Lighting and atmosphere
+
+- `get_schema` `{"name": "environment"}` lists every key, including the optional ones (SSR, SDFGI, volumetric fog, adjustments, fog extras); `scene` also has `camera.dof`, light shadow bias and the `reflection_probe` object. Leave a key out to keep it off.
+- Presets: `get_asset_catalog` `{"type": "lighting_preset"}`. `inspect_scene_3d` with `apply_preset` (and `reset_missing`) previews one without writing; `capture_preset: true` shows what saving the area's look would store.
+- `inspect_scene_3d` `effective_environment: true` reports the values the builder really set, after clamping.
+- Put one `reflection_probe` per room, sized to it, `update_mode` `once`. Keep SSR, SDFGI, volumetric fog and depth of field for scenes that need them.
+- A capture with `include_post_processing: false` leaves out glow, SSAO, SSIL, SSR, adjustments, tonemapping and depth of field. The game's screen overlay is never captured.
+
 ## Spatial rules
 
 - `support`: the highest surface under an object's box; `gap` > 0 means floating, < 0 sunken.

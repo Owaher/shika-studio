@@ -28,8 +28,10 @@ function Get-AuthoredHashes {
 			Get-ChildItem -LiteralPath $root -Recurse -File -Filter *.json | ForEach-Object { $hashes[$_.FullName] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
 		}
 	}
-	$presets = Join-Path $Project "data\lighting_presets.json"
-	if (Test-Path -LiteralPath $presets) { $hashes[$presets] = (Get-FileHash -LiteralPath $presets -Algorithm SHA256).Hash }
+	foreach ($name in "data\lighting_presets.json", "data\studio_folders.json") {
+		$file = Join-Path $Project $name
+		if (Test-Path -LiteralPath $file) { $hashes[$file] = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash }
+	}
 	return $hashes
 }
 $authored = Get-AuthoredHashes
@@ -54,6 +56,8 @@ $materialArgs = @("--scratch")
 if ($SkipRender) { $materialArgs += "--skip-render" }
 & $Godot --headless --path $scratch -s res://runtime/tests/ai_materials_test.gd -- @materialArgs
 if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI materials test FAILED" }
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_environment_test.gd -- @materialArgs
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI environment test FAILED" }
 
 # Headless checks first, then the ones that open windows, one at a time so they don't share GPU memory.
 & $Godot --headless --path $scratch -s res://runtime/tests/ai_inspect_test.gd -- --scratch

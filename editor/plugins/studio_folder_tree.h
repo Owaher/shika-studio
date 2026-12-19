@@ -94,7 +94,10 @@ private:
 	String list_key;
 	Array entries; // {label, folder, created, tooltip, color}.
 	PackedStringArray folders; // Every folder of this list, sorted (stored ones and those entries use).
-	HashSet<String> collapsed; // Folded folder names (not saved).
+	HashSet<String> collapsed; // Folded folder names (saved per list only with fold controls).
+	bool fold_controls = false; // Expand All / Collapse All, and folds kept in the editor metadata.
+	Button *expand_all_button = nullptr;
+	Button *collapse_all_button = nullptr;
 	SortMode sort_mode = SORT_ALPHABETICAL;
 	int emitted_index = -1; // The last entry reported by entry_selected (or set with select_index).
 	bool selection_pending = false;
@@ -140,6 +143,9 @@ private:
 	TreeItem *_find_entry_item(int p_index) const;
 	void _add_folder_to_list(const String &p_folder);
 	void _save_folder_list();
+	void _load_collapsed();
+	void _save_collapsed();
+	void _set_all_collapsed(bool p_collapsed);
 
 	void _multi_selected(TreeItem *p_item, int p_column, bool p_selected);
 	void _emit_selection();
@@ -182,6 +188,9 @@ public:
 	// The list's name in res://data/studio_folders.json and the editor metadata (sort choice), such as
 	// "story" or "database_items". Reloads the folder list.
 	void set_list_key(const String &p_list_key);
+	// Opt-in: Expand All / Collapse All buttons, and each list's folds remembered across restarts (in the
+	// project's editor metadata; studio_folders.json isn't touched). Call before set_list_key().
+	void enable_fold_controls();
 	// Rebuilds the tree. Each entry: {label (String), key (String, optional: a stable ID such as the file
 	// path; the label when missing), folder (String, "" for none), created (int, Unix time for the Most
 	// Recent sort), tooltip (String, optional), color (Color, optional)}.

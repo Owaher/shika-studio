@@ -34,6 +34,7 @@
 
 #include "studio_ai.h"
 
+#include "studio_lighting_presets.h"
 #include "studio_material_presets.h"
 #include "studio_prop_builder.h"
 
@@ -826,6 +827,24 @@ Dictionary StudioAI::get_asset_catalog(const Dictionary &p_args) {
 		for (const Variant &value : StudioMaterialPresets::list(&problem)) {
 			Dictionary entry = Dictionary(value).duplicate(true);
 			entry["type"] = "material_preset";
+			if (wanted.is_empty() || String(entry["id"]).containsn(wanted) || String(entry["name"]).containsn(wanted)) {
+				presets.push_back(entry);
+			}
+		}
+		Dictionary listed = _page(presets, p_args);
+		if (!problem.is_empty()) {
+			listed["problem"] = problem;
+		}
+		return listed;
+	}
+	// Lighting presets likewise: the built-ins and res://data/lighting_presets.json.
+	if (String(p_args.get("type", String())) == "lighting_preset") {
+		const String wanted = p_args.get("name", String());
+		Array presets;
+		String problem;
+		for (const Variant &value : StudioLightingPresets::list(&problem)) {
+			Dictionary entry = Dictionary(value).duplicate(true);
+			entry["type"] = "lighting_preset";
 			if (wanted.is_empty() || String(entry["id"]).containsn(wanted) || String(entry["name"]).containsn(wanted)) {
 				presets.push_back(entry);
 			}

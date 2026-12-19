@@ -922,9 +922,29 @@ Story camera guides (resolved 2026-11-28, Stage 4D Part 1)
 
 - 3D scenes and maps: the environment has `sky` (`enabled`, `top_color`, `horizon_color`, `ground_color`, `energy`: a ProceduralSkyMaterial gradient that replaces the flat `background_color`) and `glow` (`enabled`, `intensity`, `strength`, `bloom`, `hdr_threshold`), both off by default, so older files look the same. Ambient light is always `ambient_color`. Fog is the existing `fog` block (`enabled` false, `mode` `"exponential"`, `color` `#8a8f9a`, `density` 0.02, `start` 8, `end` 40). The Studio viewport, Play tab, Event Previewer and runtime (`runtime/core/scene3d_builder.gd`) build them alike.
 - The top of **Environment & Lighting** has a **Lighting Preset** dropdown and **Apply**: it copies the preset's background, ambient light, fog, sky and glow into the scene, and its sun angle, colour, energy and shadows onto the first directional light (adding a Sun if there's none). It's one undo step, and saved with the scene; the scene doesn't remember the preset.
-- Built-in presets come first and can't be changed: Daylight Clear, Golden Hour, Overcast / Foggy, Moonlit Night and Indoor Warm.
+- Built-in presets come first and can't be changed: Daylight Clear, Golden Hour, Overcast / Foggy, Moonlit Night, Indoor Warm, Overcast Rain, Fluorescent Interior and Dramatic Interior.
+- A preset that lacks the newer blocks (`ambient_source`, `reflected_light_source`, `ssr`, `sdfgi`, `volumetric_fog`, `adjustments`, the fog extras, `camera.dof`) leaves the scene's own values alone. Tick **Reset effects the preset doesn't define** before Apply to clear them.
 - **Save Current as Preset...**, **Overwrite**, **Rename...** and **Delete...** (the last three for the project's own presets only) write `res://data/lighting_presets.json` at once: `{ "schema_version": 1, "presets": [ { "id", "name", "environment": { "background_color", "ambient_color", "ambient_energy", "fog": {...}, "sky": {...}, "glow": {...} }, "sun": { "rotation_deg", "color", "energy", "shadow_enabled" } } ] }`. The ID is made from the name (lowercase) and never changes; a preset saved from a scene without a directional light has no `sun`. If the file isn't valid JSON, its presets aren't listed and nothing is written over it.
 - Code: `editor/plugins/studio_lighting_presets.{h,cpp}` (namespace `StudioLightingPresets`: `list()`, `find()`, `is_builtin()`, `capture()`, `apply()`, `load_user()`, `write_user()`, `make_id()`); the preset bar lives in the 3D editor's inspector. Presets are editor-only: the runtime only reads what Apply wrote into the scene.
+
+### Lighting, reflections, atmosphere and depth of field
+
+Every key is optional; a file without it looks as before, and the Studio writes it only once you change it. All heavy effects are off by default and need Forward+. C++ (`StudioScene3D`) and `runtime/core/scene3d_builder.gd` build them alike.
+
+- `environment.ambient_source`: `background`, `disabled`, `color` or `sky`. `environment.reflected_light_source`: `background`, `disabled` or `sky`. Omitted keeps the older behaviour (`sky_radiance`).
+- `environment.fog`: `sky_affect`, `height`, `height_density`, `depth_curve` (linear mode only), `sun_scatter`, `aerial_perspective`.
+- `environment.ssr`: `{enabled, max_steps, fade_in, fade_out, depth_tolerance}`. `environment.sdfgi`: `{enabled, cascades, min_cell_size, use_occlusion, energy}`.
+- `environment.volumetric_fog`: `{enabled, density, albedo, emission, emission_energy, anisotropy, length, ambient_inject, sky_affect, detail_spread}`.
+- `environment.adjustments`: `{enabled, brightness, contrast, saturation, color_correction}`; the last is a `res://` Texture3D or GradientTexture1D. A missing or wrong one warns and is ignored.
+- `camera.dof`: `{near: {enabled, distance, transition}, far: {enabled, distance, transition}, amount}`. Play, the game and the editor's Camera Mode show it; Free Roam and the Event Previewer don't.
+- Scene and prop lights: `shadow_bias`, `shadow_normal_bias` (0 to 10; omitted keeps the engine default for the light type). Prop lights have no inspector row for them yet.
+- Object kind `reflection_probe`: `size` [x,y,z], `intensity`, `max_distance`, `box_projection`, `interior`, `update_mode` (`once` by default, or `always`), `enable_shadows`. No collision, and left out of walk, support and sightline queries. Added from the 3D editor's Add menu; picked and drawn like a box volume.
+- A build from before this shows an unknown object kind as a sprite, so the probe is written with `opacity` 0.
+- The inspector's **Environment** and probe panels are `editor/plugins/studio_scene3d_env_panel.{h,cpp}`; the light panel has a shadow bias override and a Kelvin helper that writes the hex colour.
+
+### Database folders
+
+The Registries lists have **Expand All** and **Collapse All**, and remember which folders are folded (editor project metadata, not `studio_folders.json`). Opt-in per list: `StudioFolderTree::enable_fold_controls()`.
 
 ### Transform Prop
 

@@ -259,11 +259,76 @@ void StudioFolderTree::_save_folder_list() {
 	}
 }
 
+// Folds are editor state, not project data: kept beside the sort choice in the editor's project metadata.
+void StudioFolderTree::_load_collapsed() {
+	if (!fold_controls || !EditorSettings::get_singleton()) {
+		return;
+	}
+	collapsed.clear();
+	const PackedStringArray saved = EditorSettings::get_singleton()->get_project_metadata("studio_collapsed", list_key, PackedStringArray());
+	for (const String &folder : saved) {
+		collapsed.insert(folder);
+	}
+}
+
+void StudioFolderTree::_save_collapsed() {
+	if (!fold_controls || list_key.is_empty() || !EditorSettings::get_singleton()) {
+		return;
+	}
+	PackedStringArray saved;
+	for (const String &folder : collapsed) {
+		saved.push_back(folder);
+	}
+	saved.sort();
+	EditorSettings::get_singleton()->set_project_metadata("studio_collapsed", list_key, saved);
+}
+
+void StudioFolderTree::_set_all_collapsed(bool p_collapsed) {
+	collapsed.clear();
+	if (p_collapsed) {
+		for (const String &folder : folders) {
+			collapsed.insert(folder);
+		}
+	}
+	_save_collapsed();
+	// Folded in place, so the selection stays.
+	TreeItem *root = tree->get_root();
+	updating = true;
+	for (TreeItem *item = root ? root->get_first_child() : nullptr; item; item = item->get_next()) {
+		if (item->get_metadata(0).get_type() == Variant::STRING) {
+			item->set_collapsed(p_collapsed);
+			item->set_icon(0, p_collapsed ? folder_icon : folder_open_icon);
+		}
+	}
+	updating = false;
+}
+
+void StudioFolderTree::enable_fold_controls() {
+	if (fold_controls) {
+		return;
+	}
+	fold_controls = true;
+	HBoxContainer *bar = memnew(HBoxContainer);
+	expand_all_button = memnew(Button);
+	expand_all_button->set_flat(true);
+	expand_all_button->set_text(TTRC("Expand All"));
+	expand_all_button->connect(SceneStringName(pressed), callable_mp(this, &StudioFolderTree::_set_all_collapsed).bind(false));
+	bar->add_child(expand_all_button);
+	collapse_all_button = memnew(Button);
+	collapse_all_button->set_flat(true);
+	collapse_all_button->set_text(TTRC("Collapse All"));
+	collapse_all_button->connect(SceneStringName(pressed), callable_mp(this, &StudioFolderTree::_set_all_collapsed).bind(true));
+	bar->add_child(collapse_all_button);
+	add_child(bar);
+	move_child(bar, 1); // Under + New Folder and the sort toggle.
+}
+
 void StudioFolderTree::set_list_key(const String &p_list_key) {
 	if (list_key != p_list_key) {
 		clipboard_keys.clear(); // Another list (the Database's registries share one tree).
 	}
 	list_key = p_list_key;
+	_load_collapsed();
 	folders = StudioFolders::load_folders(list_key);
 	folders.sort();
 	if (EditorSettings::get_singleton()) {
@@ -348,6 +413,7 @@ void StudioFolderTree::select_index(int p_index) {
 	TreeItem *parent = item->get_parent();
 	if (parent && parent != tree->get_root() && parent->is_collapsed()) {
 		collapsed.erase(String(parent->get_metadata(0)));
+		_save_collapsed();
 		updating = true;
 		parent->set_collapsed(false);
 		parent->set_icon(0, folder_open_icon);
@@ -495,6 +561,7 @@ void StudioFolderTree::_item_collapsed(TreeItem *p_item) {
 	} else {
 		collapsed.erase(String(meta));
 	}
+	_save_collapsed();
 	p_item->set_icon(0, p_item->is_collapsed() ? folder_icon : folder_open_icon);
 }
 
@@ -827,6 +894,7 @@ void StudioFolderTree::_name_confirmed() {
 	if (collapsed.has(old_name)) {
 		collapsed.erase(old_name);
 		collapsed.insert(name);
+		_save_collapsed();
 	}
 	_save_folder_list();
 	if (!to_move.is_empty()) {
@@ -845,6 +913,7 @@ void StudioFolderTree::_delete_folder_confirmed() {
 	const PackedInt32Array to_move = _get_indices_in_folder(folder);
 	folders.erase(folder);
 	collapsed.erase(folder);
+	_save_collapsed();
 	_save_folder_list();
 	if (!to_move.is_empty()) {
 		emit_signal(SNAME("move_requested"), to_move, String());

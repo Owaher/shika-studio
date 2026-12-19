@@ -1310,6 +1310,15 @@ Light3D *StudioPropBuilder::make_light(const Dictionary &p_light) {
 	light->set_color(color);
 	light->set_shadow(data.get("shadow_enabled", false).booleanize());
 	light->set_param(Light3D::PARAM_SHADOW_BLUR, CLAMP(_num(data.get("shadow_blur", Variant()), 1.0), 0.0, 10.0));
+	// Bias: only when the prop sets it, so each light type keeps the engine's default.
+	const Variant bias = data.get("shadow_bias", Variant());
+	if (bias.get_type() == Variant::INT || bias.get_type() == Variant::FLOAT) {
+		light->set_param(Light3D::PARAM_SHADOW_BIAS, CLAMP(double(bias), 0.0, 10.0));
+	}
+	const Variant normal_bias = data.get("shadow_normal_bias", Variant());
+	if (normal_bias.get_type() == Variant::INT || normal_bias.get_type() == Variant::FLOAT) {
+		light->set_param(Light3D::PARAM_SHADOW_NORMAL_BIAS, CLAMP(double(normal_bias), 0.0, 10.0));
+	}
 	light->set_transform(part_transform(data));
 	const double opacity = _num(data.get("ray_opacity", Variant()), 0.25);
 	light->set_meta("studio_ray_opacity", opacity);

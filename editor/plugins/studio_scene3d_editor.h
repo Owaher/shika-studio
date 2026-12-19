@@ -40,6 +40,7 @@
 class AspectRatioContainer;
 class Button;
 class CheckBox;
+class StudioScene3DEnvPanel;
 class ConfirmationDialog;
 class EditorFileDialog;
 class GridContainer;
@@ -135,6 +136,7 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 		MENU_DELETE,
 		MENU_ADD_INLINE_PROP, // Phase 2.
 		MENU_ADD_CROWD,
+		MENU_ADD_PROBE, // Reflection probe.
 		MENU_LOCK,
 		MENU_UNLOCK,
 		MENU_UNLOCK_ALL,
@@ -296,6 +298,10 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	ConfirmationDialog *preset_name_dialog = nullptr; // Save Current as Preset... and Rename...
 	LineEdit *preset_name_edit = nullptr;
 	bool preset_renaming = false;
+	CheckBox *preset_reset_check = nullptr; // Apply also clears effects the preset doesn't define.
+	// Optional environment / DOF settings, and the selected light's or probe's extras.
+	StudioScene3DEnvPanel *environment_panel = nullptr;
+	StudioScene3DEnvPanel *item_panel = nullptr;
 	ConfirmationDialog *preset_confirm_dialog = nullptr; // Overwrite and Delete.
 	bool preset_deleting = false;
 
@@ -468,6 +474,7 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	// Lighting presets. Applying one is an undoable scene edit; Save / Overwrite / Rename / Delete write
 	// res://data/lighting_presets.json straight away.
 	void _build_preset_bar();
+	void _panel_changed();
 	void _refresh_presets(const String &p_select_id = String());
 	void _update_preset_buttons();
 	String _selected_preset_id() const;

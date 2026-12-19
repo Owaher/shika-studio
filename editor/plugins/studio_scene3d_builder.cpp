@@ -19,11 +19,13 @@
 #include "scene/3d/physics/collision_shape_3d.h"
 #include "scene/3d/physics/rigid_body_3d.h"
 #include "scene/3d/physics/static_body_3d.h"
+#include "scene/3d/reflection_probe.h"
 #include "scene/3d/sprite_3d.h"
 #include "scene/3d/world_environment.h"
 #include "scene/resources/3d/box_shape_3d.h"
 #include "scene/resources/3d/primitive_meshes.h"
 #include "scene/resources/3d/sky_material.h"
+#include "scene/resources/gradient_texture.h"
 #include "scene/resources/sky.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/immediate_mesh.h"
@@ -67,7 +69,7 @@ static Basis _euler_basis(const Vector3 &p_degrees) {
 }
 
 bool StudioScene3D::is_box_kind(const String &p_kind) {
-	return p_kind == "trigger_3d" || p_kind == "crowd_zone_3d";
+	return p_kind == "trigger_3d" || p_kind == "crowd_zone_3d" || p_kind == "reflection_probe";
 }
 
 bool StudioScene3D::has_inline_prop(const Dictionary &p_object) {
@@ -184,6 +186,14 @@ Dictionary StudioScene3D::default_object(const String &p_kind) {
 		object["size"] = floor["tile_size"];
 		object["orientation"] = "floor"; // Or "wall": upright on its bottom centre, facing +Z.
 		object["has_collision"] = false;
+	} else if (p_kind == "reflection_probe") {
+		object["name"] = "Reflection Probe";
+		object["intensity"] = 1.0;
+		object["max_distance"] = 0.0; // 0: as far as the box.
+		object["box_projection"] = true;
+		object["interior"] = false;
+		object["update_mode"] = "once"; // Or "always", which re-renders six views every frame.
+		object["enable_shadows"] = false;
 	} else {
 		object["name"] = p_kind == "npc" ? "NPC" : (p_kind == "player_spawn" ? "Player" : "Sprite");
 		if (p_kind == "npc") {
@@ -208,12 +218,16 @@ Dictionary StudioScene3D::default_object(const String &p_kind) {
 	object["position"] = _vec_array(Vector3());
 	object["rotation_deg"] = _vec_array(Vector3());
 	if (p_kind != "trigger_3d") {
-		object["opacity"] = 1.0; // Crowd zones fade their walkers with it.
+		// Crowd zones fade their walkers with it. A probe has nothing to fade: its 0 keeps a build from before
+		// probes, which draws unknown kinds as sprites, from showing a placeholder there.
+		object["opacity"] = p_kind == "reflection_probe" ? 0.0 : 1.0;
 	}
 	if (p_kind == "trigger_3d") {
 		object["size"] = _vec_array(Vector3(1, 2, 1));
 	} else if (p_kind == "crowd_zone_3d") {
 		object["size"] = _vec_array(Vector3(6, 2, 3));
+	} else if (p_kind == "reflection_probe") {
+		object["size"] = _vec_array(Vector3(8, 4, 8));
 	} else {
 		object["scale"] = _vec_array(Vector3(1, 1, 1));
 	}
@@ -320,6 +334,71 @@ Dictionary StudioScene3D::default_environment() {
 	return _default_environment();
 }
 
+Dictionary StudioScene3D::optional_environment() {
+	Dictionary fog; // Extras of the "fog" block.
+	fog["sky_affect"] = 1.0;
+	fog["height"] = 0.0;
+	fog["height_density"] = 0.0;
+	fog["depth_curve"] = 1.0; // Linear fog only.
+	fog["sun_scatter"] = 0.0;
+	fog["aerial_perspective"] = 0.0;
+	Dictionary ssr;
+	ssr["enabled"] = false;
+	ssr["max_steps"] = 64;
+	ssr["fade_in"] = 0.15;
+	ssr["fade_out"] = 2.0;
+	ssr["depth_tolerance"] = 0.5;
+	Dictionary sdfgi;
+	sdfgi["enabled"] = false;
+	sdfgi["cascades"] = 4;
+	sdfgi["min_cell_size"] = 0.2;
+	sdfgi["use_occlusion"] = false;
+	sdfgi["energy"] = 1.0;
+	Dictionary volumetric;
+	volumetric["enabled"] = false;
+	volumetric["density"] = 0.02;
+	volumetric["albedo"] = "#ffffff";
+	volumetric["emission"] = "#000000";
+	volumetric["emission_energy"] = 1.0;
+	volumetric["anisotropy"] = 0.2;
+	volumetric["length"] = 64.0;
+	volumetric["ambient_inject"] = 0.0;
+	volumetric["sky_affect"] = 1.0;
+	volumetric["detail_spread"] = 2.0;
+	Dictionary adjustments;
+	adjustments["enabled"] = false;
+	adjustments["brightness"] = 1.0;
+	adjustments["contrast"] = 1.0;
+	adjustments["saturation"] = 1.0;
+	adjustments["color_correction"] = ""; // A res:// Texture3D (LUT) or GradientTexture1D.
+	Dictionary environment;
+	environment["ambient_source"] = ""; // Unset: the sky_radiance rule.
+	environment["reflected_light_source"] = ""; // Unset: the engine's default (the background).
+	environment["fog"] = fog;
+	environment["ssr"] = ssr;
+	environment["sdfgi"] = sdfgi;
+	environment["volumetric_fog"] = volumetric;
+	environment["adjustments"] = adjustments;
+	return environment;
+}
+
+Dictionary StudioScene3D::default_dof() {
+	// Framed for the 30 degree side scroll camera, about 9 m from the player.
+	Dictionary near_side;
+	near_side["enabled"] = false;
+	near_side["distance"] = 5.0;
+	near_side["transition"] = 2.0;
+	Dictionary far_side;
+	far_side["enabled"] = false;
+	far_side["distance"] = 13.0;
+	far_side["transition"] = 6.0;
+	Dictionary dof;
+	dof["near"] = near_side;
+	dof["far"] = far_side;
+	dof["amount"] = 0.06;
+	return dof;
+}
+
 Dictionary StudioScene3D::default_scene(const String &p_id, const String &p_title) {
 	Dictionary scene;
 	scene["schema_version"] = 2;
@@ -375,6 +454,35 @@ static const StudioScene3D::NumberRange NUMBER_RANGES[] = {
 	{ "environment.ssao.intensity", 0.0, 16.0 },
 	{ "environment.ssil.radius", 0.01, 16.0 },
 	{ "environment.ssil.intensity", 0.0, 16.0 },
+	// Optional settings: held only where a file has the key.
+	{ "environment.fog.sky_affect", 0.0, 1.0 },
+	{ "environment.fog.height", -1024.0, 1024.0 },
+	{ "environment.fog.height_density", -16.0, 16.0 },
+	{ "environment.fog.depth_curve", 0.05, 16.0 },
+	{ "environment.fog.sun_scatter", 0.0, 8.0 },
+	{ "environment.fog.aerial_perspective", 0.0, 1.0 },
+	{ "environment.ssr.max_steps", 32.0, 512.0 },
+	{ "environment.ssr.fade_in", 0.0, 16.0 },
+	{ "environment.ssr.fade_out", 0.0, 128.0 },
+	{ "environment.ssr.depth_tolerance", 0.01, 128.0 },
+	{ "environment.sdfgi.cascades", 1.0, 8.0 },
+	{ "environment.sdfgi.min_cell_size", 0.01, 64.0 },
+	{ "environment.sdfgi.energy", 0.0, 16.0 },
+	{ "environment.volumetric_fog.density", 0.0, 1.0 },
+	{ "environment.volumetric_fog.emission_energy", 0.0, 1024.0 },
+	{ "environment.volumetric_fog.anisotropy", -0.9, 0.9 },
+	{ "environment.volumetric_fog.length", 0.5, 1024.0 },
+	{ "environment.volumetric_fog.ambient_inject", 0.0, 16.0 },
+	{ "environment.volumetric_fog.sky_affect", 0.0, 1.0 },
+	{ "environment.volumetric_fog.detail_spread", 0.5, 6.0 },
+	{ "environment.adjustments.brightness", 0.0, 8.0 },
+	{ "environment.adjustments.contrast", 0.0, 8.0 },
+	{ "environment.adjustments.saturation", 0.0, 8.0 },
+	{ "camera.dof.amount", 0.0, 1.0 },
+	{ "camera.dof.near.distance", 0.01, 8192.0 },
+	{ "camera.dof.near.transition", 0.0, 8192.0 },
+	{ "camera.dof.far.distance", 0.01, 8192.0 },
+	{ "camera.dof.far.transition", 0.0, 8192.0 },
 };
 
 const StudioScene3D::NumberRange *StudioScene3D::get_number_ranges(int &r_count) {
@@ -389,6 +497,39 @@ static double _in_range(const char *p_path, double p_value) {
 		}
 	}
 	return p_value;
+}
+
+static bool _is_numeric(const Variant &p_value) {
+	return p_value.get_type() == Variant::INT || p_value.get_type() == Variant::FLOAT;
+}
+
+// p_dict[p_key] held to its limits; p_fallback when it isn't a number.
+static double _setting(const Dictionary &p_dict, const char *p_key, double p_fallback, double p_min, double p_max) {
+	const Variant value = p_dict.get(p_key, Variant());
+	return CLAMP(_is_numeric(value) ? double(value) : p_fallback, p_min, p_max);
+}
+
+static Dictionary _block(const Dictionary &p_dict, const char *p_key) {
+	const Variant value = p_dict.get(p_key, Variant());
+	return value.get_type() == Variant::DICTIONARY ? Dictionary(value) : Dictionary();
+}
+
+// Holds an optional key to its limits where the file has it; nothing is added, so older files don't change.
+static void _clamp_present(Dictionary &r_scene, const StudioScene3D::NumberRange &p_range) {
+	const Vector<String> path = String(p_range.path).split(".");
+	Dictionary block = r_scene;
+	for (int i = 0; i < path.size() - 1; i++) {
+		const Variant next = block.get(path[i], Variant());
+		if (next.get_type() != Variant::DICTIONARY) {
+			return;
+		}
+		block = next;
+	}
+	const String key = path[path.size() - 1];
+	const Variant value = block.get(key, Variant());
+	if (_is_numeric(value) && (double(value) < p_range.min || double(value) > p_range.max)) {
+		block[key] = CLAMP(double(value), p_range.min, p_range.max);
+	}
 }
 
 Dictionary StudioScene3D::normalize(const Dictionary &p_scene) {
@@ -471,6 +612,14 @@ Dictionary StudioScene3D::normalize(const Dictionary &p_scene) {
 	ssil["intensity"] = _in_range("environment.ssil.intensity", double(ssil.get("intensity", 1.0)));
 	environment["sky_radiance"] = environment.get("sky_radiance", false).booleanize();
 	scene["environment"] = environment;
+	for (const NumberRange &range : NUMBER_RANGES) {
+		const String path = range.path;
+		for (const char *prefix : { "environment.fog.", "environment.ssr.", "environment.sdfgi.", "environment.volumetric_fog.", "environment.adjustments.", "camera.dof." }) {
+			if (path.begins_with(prefix)) {
+				_clamp_present(scene, range);
+			}
+		}
+	}
 
 	Array lights = scene.get("lights", Array());
 	for (int i = 0; i < lights.size(); i++) {
@@ -481,6 +630,12 @@ Dictionary StudioScene3D::normalize(const Dictionary &p_scene) {
 		}
 		light["type"] = type;
 		_fill_defaults(light, default_light(type));
+		for (const char *bias : { "shadow_bias", "shadow_normal_bias" }) {
+			const Variant value = light.get(bias, Variant());
+			if (_is_numeric(value) && (double(value) < 0.0 || double(value) > 10.0)) {
+				light[bias] = CLAMP(double(value), 0.0, 10.0);
+			}
+		}
 		lights[i] = light;
 	}
 	scene["lights"] = lights;
@@ -1294,6 +1449,132 @@ StudioScene3D::WalkProbe StudioScene3D::probe_walk(const Vector<WalkSolid> &p_so
 // ---------------------------------------------------------------------------------------------
 // Environment and building.
 
+// The colour correction ramp or LUT: null (with a warning) when the path isn't one.
+static Ref<Texture> _color_correction(const String &p_path) {
+	if (p_path.is_empty()) {
+		return Ref<Texture>();
+	}
+	if (p_path.begins_with("res://") && ResourceLoader::exists(p_path)) {
+		const Ref<Resource> resource = ResourceLoader::load(p_path);
+		const Ref<Texture3D> lut = resource;
+		if (lut.is_valid()) {
+			return lut;
+		}
+		const Ref<GradientTexture1D> ramp = resource;
+		if (ramp.is_valid()) {
+			return ramp;
+		}
+	}
+	WARN_PRINT(vformat("Color correction \"%s\" is missing or isn't a Texture3D or GradientTexture1D; it is ignored.", p_path));
+	return Ref<Texture>();
+}
+
+// The optional settings. An environment that names none of them is built exactly as before.
+static void _apply_optional_environment(const Ref<Environment> &p_environment, const Dictionary &p_settings) {
+	const String ambient = String(p_settings.get("ambient_source", ""));
+	if (ambient == "background") {
+		p_environment->set_ambient_source(Environment::AMBIENT_SOURCE_BG);
+	} else if (ambient == "disabled") {
+		p_environment->set_ambient_source(Environment::AMBIENT_SOURCE_DISABLED);
+	} else if (ambient == "color") {
+		p_environment->set_ambient_source(Environment::AMBIENT_SOURCE_COLOR);
+	} else if (ambient == "sky") {
+		p_environment->set_ambient_source(Environment::AMBIENT_SOURCE_SKY);
+	}
+	const String reflected = String(p_settings.get("reflected_light_source", ""));
+	if (reflected == "background") {
+		p_environment->set_reflection_source(Environment::REFLECTION_SOURCE_BG);
+	} else if (reflected == "disabled") {
+		p_environment->set_reflection_source(Environment::REFLECTION_SOURCE_DISABLED);
+	} else if (reflected == "sky") {
+		p_environment->set_reflection_source(Environment::REFLECTION_SOURCE_SKY);
+	}
+
+	const Dictionary fog = _block(p_settings, "fog");
+	if (p_environment->is_fog_enabled()) {
+		if (fog.has("sky_affect")) {
+			p_environment->set_fog_sky_affect(_setting(fog, "sky_affect", 1.0, 0.0, 1.0));
+		}
+		if (fog.has("height")) {
+			p_environment->set_fog_height(_setting(fog, "height", 0.0, -1024.0, 1024.0));
+		}
+		if (fog.has("height_density")) {
+			p_environment->set_fog_height_density(_setting(fog, "height_density", 0.0, -16.0, 16.0));
+		}
+		if (fog.has("depth_curve")) {
+			p_environment->set_fog_depth_curve(_setting(fog, "depth_curve", 1.0, 0.05, 16.0));
+		}
+		if (fog.has("sun_scatter")) {
+			p_environment->set_fog_sun_scatter(_setting(fog, "sun_scatter", 0.0, 0.0, 8.0));
+		}
+		if (fog.has("aerial_perspective")) {
+			p_environment->set_fog_aerial_perspective(_setting(fog, "aerial_perspective", 0.0, 0.0, 1.0));
+		}
+	}
+
+	const Dictionary ssr = _block(p_settings, "ssr");
+	if (ssr.get("enabled", false).booleanize()) {
+		p_environment->set_ssr_enabled(true);
+		p_environment->set_ssr_max_steps(int(_setting(ssr, "max_steps", 64, 32, 512)));
+		p_environment->set_ssr_fade_in(_setting(ssr, "fade_in", 0.15, 0.0, 16.0));
+		p_environment->set_ssr_fade_out(_setting(ssr, "fade_out", 2.0, 0.0, 128.0));
+		p_environment->set_ssr_depth_tolerance(_setting(ssr, "depth_tolerance", 0.5, 0.01, 128.0));
+	}
+	const Dictionary sdfgi = _block(p_settings, "sdfgi");
+	if (sdfgi.get("enabled", false).booleanize()) {
+		p_environment->set_sdfgi_enabled(true);
+		p_environment->set_sdfgi_cascades(int(_setting(sdfgi, "cascades", 4, 1, 8)));
+		p_environment->set_sdfgi_min_cell_size(_setting(sdfgi, "min_cell_size", 0.2, 0.01, 64.0));
+		p_environment->set_sdfgi_use_occlusion(sdfgi.get("use_occlusion", false).booleanize());
+		p_environment->set_sdfgi_energy(_setting(sdfgi, "energy", 1.0, 0.0, 16.0));
+	}
+	const Dictionary volumetric = _block(p_settings, "volumetric_fog");
+	if (volumetric.get("enabled", false).booleanize()) {
+		p_environment->set_volumetric_fog_enabled(true);
+		p_environment->set_volumetric_fog_density(_setting(volumetric, "density", 0.02, 0.0, 1.0));
+		p_environment->set_volumetric_fog_albedo(Color::html(String(volumetric.get("albedo", "#ffffff"))));
+		p_environment->set_volumetric_fog_emission(Color::html(String(volumetric.get("emission", "#000000"))));
+		p_environment->set_volumetric_fog_emission_energy(_setting(volumetric, "emission_energy", 1.0, 0.0, 1024.0));
+		p_environment->set_volumetric_fog_anisotropy(_setting(volumetric, "anisotropy", 0.2, -0.9, 0.9));
+		p_environment->set_volumetric_fog_length(_setting(volumetric, "length", 64.0, 0.5, 1024.0));
+		p_environment->set_volumetric_fog_ambient_inject(_setting(volumetric, "ambient_inject", 0.0, 0.0, 16.0));
+		p_environment->set_volumetric_fog_sky_affect(_setting(volumetric, "sky_affect", 1.0, 0.0, 1.0));
+		p_environment->set_volumetric_fog_detail_spread(_setting(volumetric, "detail_spread", 2.0, 0.5, 6.0));
+	}
+	const Dictionary adjustments = _block(p_settings, "adjustments");
+	if (adjustments.get("enabled", false).booleanize()) {
+		p_environment->set_adjustment_enabled(true);
+		p_environment->set_adjustment_brightness(_setting(adjustments, "brightness", 1.0, 0.0, 8.0));
+		p_environment->set_adjustment_contrast(_setting(adjustments, "contrast", 1.0, 0.0, 8.0));
+		p_environment->set_adjustment_saturation(_setting(adjustments, "saturation", 1.0, 0.0, 8.0));
+		const Ref<Texture> correction = _color_correction(String(adjustments.get("color_correction", "")));
+		if (correction.is_valid()) {
+			p_environment->set_adjustment_color_correction(correction);
+		}
+	}
+}
+
+Ref<CameraAttributesPractical> StudioScene3D::make_camera_attributes(const Dictionary &p_scene) {
+	const Dictionary dof = _block(_block(p_scene, "camera"), "dof");
+	const Dictionary near_side = _block(dof, "near");
+	const Dictionary far_side = _block(dof, "far");
+	const bool near_on = near_side.get("enabled", false).booleanize();
+	const bool far_on = far_side.get("enabled", false).booleanize();
+	Ref<CameraAttributesPractical> attributes;
+	if (!near_on && !far_on) {
+		return attributes;
+	}
+	attributes.instantiate();
+	attributes->set_dof_blur_near_enabled(near_on);
+	attributes->set_dof_blur_near_distance(_setting(near_side, "distance", 5.0, 0.01, 8192.0));
+	attributes->set_dof_blur_near_transition(_setting(near_side, "transition", 2.0, 0.0, 8192.0));
+	attributes->set_dof_blur_far_enabled(far_on);
+	attributes->set_dof_blur_far_distance(_setting(far_side, "distance", 13.0, 0.01, 8192.0));
+	attributes->set_dof_blur_far_transition(_setting(far_side, "transition", 6.0, 0.0, 8192.0));
+	attributes->set_dof_blur_amount(_setting(dof, "amount", 0.06, 0.0, 1.0));
+	return attributes;
+}
+
 Ref<Environment> StudioScene3D::make_environment(const Dictionary &p_scene) {
 	const Dictionary settings = p_scene.get("environment", Dictionary());
 	const Dictionary fog = settings.get("fog", Dictionary());
@@ -1369,6 +1650,7 @@ Ref<Environment> StudioScene3D::make_environment(const Dictionary &p_scene) {
 		environment->set_ssil_radius(CLAMP(double(ssil.get("radius", 5.0)), 0.01, 16.0));
 		environment->set_ssil_intensity(CLAMP(double(ssil.get("intensity", 1.0)), 0.0, 16.0));
 	}
+	_apply_optional_environment(environment, settings);
 	return environment;
 }
 
@@ -1573,6 +1855,26 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 			lines->surface_end();
 			holder->add_child(_make_lines(Transform3D(), lines));
 		}
+	} else if (kind == "reflection_probe") {
+		const Vector3 size = StudioScene3D::get_vec3(p_object, "size", Vector3(8, 4, 8)).maxf(0.1);
+		ReflectionProbe *probe = memnew(ReflectionProbe);
+		probe->set_name("Probe");
+		probe->set_size(size);
+		probe->set_intensity(_setting(p_object, "intensity", 1.0, 0.0, 1.0));
+		probe->set_max_distance(_setting(p_object, "max_distance", 0.0, 0.0, 16384.0));
+		probe->set_enable_box_projection(p_object.get("box_projection", true).booleanize());
+		probe->set_as_interior(p_object.get("interior", false).booleanize());
+		probe->set_enable_shadows(p_object.get("enable_shadows", false).booleanize());
+		probe->set_update_mode(String(p_object.get("update_mode", "once")) == "always" ? ReflectionProbe::UPDATE_ALWAYS : ReflectionProbe::UPDATE_ONCE);
+		holder->add_child(probe);
+		if (p_editor) {
+			Ref<ImmediateMesh> lines;
+			lines.instantiate();
+			lines->surface_begin(Mesh::PRIMITIVE_LINES);
+			_line_box(lines, AABB(-size * 0.5, size), Color(0.45, 0.75, 1.0));
+			lines->surface_end();
+			holder->add_child(_make_lines(Transform3D(), lines));
+		}
 	} else if (kind == "tile_3d") {
 		if (!p_batched) {
 			holder->add_child(StudioTiles::make_tile(p_object));
@@ -1614,7 +1916,7 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 			holder->add_child(StudioScene3D::make_character_shadow());
 		}
 	}
-	if (kind != "trigger_3d" && kind != "crowd_zone_3d") {
+	if (kind != "trigger_3d" && kind != "crowd_zone_3d" && kind != "reflection_probe") {
 		const real_t opacity = StudioPropBuilder::read_opacity(p_object);
 		StudioPropBuilder::apply_opacity(holder, opacity);
 		if (GeometryInstance3D *shadow = Object::cast_to<GeometryInstance3D>(holder->get_node_or_null(NodePath("Shadow")))) {
@@ -1717,6 +2019,13 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 		light->set_param(Light3D::PARAM_ENERGY, double(data["energy"]));
 		light->set_shadow(bool(data["shadow_enabled"]));
 		light->set_param(Light3D::PARAM_SHADOW_BLUR, CLAMP(double(data.get("shadow_blur", 1.0)), 0.0, 10.0));
+		// Bias: only when the file sets it, so each light type keeps the engine's default.
+		if (_is_numeric(data.get("shadow_bias", Variant()))) {
+			light->set_param(Light3D::PARAM_SHADOW_BIAS, _setting(data, "shadow_bias", 0.1, 0.0, 10.0));
+		}
+		if (_is_numeric(data.get("shadow_normal_bias", Variant()))) {
+			light->set_param(Light3D::PARAM_SHADOW_NORMAL_BIAS, _setting(data, "shadow_normal_bias", 1.0, 0.0, 10.0));
+		}
 		if (type != "directional") {
 			const double opacity = CLAMP(double(data.get("ray_opacity", 0.25)), 0.0, 1.0);
 			light->set_meta("studio_ray_opacity", opacity);

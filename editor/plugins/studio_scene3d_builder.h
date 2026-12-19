@@ -6,6 +6,7 @@
 #include "core/string/ustring.h"
 #include "core/templates/vector.h"
 #include "core/variant/dictionary.h"
+#include "scene/resources/camera_attributes.h"
 #include "scene/resources/environment.h"
 #include "scene/resources/texture.h"
 
@@ -64,6 +65,14 @@ Dictionary default_object(const String &p_kind);
 Dictionary default_light(const String &p_type);
 // A new scene's "environment": colours, ambient light, and the fog, sky and glow blocks (all off).
 Dictionary default_environment();
+// The settings a file only holds when they are set (ambient / reflection sources, the fog extras, SSR, SDFGI,
+// volumetric fog, adjustments), with the values used for a missing key. normalize() never adds them.
+Dictionary optional_environment();
+// "camera.dof", likewise optional: {near: {enabled, distance, transition}, far: {...}, amount}.
+Dictionary default_dof();
+// The camera's depth of field (null when neither side is on). The caller puts it on the camera that shows the
+// scene's shot, never on a free-flying one.
+Ref<CameraAttributesPractical> make_camera_attributes(const Dictionary &p_scene);
 // The limits normalize() holds numbers to, by field path ("environment.glow.intensity"). The schema tools
 // (StudioAI) read the same table.
 struct NumberRange {

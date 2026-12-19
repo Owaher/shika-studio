@@ -42,6 +42,8 @@
 #include "core/config/project_settings.h"
 #include "core/io/file_access.h"
 #include "core/io/json.h"
+#include "core/io/resource_loader.h"
+#include "scene/resources/gradient_texture.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 
@@ -136,6 +138,78 @@ void _unknown_fields(Report &r_report, const Dictionary &p_item, const Dictionar
 		const String key = key_value;
 		if (!p_known.has(key) && !extra.has(key)) {
 			r_report.add(false, "UNKNOWN_FIELD", vformat("%s has a field the Studio doesn't read: \"%s\".", p_where, key), p_object, true);
+		}
+	}
+}
+
+// A string setting that must be one of p_choices ("a|b"), or absent / empty.
+void _check_choice(Report &r_report, const Dictionary &p_item, const String &p_key, const String &p_choices, const String &p_object) {
+	const String value = p_item.get(p_key, String());
+	if (!value.is_empty() && !p_choices.split("|").has(value)) {
+		r_report.add(false, "INVALID_ENUM", vformat("\"%s\" is \"%s\"; expected %s. It is ignored.", p_key, value, p_choices.replace("|", ", ")), p_object);
+	}
+}
+
+// The optional lighting / atmosphere settings and camera.dof, as written in the file.
+void _check_optional_settings(Report &r_report, const Dictionary &p_raw, const String &p_renderer) {
+	int count = 0;
+	const StudioScene3D::NumberRange *ranges = StudioScene3D::get_number_ranges(count);
+	for (int i = 0; i < count; i++) {
+		const Vector<String> path = String(ranges[i].path).split(".");
+		const bool optional = path.size() > 2 && (path[0] == "camera" || (path[1] != "sky" && path[1] != "glow" && path[1] != "ssao" && path[1] != "ssil"));
+		if (!optional) {
+			continue;
+		}
+		Dictionary block = p_raw;
+		for (int k = 0; k < path.size() - 1; k++) {
+			block = _dict(block.get(path[k], Variant()));
+		}
+		const String key = path[path.size() - 1];
+		if (!block.has(key)) {
+			continue;
+		}
+		const Variant value = block[key];
+		if (!_is_number(value)) {
+			r_report.add(false, "INVALID_VALUE", vformat("%s must be a number; the default is used.", ranges[i].path), String());
+		} else if (double(value) < ranges[i].min || double(value) > ranges[i].max) {
+			r_report.add(false, "OUT_OF_RANGE", vformat("%s is outside %s to %s and will be clamped.", ranges[i].path, String::num(ranges[i].min), String::num(ranges[i].max)), String());
+		}
+	}
+
+	const Dictionary environment = _dict(p_raw.get("environment", Variant()));
+	_check_choice(r_report, environment, "ambient_source", "background|disabled|color|sky", String());
+	_check_choice(r_report, environment, "reflected_light_source", "background|disabled|sky", String());
+
+	const Dictionary adjustments = _dict(environment.get("adjustments", Variant()));
+	const String lut = adjustments.get("color_correction", String());
+	if (!lut.is_empty()) {
+		if (!lut.begins_with("res://") || !ResourceLoader::exists(lut)) {
+			r_report.add(false, "MISSING_LUT", vformat("Color correction \"%s\" doesn't exist; it is ignored.", lut), String());
+		} else {
+			const Ref<Resource> resource = ResourceLoader::load(lut);
+			if (Object::cast_to<Texture3D>(resource.ptr()) == nullptr && Object::cast_to<GradientTexture1D>(resource.ptr()) == nullptr) {
+				r_report.add(false, "INVALID_LUT", vformat("Color correction \"%s\" isn't a Texture3D or GradientTexture1D; it is ignored.", lut), String());
+			}
+		}
+	}
+
+	const Dictionary dof = _dict(_dict(p_raw.get("camera", Variant())).get("dof", Variant()));
+	const Dictionary near_side = _dict(dof.get("near", Variant()));
+	const Dictionary far_side = _dict(dof.get("far", Variant()));
+	const bool near_on = bool(near_side.get("enabled", false));
+	const bool far_on = bool(far_side.get("enabled", false));
+	if (near_on && far_on && double(near_side.get("distance", 5.0)) >= double(far_side.get("distance", 13.0))) {
+		r_report.add(false, "DOF_OVERLAP", "camera.dof.near.distance isn't below far.distance: everything is blurred.", String());
+	}
+
+	if (p_renderer != "forward_plus") {
+		for (const char *effect : { "ssr", "sdfgi", "volumetric_fog" }) {
+			if (bool(_dict(environment.get(effect, Variant())).get("enabled", false))) {
+				r_report.add(false, "RENDERER_UNSUPPORTED", vformat("environment.%s only renders with Forward+; the project uses %s.", effect, p_renderer));
+			}
+		}
+		if (near_on || far_on) {
+			r_report.add(false, "RENDERER_UNSUPPORTED", vformat("camera.dof may not render with %s; use Forward+.", p_renderer));
 		}
 	}
 }
@@ -324,7 +398,10 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 
 	_unknown_fields(r_report, p_raw, defaults, "atmo_blur,atmo_grain,atmo_heat,created,floor_texture,folder,folders,god_rays,mood,start", String(), "The area");
 	const Dictionary environment = _dict(p_raw.get("environment", Variant()));
-	_unknown_fields(r_report, environment, defaults["environment"], String(), String(), "Environment");
+	Dictionary known_environment = Dictionary(defaults["environment"]).duplicate();
+	known_environment.merge(StudioScene3D::optional_environment());
+	_unknown_fields(r_report, environment, known_environment, String(), String(), "Environment");
+	_check_optional_settings(r_report, p_raw, renderer);
 	for (const char *effect : { "ssao", "ssil" }) {
 		if (renderer != "forward_plus" && bool(_dict(environment.get(effect, Variant())).get("enabled", false))) {
 			r_report.add(false, "RENDERER_UNSUPPORTED", vformat("environment.%s only renders with Forward+; the project uses %s.", effect, renderer));
@@ -362,6 +439,11 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 		shadow_lights += bool(light.get("shadow_enabled", false)) || bool(light.get("god_ray", false)) ? 1 : 0;
 		local_lights += String(light.get("type", "")) != "directional" ? 1 : 0;
 		_check_vector(r_report, light, "position", light.get("id", String()));
+		for (const char *bias : { "shadow_bias", "shadow_normal_bias" }) {
+			if (light.has(bias) && (!_is_number(light[bias]) || double(light[bias]) < 0.0 || double(light[bias]) > 10.0)) {
+				r_report.add(false, "OUT_OF_RANGE", vformat("%s must be a number from 0 to 10.", bias), light.get("id", String()));
+			}
+		}
 	}
 
 	// The objects, read from the file as written so normalize()'s repairs don't hide a problem.
@@ -377,6 +459,7 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 	HashSet<String> checked_props;
 	Vector<int> spawns;
 	Vector<int> exits;
+	int probes = 0;
 	for (int i = 0; i < objects.size(); i++) {
 		const Dictionary object = _dict(objects[i]);
 		const Dictionary raw = i < raw_objects.size() ? _dict(raw_objects[i]) : Dictionary();
@@ -406,6 +489,17 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 			const int rows = object.get("media_vframes", 1);
 			if (columns < 1 || rows < 1) {
 				r_report.add(true, "INVALID_ANIMATION", "media_hframes and media_vframes must be at least 1.", id);
+			}
+		}
+		if (kind == "reflection_probe") {
+			probes++;
+			const Vector3 size = StudioScene3D::get_vec3(object, "size");
+			if (size.x <= 0 || size.y <= 0 || size.z <= 0) {
+				r_report.add(true, "INVALID_PROBE", "A Reflection Probe's size must be above zero on every axis.", id);
+			}
+			_check_choice(r_report, raw, "update_mode", "once|always", id);
+			if (String(object.get("update_mode", "once")) == "always") {
+				r_report.add(false, "PROBE_ALWAYS_UPDATES", "An \"always\" probe re-renders six views every frame.", id, true);
 			}
 		}
 		if (kind == "player_spawn") {
@@ -446,6 +540,10 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 	}
 	if (local_lights > LOCAL_LIGHT_BUDGET) {
 		r_report.add(false, "TOO_MANY_LIGHTS", vformat("%d omni and spot lights (guideline: %d).", local_lights, LOCAL_LIGHT_BUDGET), String(), true);
+	}
+
+	if (probes > 4) {
+		r_report.add(false, "TOO_MANY_PROBES", vformat("%d reflection probes (guideline: 4).", probes), String(), true);
 	}
 
 	_check_placement(r_report, placed, floor_height);

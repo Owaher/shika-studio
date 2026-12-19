@@ -4515,6 +4515,7 @@ void StudioPlayPage::_clear_world_3d() {
 		world_3d->set_prop(nullptr); // Frees the area, with the player and NPC nodes in it.
 		world_3d->clear_camera_override();
 		world_3d->clear_environment_override();
+		world_3d->get_camera()->set_attributes(Ref<CameraAttributes>());
 		world_3d->set_default_sun_enabled(true);
 		world_3d->hide();
 	}
@@ -4564,6 +4565,7 @@ bool StudioPlayPage::_enter_area_3d(const String &p_kind, const String &p_id, co
 	world_3d_root = StudioScene3D::build(area, build_options);
 	world_3d->set_prop(world_3d_root);
 	world_3d->set_environment_override(StudioScene3D::make_environment(area));
+	world_3d->get_camera()->set_attributes(StudioScene3D::make_camera_attributes(area));
 	world_3d->set_default_sun_enabled(_get_array(area, "lights").is_empty());
 	world_3d->show();
 
@@ -4593,7 +4595,7 @@ bool StudioPlayPage::_enter_area_3d(const String &p_kind, const String &p_id, co
 		const Vector3 position = StudioScene3D::get_vec3(object, "position");
 		Node3D *node = StudioScene3D::find_object_node(world_3d_root, _get_string(object, "id"));
 		const AABB box = StudioScene3D::object_transform(object).xform(StudioScene3D::object_local_bounds(object, area));
-		if (kind != "crowd_zone_3d") {
+		if (kind != "crowd_zone_3d" && kind != "reflection_probe") {
 			grow_box(box);
 		}
 		object_start_3d[_get_string(object, "id")] = position; // attach_to offsets are measured from here.

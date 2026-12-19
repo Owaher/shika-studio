@@ -34,6 +34,7 @@
 #include "core/io/json.h"
 #include "core/math/projection.h"
 #include "editor/plugins/studio_camera_director.h"
+#include "editor/plugins/studio_lighting_presets.h"
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_scene3d_builder.h"
 #include "scene/3d/mesh_instance_3d.h"
@@ -43,6 +44,38 @@
 // math. Boxes are the builder's object boxes; visibility and sightlines test those boxes, not meshes.
 
 namespace {
+
+// The named properties of a built resource or node, as JSON values (colours as "#rrggbb", resources as paths).
+Dictionary _properties(const Object *p_object, const char *p_names) {
+	Dictionary result;
+	for (const String &name : String(p_names).split(",")) {
+		const Variant value = p_object->get(name);
+		if (value.get_type() == Variant::COLOR) {
+			result[name] = "#" + Color(value).to_html(false);
+		} else if (value.get_type() == Variant::OBJECT) {
+			const Ref<Resource> resource = value;
+			result[name] = resource.is_valid() ? resource->get_path() : String();
+		} else {
+			result[name] = value;
+		}
+	}
+	return result;
+}
+
+// What the builder really set on lights and reflection probes under p_node.
+void _collect_effective(Node *p_node, Array &r_lights, Array &r_probes) {
+	if (p_node->is_class("Light3D")) {
+		Dictionary entry = _properties(p_node, "shadow_enabled,shadow_blur,shadow_bias,shadow_normal_bias");
+		entry["name"] = String(p_node->get_name());
+		entry["class"] = p_node->get_class();
+		r_lights.push_back(entry);
+	} else if (p_node->is_class("ReflectionProbe")) {
+		r_probes.push_back(_properties(p_node, "size,intensity,max_distance,box_projection,interior,update_mode,enable_shadows"));
+	}
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		_collect_effective(p_node->get_child(i), r_lights, r_probes);
+	}
+}
 
 constexpr int DEFAULT_PAGE = 50;
 constexpr int MAX_PAGE = 200;
@@ -168,6 +201,13 @@ void _collect_materials(Node *p_node, Array &r_materials) {
 Dictionary _describe(const Item &p_item, const PackedStringArray &p_include, const Vector<Plane> &p_frustum) {
 	Dictionary result;
 	result["id"] = p_item.id;
+	if (p_item.kind == "reflection_probe") {
+		Dictionary probe;
+		for (const char *key : { "size", "intensity", "max_distance", "box_projection", "interior", "update_mode", "enable_shadows" }) {
+			probe[key] = p_item.object.get(key, Variant());
+		}
+		result["probe"] = probe;
+	}
 	result["kind"] = p_item.kind;
 	result["name"] = p_item.object.get("name", String());
 	const Transform3D transform = StudioScene3D::object_transform(p_item.object);
@@ -430,6 +470,10 @@ Dictionary StudioAI::inspect_scene_3d(const Dictionary &p_args) {
 	camera["rotation_deg"] = _xyz(shot.rotation_deg);
 	camera["fov"] = shot.fov;
 	camera["aspect"] = ASPECT;
+	const Dictionary scene_camera = scene.get("camera", Dictionary());
+	if (scene_camera.has("dof")) {
+		camera["dof"] = scene_camera["dof"];
+	}
 
 	Dictionary result;
 	result["ok"] = true;
@@ -444,6 +488,38 @@ Dictionary StudioAI::inspect_scene_3d(const Dictionary &p_args) {
 	result["lights"] = lights;
 	result["environment"] = scene.get("environment", Dictionary());
 	result["queries"] = answers;
+	if (bool(p_args.get("effective_environment", false))) {
+		// The values the C++ builder produced, to compare with the runtime's.
+		Dictionary effective;
+		const Ref<Environment> environment = StudioScene3D::make_environment(scene);
+		effective["environment"] = _properties(environment.ptr(), "background_mode,ambient_light_source,reflected_light_source,ambient_light_energy,tonemap_mode,glow_enabled,ssao_enabled,ssil_enabled,fog_enabled,fog_mode,fog_density,fog_sky_affect,fog_height,fog_height_density,fog_depth_curve,fog_sun_scatter,fog_aerial_perspective,ssr_enabled,ssr_max_steps,ssr_fade_in,ssr_fade_out,ssr_depth_tolerance,sdfgi_enabled,sdfgi_cascades,sdfgi_min_cell_size,sdfgi_use_occlusion,sdfgi_energy,volumetric_fog_enabled,volumetric_fog_density,volumetric_fog_albedo,volumetric_fog_emission,volumetric_fog_emission_energy,volumetric_fog_anisotropy,volumetric_fog_length,volumetric_fog_ambient_inject,volumetric_fog_sky_affect,volumetric_fog_detail_spread,adjustment_enabled,adjustment_brightness,adjustment_contrast,adjustment_saturation,adjustment_color_correction");
+		const Ref<CameraAttributesPractical> attributes = StudioScene3D::make_camera_attributes(scene);
+		effective["camera_attributes"] = attributes.is_valid() ? Variant(_properties(attributes.ptr(), "dof_blur_near_enabled,dof_blur_near_distance,dof_blur_near_transition,dof_blur_far_enabled,dof_blur_far_distance,dof_blur_far_transition,dof_blur_amount")) : Variant();
+		Array built_lights;
+		Array built_probes;
+		_collect_effective(root, built_lights, built_probes);
+		effective["lights"] = built_lights;
+		effective["probes"] = built_probes;
+		result["effective"] = effective;
+	}
+	const String preset_id = p_args.get("apply_preset", String());
+	if (!preset_id.is_empty()) {
+		// What applying the preset would give, on a copy of the file: nothing is written.
+		const Dictionary preset = StudioLightingPresets::find(preset_id);
+		if (preset.is_empty()) {
+			memdelete(root);
+			return fail("UNKNOWN_PRESET", vformat("No lighting preset \"%s\".", preset_id));
+		}
+		Dictionary copy = data.duplicate(true);
+		StudioLightingPresets::apply(copy, preset, p_args.get("reset_missing", false));
+		Dictionary preview;
+		preview["environment"] = copy.get("environment", Dictionary());
+		preview["dof"] = Dictionary(copy.get("camera", Dictionary())).get("dof", Variant());
+		result["preset_preview"] = preview;
+	}
+	if (bool(p_args.get("capture_preset", false))) {
+		result["preset_capture"] = StudioLightingPresets::capture(data, "preview", "Preview"); // What Save Current would store.
+	}
 
 	memdelete(root);
 	return result;

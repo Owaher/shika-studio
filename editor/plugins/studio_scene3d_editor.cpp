@@ -22,6 +22,8 @@
 #include "editor/plugins/studio_lighting_presets.h"
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_prop_viewport.h"
+#include "editor/plugins/studio_scene3d_env_panel.h"
+#include "scene/3d/camera_3d.h"
 #include "editor/plugins/studio_scene3d_builder.h"
 #include "editor/plugins/studio_snap_choice.h"
 #include "editor/settings/editor_settings.h"
@@ -78,10 +80,11 @@ enum ItemClass {
 	CLS_CROWD, // Phase 2.
 	CLS_TILE,
 	CLS_MEDIA_SPRITE, // Only a field bit: a sprite_2d with media_type "sprite" (never returned by _selected_class).
+	CLS_PROBE, // A reflection probe.
 };
 #define CLS_BIT(c) (1 << (c))
 static constexpr int MASK_SPRITES = CLS_BIT(CLS_SPRITE) | CLS_BIT(CLS_NPC) | CLS_BIT(CLS_SPAWN);
-static constexpr int MASK_OBJECTS = CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_CROWD) | CLS_BIT(CLS_TILE);
+static constexpr int MASK_OBJECTS = CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_CROWD) | CLS_BIT(CLS_TILE) | CLS_BIT(CLS_PROBE);
 static constexpr int MASK_CONDITION = CLS_BIT(CLS_NPC) | CLS_BIT(CLS_TRIGGER);
 static constexpr int MASK_LIGHTS = CLS_BIT(CLS_LIGHT_DIR) | CLS_BIT(CLS_LIGHT_OMNI) | CLS_BIT(CLS_LIGHT_SPOT);
 static constexpr int MASK_NAMED = MASK_OBJECTS | MASK_LIGHTS | CLS_BIT(CLS_MARKER);
@@ -202,7 +205,7 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 3, "position", TTRC("Position"), 6, -1000, 1000, 0.01, "", MASK_TRANSFORM },
 	{ 3, "rotation_deg", TTRC("Rotation"), 6, -360, 360, 0.1, "", MASK_TRANSFORM },
 	{ 3, "scale", TTRC("Scale"), 6, 0.01, 100, 0.01, "", CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TILE) },
-	{ 3, "size", TTRC("Size (m)"), 6, 0.05, 500, 0.01, "", CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_CROWD) },
+	{ 3, "size", TTRC("Size (m)"), 6, 0.05, 500, 0.01, "", CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_CROWD) | CLS_BIT(CLS_PROBE) },
 	{ 3, "color", TTRC("Light Color"), 4, 0, 0, 0, "", MASK_LIGHTS },
 	{ 3, "energy", TTRC("Energy"), 1, 0, 16, 0.05, "", MASK_LIGHTS },
 	{ 3, "range", TTRC("Range"), 1, 0.1, 200, 0.1, "", CLS_BIT(CLS_LIGHT_OMNI) | CLS_BIT(CLS_LIGHT_SPOT) },
@@ -291,6 +294,9 @@ int StudioScene3DEditor::_selected_class() const {
 	}
 	if (kind == "tile_3d") {
 		return CLS_TILE;
+	}
+	if (kind == "reflection_probe") {
+		return CLS_PROBE;
 	}
 	return kind == "trigger_3d" ? CLS_TRIGGER : CLS_PROP;
 }
@@ -569,6 +575,9 @@ void StudioScene3DEditor::_close_scene() {
 	inspector->set_visible(false);
 	weather_fx.detach();
 	viewport->set_prop(nullptr);
+	viewport->get_camera()->set_attributes(Ref<CameraAttributes>());
+	environment_panel->show_target(Dictionary());
+	item_panel->show_target(Dictionary());
 	_rebuild_tree();
 	_set_dirty(false);
 }
@@ -760,6 +769,12 @@ void StudioScene3DEditor::_sync_start() {
 	scene.erase("start");
 }
 
+void StudioScene3DEditor::_panel_changed() {
+	_set_dirty(true);
+	_rebuild_world();
+	_fill_fields();
+}
+
 void StudioScene3DEditor::_after_edit(bool p_rebuild_tree) {
 	_sync_start();
 	_set_dirty(true);
@@ -924,10 +939,12 @@ void StudioScene3DEditor::_apply_camera_mode() {
 	_track_camera_target(); // A selected marker may have been renamed or restored by undo.
 	if (!camera_mode) {
 		viewport->clear_camera_override();
+		viewport->get_camera()->set_attributes(Ref<CameraAttributes>()); // Free Roam is never blurred.
 		return;
 	}
 	const Dictionary item = _active_camera();
 	viewport->set_camera_override(item_transform(item), double(item.get("fov", 30.0)));
+	viewport->get_camera()->set_attributes(make_camera_attributes(scene));
 }
 
 void StudioScene3DEditor::_set_camera_mode(bool p_camera_mode) {
@@ -1086,7 +1103,7 @@ bool StudioScene3DEditor::_pick(const Point2 &p_pos, SelectionType &r_type, int 
 	const Array objects = _array("objects");
 	for (int i = 0; i < objects.size(); i++) {
 		const Dictionary object = objects[i];
-		if (String(object.get("kind", "")) != "crowd_zone_3d") {
+		if (String(object.get("kind", "")) != "crowd_zone_3d" && String(object.get("kind", "")) != "reflection_probe") {
 			test_box(object_transform(object), _object_bounds(object), SEL_OBJECT, i);
 		}
 	}
@@ -1109,7 +1126,7 @@ bool StudioScene3DEditor::_pick(const Point2 &p_pos, SelectionType &r_type, int 
 	// Crowd zones are large boxes around other things: picked only when nothing else is under the mouse.
 	for (int i = 0; i < objects.size() && !found; i++) {
 		const Dictionary object = objects[i];
-		if (String(object.get("kind", "")) == "crowd_zone_3d") {
+		if (String(object.get("kind", "")) == "crowd_zone_3d" || String(object.get("kind", "")) == "reflection_probe") {
 			test_box(object_transform(object), _object_bounds(object), SEL_OBJECT, i);
 		}
 	}
@@ -1507,7 +1524,8 @@ void StudioScene3DEditor::_add_object(const String &p_kind, const String &p_prop
 	if (!p_name.is_empty()) {
 		object["name"] = p_name;
 	}
-	set_vec3(object, "position", p_kind == "crowd_zone_3d" ? at + Vector3(0, 1, 0) : at); // A zone stands on the ground.
+	// A zone or a probe box stands on the ground.
+	set_vec3(object, "position", p_kind == "crowd_zone_3d" ? at + Vector3(0, 1, 0) : (p_kind == "reflection_probe" ? at + Vector3(0, 2, 0) : at));
 	objects.push_back(object);
 	scene["objects"] = objects;
 	_rebuild_tree();
@@ -1637,6 +1655,7 @@ void StudioScene3DEditor::_fill_add_items(PopupMenu *p_menu) {
 	p_menu->add_submenu_node_item(TTR("Add Light"), lights);
 	p_menu->add_item(TTR("Add Trigger Volume"), MENU_ADD_TRIGGER);
 	p_menu->add_item(TTR("Add Crowd Zone"), MENU_ADD_CROWD);
+	p_menu->add_item(TTR("Add Reflection Probe"), MENU_ADD_PROBE);
 	p_menu->add_item(TTR("Add Camera Angle Marker"), MENU_ADD_MARKER);
 }
 
@@ -1736,6 +1755,9 @@ void StudioScene3DEditor::_menu_id_pressed(int p_id) {
 			break;
 		case MENU_ADD_CROWD:
 			_add_object("crowd_zone_3d");
+			break;
+		case MENU_ADD_PROBE:
+			_add_object("reflection_probe");
 			break;
 		case MENU_ADD_MARKER:
 			_marker_from_view();
@@ -2464,10 +2486,16 @@ void StudioScene3DEditor::_build_preset_bar() {
 	preset_option->set_tooltip_text(TTRC("Built-in presets come first and can't be changed. Your own are saved in res://data/lighting_presets.json."));
 	preset_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioScene3DEditor::_update_preset_buttons).unbind(1));
 	pick_row->add_child(preset_option);
-	preset_apply_button = _tool_button(TTRC("Apply"), TTRC("Set this scene's background, sky, ambient light, fog and glow, and the first Sun's angle, colour, energy and shadows, from the preset (adds a Sun if there's none). Ctrl+Z undoes it."));
+	preset_apply_button = _tool_button(TTRC("Apply"), TTRC("Set this scene's background, sky, ambient light, fog and glow, and the first Sun's angle, colour, energy and shadows, from the preset (adds a Sun if there's none). SSR, SDFGI, volumetric fog, fog extras, adjustments and depth of field change only if the preset has them. Ctrl+Z undoes it."));
 	preset_apply_button->connect(SceneStringName(pressed), callable_mp(this, &StudioScene3DEditor::_preset_apply_pressed));
 	pick_row->add_child(preset_apply_button);
 	environment_grid->add_child(pick_row);
+
+	environment_grid->add_child(memnew(Control));
+	preset_reset_check = memnew(CheckBox);
+	preset_reset_check->set_text(TTRC("Reset effects the preset doesn't define"));
+	preset_reset_check->set_tooltip_text(TTRC("Off: applying keeps the scene's SSR, SDFGI, volumetric fog, fog extras, adjustments, ambient / reflected sources and depth of field unless the preset sets them. On: the ones it doesn't set are removed."));
+	environment_grid->add_child(preset_reset_check);
 
 	environment_grid->add_child(memnew(Control));
 	HFlowContainer *manage_row = memnew(HFlowContainer);
@@ -2556,7 +2584,7 @@ void StudioScene3DEditor::_preset_apply_pressed() {
 	}
 	const int lights_before = _array("lights").size();
 	_push_undo(String()); // Its own undo step.
-	StudioLightingPresets::apply(scene, preset);
+	StudioLightingPresets::apply(scene, preset, preset_reset_check->is_pressed());
 	const bool added_sun = _array("lights").size() != lights_before;
 	_after_edit(added_sun);
 	_set_status(added_sun ? vformat(TTR("Applied the lighting preset %s and added a Sun. Ctrl+Z undoes it."), String(preset.get("name", id))) : vformat(TTR("Applied the lighting preset %s. Ctrl+Z undoes it."), String(preset.get("name", id))));
@@ -2700,7 +2728,7 @@ void StudioScene3DEditor::_fill_fields() {
 	updating = true;
 	const int cls = _selected_class();
 	inspector->set_visible(scene_open);
-	const String headings[] = { TTR("Prop"), TTR("Sprite"), TTR("NPC"), TTR("Player Spawn"), TTR("Trigger"), TTR("Sun"), TTR("Omni Light"), TTR("Spot Light"), TTR("Camera Angle Marker"), TTR("Scene Camera"), TTR("Crowd Zone"), TTR("Tile") };
+	const String headings[] = { TTR("Prop"), TTR("Sprite"), TTR("NPC"), TTR("Player Spawn"), TTR("Trigger"), TTR("Sun"), TTR("Omni Light"), TTR("Spot Light"), TTR("Camera Angle Marker"), TTR("Scene Camera"), TTR("Crowd Zone"), TTR("Tile"), String(), TTR("Reflection Probe") };
 	if (cls < 0) {
 		item_heading->set_text(TTR("Nothing selected"));
 	} else if (selection.size() > 1) {
@@ -2781,6 +2809,8 @@ void StudioScene3DEditor::_fill_fields() {
 		item_heading->set_text(item_heading->get_text() + "  [Locked]");
 	}
 	_update_preset_buttons(); // Apply and Overwrite need an open scene.
+	environment_panel->show_target(scene_open ? scene : Dictionary());
+	item_panel->show_target(_selected(), locked);
 	updating = false;
 }
 
@@ -3408,6 +3438,9 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	item_grid = memnew(GridContainer);
 	item_grid->set_columns(2);
 	inspector_box->add_child(StudioUI::frame(item_grid));
+	item_panel = memnew(StudioScene3DEnvPanel(StudioScene3DEnvPanel::ITEM));
+	item_panel->set_callbacks(callable_mp(this, &StudioScene3DEditor::_push_undo), callable_mp(this, &StudioScene3DEditor::_panel_changed));
+	inspector_box->add_child(item_panel);
 
 	// Phase 2: under a selected prop.
 	VBoxContainer *tools = memnew(VBoxContainer);
@@ -3477,7 +3510,12 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	environment_fold_button->set_visible(false);
 	environment_grid = memnew(GridContainer);
 	environment_grid->set_columns(2);
-	environment_frame = StudioUI::frame(environment_grid);
+	environment_panel = memnew(StudioScene3DEnvPanel(StudioScene3DEnvPanel::ENVIRONMENT));
+	environment_panel->set_callbacks(callable_mp(this, &StudioScene3DEditor::_push_undo), callable_mp(this, &StudioScene3DEditor::_panel_changed));
+	VBoxContainer *environment_body = memnew(VBoxContainer);
+	environment_body->add_child(environment_grid);
+	environment_body->add_child(environment_panel);
+	environment_frame = StudioUI::frame(environment_body);
 	environment_box->add_child(environment_frame);
 	dock_canvas->add_window("environment", TTR("Environment & Lighting"), environment_box, Rect2(0.7, 0.65, 0.3, 0.35), Size2(220, 100));
 
