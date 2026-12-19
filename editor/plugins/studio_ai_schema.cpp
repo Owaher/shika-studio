@@ -363,6 +363,20 @@ Dictionary _area_schema(const String &p_name, const Dictionary &p_defaults) {
 	Dictionary weather = fields["weather_preset"];
 	weather["enum"] = StudioWeather3D::get_presets();
 
+	// Phase 6A: read when present; loading never adds them.
+	const auto walk_key = [](Dictionary &r_target, const char *p_key, const char *p_type, const char *p_note) {
+		Dictionary field;
+		field["type"] = p_type;
+		field["required"] = false;
+		field["optional"] = true;
+		field["scope"] = "runtime";
+		field["note"] = p_note;
+		r_target[p_key] = field;
+	};
+	walk_key(fields, "ground_snap", "boolean", "NPCs, scripted moves and crowd passersby follow surfaces (steps of 0.45 m, slopes of 50 degrees). Omitted: false. New maps set true.");
+	walk_key(fields, "walk_slide", "boolean", "Free movement slides along angled walls. Omitted: false. New maps set true.");
+	walk_key(fields, "camera_bounds", "object", "{\"min\": [x, z], \"max\": [x, z]}: the point the camera follows the player at is held inside. Corners may be in any order; an axis with no width holds the camera there.");
+
 	Dictionary objects;
 	for (const char *kind : OBJECT_KINDS) {
 		Dictionary object_fields;
@@ -394,6 +408,15 @@ Dictionary _area_schema(const String &p_name, const Dictionary &p_defaults) {
 		}
 		if (String(kind) == "scatter_3d") {
 			_add_scatter_fields(object_fields);
+		}
+		if (String(kind) == "npc" || String(kind) == "crowd_zone_3d") {
+			walk_key(object_fields, "ground_snap", "boolean", "Overrides the area's ground_snap.");
+		}
+		if (String(kind) == "player_spawn" || String(kind) == "trigger_3d") {
+			const char *key = String(kind) == "player_spawn" ? "facing" : "arrival_facing";
+			walk_key(object_fields, key, "string", String(kind) == "player_spawn" ? "The player's starting direction. Omitted: unchanged." : "An exit with a door_id: the player's direction on arriving through it. Omitted: unchanged.");
+			Dictionary facing = object_fields[key];
+			facing["enum"] = String("down|up|left|right").split("|");
 		}
 		objects[kind] = object_fields;
 	}

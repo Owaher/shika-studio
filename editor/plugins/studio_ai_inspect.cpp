@@ -39,6 +39,7 @@
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_prop_shapes.h"
 #include "editor/plugins/studio_scene3d_builder.h"
+#include "editor/plugins/studio_walk_check.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/resources/material.h"
 #include "scene/resources/shader.h"
@@ -479,6 +480,73 @@ Dictionary _answer(const Dictionary &p_query, const Vector<Item> &p_items, const
 			result["in_bounds"] = inside;
 			result["walkable"] = inside && !probe.blocked && probe.has_ground;
 		}
+		return result;
+	}
+	if (type == "walk_path") {
+		Vector3 point;
+		if (!_read_point(p_query.get("from", Variant()), point) || p_query.get("moves", Variant()).get_type() != Variant::ARRAY) {
+			return refuse("\"from\" is [x, y, z] and \"moves\" a list of [x, z] steps.");
+		}
+		const Array moves = p_query["moves"];
+		if (moves.size() > 500) {
+			return refuse("At most 500 moves.");
+		}
+		const bool free_movement = String(p_scene.get("movement", "side")) == "free";
+		const bool slide = p_query.get("slide", StudioScene3D::walk_slide_enabled(p_scene)).booleanize() && free_movement;
+		const AABB bounds = StudioWalkCheck::walk_bounds(p_scene);
+		const auto blocked = [&](const Vector3 &p_at) { return StudioScene3D::probe_walk(p_solids, p_at, floor).blocked; };
+		Array path;
+		for (const Variant &value : moves) {
+			const Array pair = value.get_type() == Variant::ARRAY ? Array(value) : Array();
+			if (pair.size() != 2) {
+				return refuse("Each move is [x, z].");
+			}
+			const Vector3 step(double(pair[0]), 0, double(pair[1]));
+			const int count = CLAMP(int(Math::ceil(step.length() / StudioScene3D::WALK_SUBSTEP)), 1, 1000);
+			const Vector3 part = step / real_t(count);
+			for (int i = 0; i < count; i++) {
+				const Vector3 from = point;
+				const bool stuck = blocked(from);
+				const auto try_move = [&](const Vector3 &p_to) {
+					Vector3 to = p_to;
+					to.x = CLAMP(to.x, bounds.position.x, bounds.get_end().x);
+					if (free_movement) {
+						to.z = CLAMP(to.z, bounds.position.z, bounds.get_end().z);
+					}
+					if (to != point && (stuck || !blocked(to))) {
+						point = to;
+						return true;
+					}
+					return false;
+				};
+				if (!StudioScene3D::walk_substep(p_solids, from, part, slide, floor, try_move)) {
+					break;
+				}
+				const StudioScene3D::WalkProbe probe = StudioScene3D::probe_walk(p_solids, point, floor);
+				if (probe.has_ground) {
+					point.y = probe.ground; // Here a drop lands at once.
+				}
+			}
+			path.push_back(_xyz(point));
+		}
+		result["path"] = path;
+		return result;
+	}
+	if (type == "ground_walk") {
+		Vector3 from;
+		Vector3 to;
+		if (!_read_point(p_query.get("from", Variant()), from) || !_read_point(p_query.get("to", Variant()), to)) {
+			return refuse("\"from\" and \"to\" are [x, y, z].");
+		}
+		result["position"] = _xyz(StudioScene3D::ground_walk(p_solids, from, to, floor));
+		return result;
+	}
+	if (type == "camera_point") {
+		Vector3 point;
+		if (!_read_point(p_query.get("position", Variant()), point)) {
+			return refuse("\"position\" is [x, y, z].");
+		}
+		result["camera_point"] = _xyz(StudioScene3D::clamp_camera_point(p_scene, point));
 		return result;
 	}
 	return refuse(vformat("Unknown query type \"%s\".", type));

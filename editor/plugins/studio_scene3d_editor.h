@@ -427,6 +427,13 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 
 	// World and selection.
 	void _rebuild_world();
+	// Phase 6A.
+	int walk_overlay_flags = 0; // StudioWalkCheck::OverlayFlags; off so Side Scroll stays uncluttered.
+	ObjectID walk_overlay_world;
+	MenuButton *walk_view_button = nullptr;
+	void _refresh_walk_overlay();
+	void _walk_view_toggled(int p_flag);
+	bool _surface_point(const Point2 &p_pos, Vector3 &r_point) const;
 	void _move_world_nodes(); // Re-places the selected items' nodes without a rebuild.
 	Vector3 _weather_focus() const;
 	void _update_selection_box();

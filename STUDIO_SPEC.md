@@ -1257,3 +1257,25 @@ A Scene3D object of `"kind": "decal_3d"`: a box (`size`, 0.01..500) that project
 - No collision, support or sightline, and no part in automatic walk limits. `opacity` is 0 so builds before 3B draw nothing for it.
 - **Sprites:** decals skip cutouts, characters, blob shadows and balloons (render layer 20, Phase 5) unless the decal has `"affect_sprites": true`. The mask used is `cull_mask & ~524288`; the saved `cull_mask` is never rewritten.
 - **Renderer:** nothing is drawn with Compatibility (`RENDERER_UNSUPPORTED`). Texture filtering follows the project-wide decal filter setting, not the material settings.
+
+## Map traversal (Phase 6A)
+
+Every key is optional and absent means off. Loading, normalizing and saving never add them; only New 3D Map sets `ground_snap` and `walk_slide`.
+
+| Where | Key | Meaning |
+|---|---|---|
+| area | `ground_snap` (bool) | NPCs on entry, scripted moves and crowd passersby follow surfaces |
+| `npc`, `crowd_zone_3d` | `ground_snap` (bool) | overrides the area |
+| area | `walk_slide` (bool) | free movement slides along angled walls |
+| area | `camera_bounds` `{"min": [x, z], "max": [x, z]}` | the followed player point is clamped to it |
+| `player_spawn` | `facing` (`down`, `up`, `left`, `right`) | starting direction |
+| exit `trigger_3d` | `arrival_facing` (same values) | direction on arriving through its `door_id` |
+
+- **walk_slide:** a substep tries straight, then up to 3 projections along the blocking wall (stopping under 2 mm or when the motion turns back), then X, then Z. Side movement never slides.
+- **ground_snap:** feet move in substeps of 0.1 m and take the ground within the 0.45 m step; where there is none, the move's own height is used. A scripted move walks on X / Z and replaces the target's height with the ground on arrival; a move with no X / Z distance is the straight 3D move. Idle characters are not re-probed. Moving platforms do not carry anyone.
+- **camera_bounds:** corners in any order; an axis with no width holds the camera at that value; a malformed block is ignored. Only the player follow is limited: Camera Focus on another character is not.
+- **Shared code:** `StudioScene3D::walk_substep`, `walk_slide_motion`, `ground_walk`, `ground_step`, `clamp_camera_point` and their twins in `core/scene3d_builder.gd`.
+- **Editor (Walk View menu, all off by default):** walkable / blocked cells, triggers with door links (red: no such door), walk bounds, camera bounds, facing arrows. New items are placed on the surface under the pointer, else at `floor_height`.
+- **Reachability** (`studio_walk_check.cpp`, editor only): a flood fill from the Player Spawn on a 0.25 to 0.5 m grid, at most 62,500 columns and 90,000 nodes, over a window of 125 x 125 m around the spawn; levels closer than 0.2 m in one column are one. NPCs, locked doors, conditions and moving props are ignored, and narrow gaps can be missed, so results are warnings. A partial check reports nothing as unreachable.
+- **Validator codes:** `DOOR_TARGET_MISSING` (error), `INVALID_CAMERA_BOUNDS` (error), `DOOR_DUPLICATE_ID`, `DOOR_ARRIVAL_BLOCKED`, `EXIT_UNREACHABLE`, `NPC_UNREACHABLE` (NPCs with an event), `SPAWN_ENCLOSED` (under 2 m2, or 1.5 m in side movement), `NPC_OFF_GROUND`, `WALK_BOUNDS_SUSPECT`, `CAMERA_BOUNDS_DEGENERATE`, `INVALID_FACING`, `INVALID_TYPE`.
+- **inspect_scene_3d queries:** `walk_path` (`from`, `moves`, optional `slide`), `ground_walk` (`from`, `to`), `camera_point` (`position`).

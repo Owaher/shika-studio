@@ -1429,3 +1429,11 @@ Baseline on the pre-Phase-4 binary: everything passed except 4 checks in `ai_dec
 - Editor: inspector rows, "Affect Sprites" on the Decal panel, "3D Sprite" tab on the Characters page, billboard-aware click picking.
 - Tests: `runtime/tests/ai_sprites_test.gd`; `ai_decals_test.gd` now requires that decals skip sprites.
 - C++ needs a rebuild; its validator, schema and inspect checks are skipped on older editor builds.
+
+## Phase 6A: map traversal, validation and walk view (branch phase6-maps-traversal; C++ not compiled yet)
+
+- Optional `ground_snap`, `walk_slide`, `camera_bounds`, `facing`, `arrival_facing`; shared walk functions in both builders, used by Play and `game_runner.gd`.
+- Editor: inspector rows, Walk View overlay (off by default), surface placement. New `studio_walk_check.{h,cpp}`.
+- AI: schema keys, traversal validator codes, `walk_path` / `ground_walk` / `camera_point` inspect queries.
+- Tests: `runtime/tests/ai_maps_test.gd` and `ai_maps_baseline.gd`; 163 legacy walks recorded before the change replay identically.
+- Deferred to 6B: `terrain_3d` heightfield patches with basic raise / lower / smooth / flatten brushes. Not planned in Phase 6: moving platforms carrying the player.

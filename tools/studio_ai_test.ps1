@@ -12,6 +12,8 @@ param(
 	[string]$Godot,
 	# Legacy geometry recorded before a change to the builders (see runtime/tests/ai_geometry_test.gd).
 	[string]$Baseline,
+	# Walk paths recorded before Phase 6A (see runtime/tests/ai_maps_test.gd). Re-record it after editing maps.
+	[string]$WalkBaseline,
 	[switch]$SkipRender
 )
 
@@ -67,6 +69,12 @@ if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI decals test FAILED" }
 if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI vegetation test FAILED" }
 & $Godot --headless --path $scratch -s res://runtime/tests/ai_sprites_test.gd -- @captureArgs
 if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI sprites test FAILED" }
+
+if (-not $WalkBaseline) { $WalkBaseline = Join-Path $Project ".tmp\phase6a_walk_baseline.json" }
+$mapsArgs = @() + $captureArgs
+if (Test-Path -LiteralPath $WalkBaseline) { $mapsArgs += "--baseline=" + (Resolve-Path -LiteralPath $WalkBaseline).Path.Replace("\", "/") }
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_maps_test.gd -- @mapsArgs
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI maps test FAILED" }
 
 if (-not $Baseline) { $Baseline = Join-Path $Project ".tmp\phase3b_geometry_baseline.json" }
 $geometryArgs = @("--scratch")

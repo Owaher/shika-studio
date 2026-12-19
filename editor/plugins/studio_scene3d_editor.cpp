@@ -30,6 +30,7 @@
 #include "editor/plugins/studio_snap_choice.h"
 #include "editor/settings/editor_settings.h"
 #include "editor/plugins/studio_tiles_3d.h"
+#include "editor/plugins/studio_walk_check.h"
 #include "editor/plugins/studio_ui_fx.h"
 #include "editor/plugins/studio_dock_window.h"
 #include "editor/themes/editor_scale.h"
@@ -126,6 +127,12 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 0, "use_bounds", TTRC("Walk Bounds"), 3, 0, 0, 0, "", 0 },
 	{ 0, "bounds_min", TTRC("Bounds Min"), 6, -10000, 10000, 0.1, "", 0 },
 	{ 0, "bounds_max", TTRC("Bounds Max"), 6, -10000, 10000, 0.1, "", 0 },
+	// Phase 6A: written only when changed, so older files gain no keys.
+	{ 0, "ground_snap", TTRC("Ground Snap (NPCs)"), 3, 0, 0, 0, "", 0 },
+	{ 0, "walk_slide", TTRC("Slide Along Walls"), 3, 0, 0, 0, "", 0 },
+	{ 0, "camera_bounds_on", TTRC("Camera Bounds"), 3, 0, 0, 0, "", 0 },
+	{ 0, "camera_bounds_min", TTRC("Camera Min (X, Z)"), 10, -10000, 10000, 0.1, "", 0 },
+	{ 0, "camera_bounds_max", TTRC("Camera Max (X, Z)"), 10, -10000, 10000, 0.1, "", 0 },
 	{ 0, "mood_preset", TTRC("Mood Preset"), 9, 0, 0, 0, "mood", 0 },
 	{ 0, "atmo_blur", TTRC("Atmosphere Blur"), 1, 0, 1, 0.01, "", 0 },
 	{ 0, "atmo_heat", TTRC("Heat Shimmer"), 1, 0, 1, 0.01, "", 0 },
@@ -203,6 +210,9 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 3, "target_scene", TTRC("Target Scene"), 0, 0, 0, 0, "", CLS_BIT(CLS_TRIGGER) },
 	{ 3, "door_id", TTRC("Door ID"), 0, 0, 0, 0, "", CLS_BIT(CLS_TRIGGER) },
 	{ 3, "target_door", TTRC("Target Door"), 0, 0, 0, 0, "", CLS_BIT(CLS_TRIGGER) },
+	{ 3, "arrival_facing", TTRC("Arrival Facing (exits)"), 5, 0, 0, 0, ":Keep,down:Down,up:Up,left:Left,right:Right", CLS_BIT(CLS_TRIGGER) },
+	{ 3, "facing", TTRC("Facing"), 5, 0, 0, 0, ":Keep,down:Down,up:Up,left:Left,right:Right", CLS_BIT(CLS_SPAWN) },
+	{ 3, "ground_snap", TTRC("Ground Snap"), 5, 0, 0, 0, ":Area Setting,true:On,false:Off", CLS_BIT(CLS_NPC) | CLS_BIT(CLS_CROWD) },
 	{ 3, "target_position", TTRC("Target Position"), 6, -1000, 1000, 0.01, "", CLS_BIT(CLS_TRIGGER) },
 	{ 3, "attach_to", TTRC("Attach To (object ID)"), 0, 0, 0, 0, "", CLS_BIT(CLS_TRIGGER) },
 	{ 3, "locked", TTRC("Locked (exits)"), 3, 0, 0, 0, "", CLS_BIT(CLS_TRIGGER) },
@@ -384,14 +394,8 @@ String StudioScene3DEditor::_unique_object_id() const {
 
 // Where new items go: the ground point under the middle of the viewport, snapped to the grid.
 Vector3 StudioScene3DEditor::_placement_point() const {
-	const Point2 center = viewport->get_size() * 0.5;
-	const Vector3 origin = viewport->get_ray_origin(center);
-	const Vector3 dir = viewport->get_ray_direction(center);
-	Vector3 hit;
-	if (Plane(Vector3(0, 1, 0), 0).intersects_ray(origin, dir, &hit)) {
-		return Vector3(Math::snapped(hit.x, _grid()), 0, Math::snapped(hit.z, _grid()));
-	}
-	return Vector3();
+	Vector3 point;
+	return _surface_point(viewport->get_size() * 0.5, point) ? point : Vector3();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -839,6 +843,8 @@ void StudioScene3DEditor::_rebuild_world() {
 	}
 	viewport->set_prop(world);
 	viewport->set_environment_override(make_environment(scene));
+	walk_overlay_world = world->get_instance_id();
+	_refresh_walk_overlay();
 	_apply_outline_visibility();
 	_update_selection_box();
 	_apply_camera_mode();
@@ -846,6 +852,45 @@ void StudioScene3DEditor::_rebuild_world() {
 	weather_fx.attach(world);
 	weather_fx.update(0, _weather_focus());
 	weather_fx.set_weather(StudioWeather3D::scene_default(scene), 0);
+}
+
+// The optional walk view (everything off until ticked), replaced whole.
+void StudioScene3DEditor::_refresh_walk_overlay() {
+	Node3D *world = Object::cast_to<Node3D>(ObjectDB::get_instance(walk_overlay_world));
+	if (!world) {
+		return;
+	}
+	Node *old = world->get_node_or_null(NodePath("StudioWalkOverlay"));
+	if (old) {
+		world->remove_child(old);
+		memdelete(old);
+	}
+	if (walk_overlay_flags && scene_open) {
+		world->add_child(StudioWalkCheck::build_overlay(scene, walk_overlay_flags));
+	}
+}
+
+void StudioScene3DEditor::_walk_view_toggled(int p_flag) {
+	walk_overlay_flags ^= p_flag;
+	PopupMenu *popup = walk_view_button->get_popup();
+	popup->set_item_checked(popup->get_item_index(p_flag), (walk_overlay_flags & p_flag) != 0);
+	_refresh_walk_overlay();
+}
+
+// The walkable surface (or the floor) under a point of the view, snapped to the grid on X / Z.
+bool StudioScene3DEditor::_surface_point(const Point2 &p_pos, Vector3 &r_point) const {
+	const real_t floor_y = double(scene.get("floor_height", 0.0));
+	Vector<WalkSolid> solids;
+	collect_walk_solids(scene, solids);
+	Vector3 hit;
+	if (!StudioWalkCheck::raycast(solids, viewport->get_ray_origin(p_pos), viewport->get_ray_direction(p_pos), floor_y, hit)) {
+		return false;
+	}
+	r_point = Vector3(Math::snapped(hit.x, _grid()), hit.y, Math::snapped(hit.z, _grid()));
+	// Snapping can move off the surface that was clicked: stand on what is there.
+	const WalkProbe probe = probe_walk(solids, r_point, floor_y);
+	r_point.y = probe.has_ground ? probe.ground : floor_y;
+	return true;
 }
 
 void StudioScene3DEditor::_set_preview_wind(bool p_on) {
@@ -2170,13 +2215,8 @@ void StudioScene3DEditor::_floor_from_palette_pressed() {
 }
 
 Vector3 StudioScene3DEditor::_ground_point_at(const Point2 &p_pos) const {
-	const Vector3 origin = viewport->get_ray_origin(p_pos);
-	const Vector3 dir = viewport->get_ray_direction(p_pos);
-	Vector3 hit;
-	if (Plane(Vector3(0, 1, 0), 0).intersects_ray(origin, dir, &hit)) {
-		return Vector3(Math::snapped(hit.x, _grid()), 0, Math::snapped(hit.z, _grid()));
-	}
-	return _placement_point();
+	Vector3 point;
+	return _surface_point(p_pos, point) ? point : _placement_point();
 }
 
 Vector3 StudioScene3DEditor::_take_placement() {
@@ -2817,6 +2857,17 @@ void StudioScene3DEditor::_fill_fields() {
 		if (String(spec.key) == "ground_offset_px") {
 			field.row->set_tooltip_text(TTR("Texture pixels the art moves down. Positive sinks it (to close transparent padding under the feet); negative raises it."));
 		}
+		if (spec.target == T_SCENE && String(spec.key).begins_with("camera_bounds_")) {
+			const Dictionary bounds = info.get("camera_bounds", Dictionary());
+			const String key = spec.key;
+			value = key == "camera_bounds_on" ? Variant(info.has("camera_bounds")) : bounds.get(key == "camera_bounds_min" ? "min" : "max", Array());
+		}
+		if (is_item && String(spec.key) == "ground_snap") {
+			value = value.get_type() == Variant::NIL ? String() : String(value.booleanize() ? "true" : "false");
+		}
+		if (is_item && String(spec.key) == "target_door") {
+			field.row->set_tooltip_text(StudioWalkCheck::door_status(scene, info));
+		}
 		switch (spec.type) {
 			case F_TEXT:
 			case F_PATH:
@@ -2855,7 +2906,8 @@ void StudioScene3DEditor::_fill_fields() {
 			case F_VEC2: {
 				const Array pair = value.get_type() == Variant::ARRAY ? Array(value) : Array();
 				for (int axis = 0; axis < 2; axis++) {
-					static_cast<SpinBox *>(field.widgets[axis])->set_value_no_signal(axis < pair.size() ? double(pair[axis]) : 1.0);
+					const double unset = String(spec.key).begins_with("camera_bounds_") ? 0.0 : 1.0;
+					static_cast<SpinBox *>(field.widgets[axis])->set_value_no_signal(axis < pair.size() ? double(pair[axis]) : unset);
 				}
 			} break;
 		}
@@ -2920,6 +2972,34 @@ void StudioScene3DEditor::_write_field(int p_index, const Variant &p_value, int 
 			}
 			info["mood"] = mood;
 		}
+	} else if (spec.target == T_SCENE && String(spec.key).begins_with("camera_bounds_")) {
+		const String key = spec.key;
+		if (key == "camera_bounds_on" && !bool(p_value)) {
+			info.erase("camera_bounds");
+		} else {
+			// A new box starts as the walk bounds.
+			const AABB walk = StudioWalkCheck::walk_bounds(info);
+			Dictionary bounds = info.get("camera_bounds", Dictionary());
+			const char *names[2] = { "min", "max" };
+			const Vector3 corners[2] = { walk.position, walk.get_end() };
+			for (int i = 0; i < 2; i++) {
+				Array corner = Array(bounds.get(names[i], Array())).duplicate();
+				if (corner.size() != 2) {
+					corner.resize(2);
+					corner[0] = Math::snapped(double(corners[i].x), 0.1);
+					corner[1] = Math::snapped(double(corners[i].z), 0.1);
+				}
+				if (p_axis >= 0 && key == String("camera_bounds_") + names[i]) {
+					corner[p_axis] = p_value;
+				}
+				bounds[names[i]] = corner;
+			}
+			info["camera_bounds"] = bounds;
+		}
+	} else if (spec.target == T_ITEM && (String(spec.key) == "facing" || String(spec.key) == "arrival_facing" || String(spec.key) == "ground_snap") && String(p_value).is_empty()) {
+		info.erase(spec.key);
+	} else if (spec.target == T_ITEM && String(spec.key) == "ground_snap") {
+		info[spec.key] = String(p_value) == "true";
 	} else if (String(spec.key) == "condition_switch" && String(p_value).is_empty()) {
 		info.erase("condition_switch");
 		info.erase("condition_state");
@@ -2954,7 +3034,7 @@ void StudioScene3DEditor::_write_field(int p_index, const Variant &p_value, int 
 	}
 	const String key = spec.key;
 	editing_field = p_index; // _fill_fields() leaves this field's text (and caret) alone.
-	static const char *DATA_ONLY_KEYS[] = { "title", "music", "name", "id", "event_id", "attach_to", "door_id", "target_door", "target_scene", "display_name", "passable", "pool", "density", "behavior", "locked", "locked_message", "transition_video", "condition_switch", "condition_state", "mood_preset", "atmo_blur", "atmo_heat", "atmo_grain" };
+	static const char *DATA_ONLY_KEYS[] = { "title", "music", "name", "id", "event_id", "attach_to", "door_id", "target_door", "target_scene", "display_name", "passable", "pool", "density", "behavior", "locked", "locked_message", "transition_video", "condition_switch", "condition_state", "mood_preset", "atmo_blur", "atmo_heat", "atmo_grain", "arrival_facing", "ground_snap", "walk_slide", "camera_bounds_on", "camera_bounds_min", "camera_bounds_max" };
 	bool data_only = false;
 	for (const char *data_key : DATA_ONLY_KEYS) {
 		data_only = data_only || key == data_key;
@@ -2963,6 +3043,7 @@ void StudioScene3DEditor::_write_field(int p_index, const Variant &p_value, int 
 		// Text that doesn't change what the viewport shows: no world rebuild on every keystroke.
 		_sync_start();
 		_set_dirty(true);
+		_refresh_walk_overlay();
 		if (spec.target == T_ITEM && (key == "name" || key == "id")) {
 			_rebuild_tree();
 		}
@@ -3398,6 +3479,19 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	add_menu_button->get_popup()->connect("id_pressed", callable_mp(this, &StudioScene3DEditor::_menu_id_pressed));
 	add_menu_button->get_popup()->connect("about_to_popup", callable_mp(this, &StudioScene3DEditor::_take_placement)); // Clears a stale right-click point.
 	toolbar->add_child(add_menu_button);
+
+	walk_view_button = memnew(MenuButton);
+	walk_view_button->set_text(TTRC("Walk View"));
+	walk_view_button->set_tooltip_text(TTRC("Show where the player can walk, doors and triggers, bounds and facing. All off by default."));
+	PopupMenu *walk_popup = walk_view_button->get_popup();
+	walk_popup->add_check_item(TTRC("Walkable / Blocked"), StudioWalkCheck::OVERLAY_WALKABLE);
+	walk_popup->add_check_item(TTRC("Triggers and Door Links"), StudioWalkCheck::OVERLAY_TRIGGERS);
+	walk_popup->add_check_item(TTRC("Walk Bounds"), StudioWalkCheck::OVERLAY_BOUNDS);
+	walk_popup->add_check_item(TTRC("Camera Bounds"), StudioWalkCheck::OVERLAY_CAMERA_BOUNDS);
+	walk_popup->add_check_item(TTRC("Facing Arrows"), StudioWalkCheck::OVERLAY_FACING);
+	walk_popup->set_hide_on_checkable_item_selection(false);
+	walk_popup->connect("id_pressed", callable_mp(this, &StudioScene3DEditor::_walk_view_toggled));
+	toolbar->add_child(walk_view_button);
 	toolbar->add_child(memnew(VSeparator));
 
 	Ref<ButtonGroup> gizmo_group;

@@ -166,6 +166,7 @@ class StudioPlayPage : public HBoxContainer {
 		String visual_id; // Swap Character Sprite: the character drawn instead (empty: the actor's own ID).
 		String object_id; // 3D: the npc object bound now.
 		bool present = true; // 3D: false while no npc object of this actor passes its condition.
+		bool ground_snap = false; // 3D, Phase 6A: scripted moves follow the ground.
 		StudioScene3D::IdleRest rest; // Side Scroll: unmirrored idle after walking.
 	};
 
@@ -196,6 +197,8 @@ class StudioPlayPage : public HBoxContainer {
 		real_t alpha = 1;
 		real_t phase = 0;
 		bool leaving = false; // Fading out where it is.
+		bool ground_snap = false; // Phase 6A: its feet follow the ground.
+		Vector3 ground_at; // Where the ground was last followed to (scene space).
 		StudioScene3D::IdleRest rest;
 		MeshInstance3D *shadow = nullptr; // A child of world_3d_root (Character Shadows).
 	};
@@ -709,6 +712,9 @@ class StudioPlayPage : public HBoxContainer {
 	Vector3 player_target_3d; // A scripted `move` of the player.
 	real_t player_pixel_size = 0.01;
 	AABB walk_bounds_3d;
+	bool walk_slide_3d = false; // Phase 6A area keys, read on entry.
+	bool player_ground_snap_3d = false;
+	Vector3 _camera_point_3d(const String &p_who_key) const; // Who the camera tracks, inside camera_bounds.
 	Vector<StudioScene3D::WalkSolid> walk_solids_3d; // The solid props' parts, in world space.
 	int walk_static_count_3d = 0; // The first solids, which don't move; dynamic / pushable props follow, rebuilt each frame.
 	bool moving_props_3d = false; // The area has dynamic or pushable props (see STUDIO_SPEC.md, "Physics props").

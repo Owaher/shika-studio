@@ -127,3 +127,9 @@ A scene object `"kind": "decal_3d"` projects textures along its -Y inside its `s
 - Motion needs `environment.wind.enabled`; without it foliage is still. Backlight (`material.foliage.backlight_strength`, 0.5..1.2) shows with a low sun behind the leaves.
 - `inspect_scene_3d` reports `effective_wind` and each scatter's instance count, bounds and first transforms. `render_camera_marker` and `render_all_camera_angles` take `wind_time` to freeze the sway.
 - `validate_scene` reports `INVALID_SCATTER`, `INVALID_ENUM`, `SCATTER_VALUE_CLAMPED`, `SCATTER_DENSE`, `SCATTER_SHADOWS`, `SCATTER_SCENE_BUDGET`, `SCATTER_MISSING_PROP`, `SCATTER_UNSUPPORTED_PROP`, `SCATTER_MATERIAL_IGNORED`, `SCATTER_COMPATIBILITY`, `FOLIAGE_VALUE_CLAMPED` and `FOLIAGE_MODE_MISMATCH`.
+
+## Traversal (Phase 6A)
+
+- Optional keys: area `ground_snap`, `walk_slide`, `camera_bounds` `{"min": [x, z], "max": [x, z]}`; `npc` / `crowd_zone_3d` `ground_snap`; `player_spawn.facing`; exit `arrival_facing` (`down|up|left|right`). Don't add them to an existing area unless asked.
+- After placing doors, exits or NPCs, run `validate` and read the `DOOR_*`, `*_UNREACHABLE`, `SPAWN_ENCLOSED` and `NPC_OFF_GROUND` diagnostics. Reachability results are heuristics.
+- `inspect_scene_3d` answers `walk_path` `{"from": [x, y, z], "moves": [[x, z], ...]}` with where the player ends each move.

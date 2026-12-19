@@ -34,12 +34,14 @@
 
 #include "studio_ai.h"
 
+#include "studio_editor_plugin.h"
 #include "studio_problem_checker.h"
 #include "studio_foliage.h"
 #include "studio_material_presets.h"
 #include "studio_prop_builder.h"
 #include "studio_prop_shapes.h"
 #include "studio_scene3d_builder.h"
+#include "studio_walk_check.h"
 
 #include "core/config/project_settings.h"
 #include "core/io/file_access.h"
@@ -149,6 +151,137 @@ void _check_choice(Report &r_report, const Dictionary &p_item, const String &p_k
 	const String value = p_item.get(p_key, String());
 	if (!value.is_empty() && !p_choices.split("|").has(value)) {
 		r_report.add(false, "INVALID_ENUM", vformat("\"%s\" is \"%s\"; expected %s. It is ignored.", p_key, value, p_choices.replace("|", ", ")), p_object);
+	}
+}
+
+// Phase 6A.
+void _check_bool(Report &r_report, const Dictionary &p_item, const String &p_key, const String &p_object) {
+	if (p_item.has(p_key) && p_item[p_key].get_type() != Variant::BOOL) {
+		r_report.add(false, "INVALID_TYPE", vformat("\"%s\" must be true or false.", p_key), p_object);
+	}
+}
+
+void _check_facing(Report &r_report, const Dictionary &p_item, const String &p_key, const String &p_object) {
+	const Variant value = p_item.get(p_key, Variant());
+	if (value.get_type() != Variant::NIL && !StudioScene3D::is_facing(value) && !(value.get_type() == Variant::STRING && String(value).is_empty())) {
+		r_report.add(false, "INVALID_FACING", vformat("\"%s\" is \"%s\"; expected down, up, left or right. It is ignored.", p_key, String(value)), p_object);
+	}
+}
+
+// Doors, camera bounds and, from the Player Spawn, what can be walked to.
+void _check_traversal(Report &r_report, const Dictionary &p_raw, const Dictionary &p_scene, bool p_map, const Vector<StudioScene3D::WalkSolid> &p_solids) {
+	const real_t floor_height = p_scene["floor_height"];
+	_check_bool(r_report, p_raw, "ground_snap", String());
+	_check_bool(r_report, p_raw, "walk_slide", String());
+	if (p_raw.has("camera_bounds")) {
+		Vector2 low;
+		Vector2 high;
+		if (!StudioScene3D::read_camera_bounds(p_raw, low, high)) {
+			r_report.add(true, "INVALID_CAMERA_BOUNDS", "camera_bounds is {\"min\": [x, z], \"max\": [x, z]}. It is ignored.");
+		} else {
+			const Dictionary bounds = p_raw["camera_bounds"];
+			const Array a = bounds["min"];
+			const Array b = bounds["max"];
+			if (double(a[0]) >= double(b[0]) || double(a[1]) >= double(b[1])) {
+				r_report.add(false, "CAMERA_BOUNDS_DEGENERATE", "camera_bounds min isn't below max on X and Z. Reversed corners are swapped; an axis with no width holds the camera.");
+			}
+		}
+	}
+
+	const Array objects = p_scene.get("objects", Array());
+	HashSet<String> own_doors;
+	for (const Variant &value : objects) {
+		const Dictionary object = _dict(value);
+		const String door = object.get("door_id", String());
+		if (String(object.get("kind", "")) != "trigger_3d" || String(object.get("trigger_type", "")) != "exit" || door.is_empty()) {
+			continue;
+		}
+		if (own_doors.has(door)) {
+			r_report.add(false, "DOOR_DUPLICATE_ID", vformat("Two exits here are door %s; only the first is arrived at.", door), object.get("id", String()));
+		}
+		own_doors.insert(door);
+		const Vector3 size = StudioScene3D::get_vec3(object, "size", Vector3(1, 2, 1));
+		const Vector3 arrival = StudioScene3D::get_vec3(object, "position") - Vector3(0, size.y * 0.5, 0);
+		if (StudioScene3D::probe_walk(p_solids, arrival, floor_height).blocked) {
+			r_report.add(false, "DOOR_ARRIVAL_BLOCKED", vformat("Solid geometry is where the player arrives through door %s.", door), object.get("id", String()), true);
+		}
+	}
+	const Array areas = StudioDoors::list_areas();
+	const String own_kind = p_map ? "map" : "scene";
+	const String own_id = p_scene.get("id", String());
+	for (const Variant &value : objects) {
+		const Dictionary object = _dict(value);
+		if (String(object.get("kind", "")) != "trigger_3d" || String(object.get("trigger_type", "")) != "exit") {
+			continue;
+		}
+		const String id = object.get("id", String());
+		const String door = object.get("door_id", String());
+		const String target = object.get("target_door", String());
+		bool found = target.is_empty() || own_doors.has(target);
+		for (const Variant &entry_value : areas) {
+			const Dictionary entry = entry_value;
+			if (String(entry["kind"]) == own_kind && String(entry["id"]) == own_id) {
+				continue; // This area as saved: what is being validated replaces it.
+			}
+			const PackedStringArray doors = entry["doors"];
+			found = found || doors.has(target);
+			if (!door.is_empty() && doors.has(door)) {
+				r_report.add(false, "DOOR_DUPLICATE_ID", vformat("Door %s is also in %s %s.", door, String(entry["kind"]), String(entry["id"])), id);
+			}
+		}
+		if (!found) {
+			r_report.add(true, "DOOR_TARGET_MISSING", vformat("No scene or map has door %s.", target), id);
+		}
+	}
+
+	for (const Variant &value : objects) {
+		const Dictionary object = _dict(value);
+		if (String(object.get("kind", "")) != "npc") {
+			continue;
+		}
+		const Vector3 feet = StudioScene3D::get_vec3(object, "position");
+		const StudioScene3D::WalkProbe probe = StudioScene3D::probe_walk(p_solids, feet, floor_height);
+		const real_t gap = probe.has_ground ? feet.y - probe.ground : real_t(-1000);
+		const bool snapped = StudioScene3D::ground_snap_enabled(p_scene, object) && probe.has_ground && Math::abs(gap) <= StudioScene3D::WALK_STEP_HEIGHT;
+		if (Math::abs(gap) > real_t(0.1) && !snapped) {
+			r_report.add(false, "NPC_OFF_GROUND", !probe.has_ground ? String("This NPC stands under the floor.") : vformat("This NPC stands %.2f m %s the ground.", Math::abs(gap), gap > 0 ? "above" : "below"), object.get("id", String()), true);
+		}
+	}
+
+	const AABB walk = StudioWalkCheck::walk_bounds(p_scene);
+	if (walk.size.x > StudioWalkCheck::REACH_MAX_SIDE || walk.size.z > StudioWalkCheck::REACH_MAX_SIDE) {
+		r_report.add(false, "WALK_BOUNDS_SUSPECT", vformat("The walk limits are %.0f x %.0f m (a far or very large object widens automatic limits). Set Walk Bounds; path checks only cover the area around the spawn.", walk.size.x, walk.size.z), String(), true);
+	}
+	StudioWalkCheck::Reach reach;
+	StudioWalkCheck::flood(p_scene, p_solids, reach);
+	if (reach.truncated) {
+		return; // Only part of the area was checked: nothing is called unreachable.
+	}
+	const bool free_movement = String(p_scene.get("movement", "side")) == "free";
+	const real_t covered = reach.nodes.size() * reach.cell * (free_movement ? reach.cell : real_t(1));
+	if (covered < (free_movement ? real_t(2.0) : real_t(1.5))) {
+		r_report.add(false, "SPAWN_ENCLOSED", "The player can barely move from the Player Spawn.", String(), true);
+		return; // Everything else would be unreachable for the same reason.
+	}
+	const bool use_bounds = p_scene["use_bounds"];
+	for (const Variant &value : objects) {
+		const Dictionary object = _dict(value);
+		const String kind = object.get("kind", String());
+		const String id = object.get("id", String());
+		if (kind == "npc" && !String(object.get("event_id", "")).is_empty()) {
+			if (!StudioWalkCheck::reaches_point(reach, StudioScene3D::get_vec3(object, "position"), object.get("interact_radius", 1.2))) {
+				r_report.add(false, "NPC_UNREACHABLE", "The player can't walk within reach of this NPC from the spawn.", id, true);
+			}
+		} else if (kind == "trigger_3d" && String(object.get("trigger_type", "")) == "exit" && String(object.get("attach_to", "")).is_empty()) {
+			const Vector3 at = StudioScene3D::get_vec3(object, "position");
+			const Vector3 half = StudioScene3D::get_vec3(object, "size", Vector3(1, 2, 1)) * 0.5;
+			const bool outside = use_bounds && (at.x + half.x < walk.position.x || at.x - half.x > walk.get_end().x || at.z + half.z < walk.position.z || at.z - half.z > walk.get_end().z);
+			// An exit that only marks where a door arrives needn't be walked into.
+			const bool leads = !String(object.get("target_door", "")).is_empty() || !String(object.get("target_scene", "")).is_empty();
+			if (!outside && leads && !StudioWalkCheck::reaches_box(reach, object)) {
+				r_report.add(false, "EXIT_UNREACHABLE", "The player can't walk into this exit from the spawn.", id, true);
+			}
+		}
 	}
 }
 
@@ -589,7 +722,7 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 	const real_t floor_height = scene["floor_height"];
 	const String renderer = GLOBAL_GET("rendering/renderer/rendering_method");
 
-	_unknown_fields(r_report, p_raw, defaults, "atmo_blur,atmo_grain,atmo_heat,created,floor_texture,folder,folders,god_rays,mood,start", String(), "The area");
+	_unknown_fields(r_report, p_raw, defaults, "atmo_blur,atmo_grain,atmo_heat,created,floor_texture,folder,folders,god_rays,mood,start,ground_snap,walk_slide,camera_bounds", String(), "The area");
 	const Dictionary environment = _dict(p_raw.get("environment", Variant()));
 	Dictionary known_environment = Dictionary(defaults["environment"]).duplicate();
 	known_environment.merge(StudioScene3D::optional_environment());
@@ -670,7 +803,21 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 		} else if (kind == "decal_3d") {
 			known["affect_sprites"] = false;
 		}
-		_unknown_fields(r_report, raw, known, "folder_id,editor_locked,condition_switch,collision_override,prop,physics_mode,mass,friction,bounce,gravity_scale,push_impulse,media_type,media_hframes,media_vframes,media_frames,media_fps,media_loop,pixel_size", id, id);
+		String extra = "folder_id,editor_locked,condition_switch,collision_override,prop,physics_mode,mass,friction,bounce,gravity_scale,push_impulse,media_type,media_hframes,media_vframes,media_frames,media_fps,media_loop,pixel_size";
+		if (kind == "npc" || kind == "crowd_zone_3d") {
+			extra += ",ground_snap";
+			_check_bool(r_report, raw, "ground_snap", id);
+		} else if (kind == "player_spawn") {
+			extra += ",facing";
+			_check_facing(r_report, raw, "facing", id);
+		} else if (kind == "trigger_3d") {
+			extra += ",arrival_facing";
+			_check_facing(r_report, raw, "arrival_facing", id);
+		}
+		if (kind == "npc") {
+			_check_facing(r_report, raw, "facing", id);
+		}
+		_unknown_fields(r_report, raw, known, extra, id, id);
 		_check_vector(r_report, raw, "position", id);
 		_check_vector(r_report, raw, "rotation_deg", id);
 		_check_vector(r_report, raw, "scale", id);
@@ -807,7 +954,9 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 
 	_check_placement(r_report, placed, floor_height);
 
-	// Walkability: the spawn and each exit. Whether a path joins them isn't checked.
+	_check_traversal(r_report, p_raw, scene, p_map, solids);
+
+	// Walkability: the spawn and each exit against the bounds.
 	for (int index : spawns) {
 		const Dictionary object = objects[index];
 		const String id = object.get("id", String());

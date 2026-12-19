@@ -4559,6 +4559,8 @@ bool StudioPlayPage::_enter_area_3d(const String &p_kind, const String &p_id, co
 	free_movement = _get_string(area, "movement") == "free";
 	rpg_sheet_3d = StudioScene3D::uses_rpg_sheet(area); // Milestone 3 QoL: the Sprite Sheet setting.
 	walk_speed_3d = CLAMP(real_t(_get_float(area, "walk_speed", 4.2)), real_t(0.1), real_t(50.0));
+	walk_slide_3d = StudioScene3D::walk_slide_enabled(area);
+	player_ground_snap_3d = StudioScene3D::ground_snap_enabled(area);
 	object_start_3d.clear();
 	object_character_3d.clear();
 
@@ -4649,6 +4651,7 @@ bool StudioPlayPage::_enter_area_3d(const String &p_kind, const String &p_id, co
 
 	// Arrival: a door (an exit trigger with that door_id), else an exit's target_position, else the spawn.
 	Vector3 arrival = spawn;
+	Variant arrival_facing; // Phase 6A: the door's arrival_facing, or the Player Spawn's facing.
 	arrived_door = String();
 	bool found_door = false;
 	for (int i = 0; i < objects.size() && !p_door.is_empty() && !found_door; i++) {
@@ -4662,7 +4665,19 @@ bool StudioPlayPage::_enter_area_3d(const String &p_kind, const String &p_id, co
 			arrival = Vector3(door_position.x, door_position.y - door_size.y * 0.5, door_position.z); // The box's floor.
 			arrived_door = p_door; // It can't fire until the player steps out of it.
 			found_door = true;
+			arrival_facing = object.get("arrival_facing", Variant());
 		}
+	}
+	if (!found_door && !(p_door.is_empty() && has_pending_position_3d)) {
+		for (int i = 0; i < objects.size(); i++) {
+			if (objects[i].get_type() == Variant::DICTIONARY && _get_string(Dictionary(objects[i]), "kind") == "player_spawn") {
+				arrival_facing = Dictionary(objects[i]).get("facing", Variant());
+				break;
+			}
+		}
+	}
+	if (StudioScene3D::is_facing(arrival_facing)) {
+		facing = String(arrival_facing);
 	}
 	if (!p_door.is_empty() && !found_door) {
 		_log(vformat(TTR("No door %s in %s; using the Player Spawn."), p_door, p_id), LOG_ERROR);
@@ -4707,7 +4722,7 @@ bool StudioPlayPage::_enter_area_3d(const String &p_kind, const String &p_id, co
 	resume_follow = false;
 	shake_time = 0;
 	if (camera_follows_player) {
-		shot.position = player_position_3d + camera_follow_offset;
+		shot.position = _camera_point_3d("player") + camera_follow_offset;
 		director.cut(shot);
 		director.set_follow(true, "player", camera_follow_offset, FOLLOW_SMOOTHING_3D);
 	} else {
@@ -4894,7 +4909,7 @@ bool StudioPlayPage::_try_step_3d(const Vector3 &p_step) {
 			}
 			return false;
 		};
-		if (!try_move(from + part) && !try_move(from + Vector3(part.x, 0, 0)) && !try_move(from + Vector3(0, 0, part.z))) {
+		if (!StudioScene3D::walk_substep(walk_solids_3d, from, part, walk_slide_3d && free_movement, floor_height_3d, try_move)) {
 			break;
 		}
 		_follow_ground_3d();
@@ -5118,7 +5133,7 @@ void StudioPlayPage::_take_exit_3d(const Dictionary &p_exit) {
 
 void StudioPlayPage::_update_actors_3d(double p_delta) {
 	const real_t dt = real_t(p_delta);
-	const auto step_toward = [&](Vector3 &r_feet, const Vector3 &p_target, real_t p_speed, String &r_facing) {
+	const auto step_toward = [&](Vector3 &r_feet, Vector3 &p_target, real_t p_speed, String &r_facing, bool p_grounded) {
 		const Vector3 offset = p_target - r_feet;
 		if (offset.length() > 0.01) {
 			if (free_movement && Math::abs(offset.z) > Math::abs(offset.x)) {
@@ -5127,15 +5142,18 @@ void StudioPlayPage::_update_actors_3d(double p_delta) {
 				r_facing = offset.x < 0 ? "left" : "right";
 			}
 		}
+		if (p_grounded) {
+			return StudioScene3D::ground_step(walk_solids_3d, floor_height_3d, r_feet, p_target, p_speed, dt);
+		}
 		r_feet = r_feet.move_toward(p_target, p_speed * dt);
 		return r_feet.distance_to(p_target) < 0.01;
 	};
-	if (player_scripted && step_toward(player_position_3d, player_target_3d, player_speed, facing)) {
+	if (player_scripted && step_toward(player_position_3d, player_target_3d, player_speed, facing, player_ground_snap_3d)) {
 		player_position_3d = player_target_3d;
 		player_scripted = false;
 	}
 	for (KeyValue<String, Actor> &E : actors) {
-		if (E.value.moving && step_toward(E.value.feet_3d, E.value.target_3d, E.value.speed, E.value.facing)) {
+		if (E.value.moving && step_toward(E.value.feet_3d, E.value.target_3d, E.value.speed, E.value.facing, E.value.ground_snap)) {
 			E.value.feet_3d = E.value.target_3d;
 			E.value.moving = false;
 		}
@@ -5152,7 +5170,7 @@ void StudioPlayPage::_update_camera_3d(double p_delta) {
 		director.set_follow(true, resume_follow_target, resume_follow_offset, resume_follow_smoothing);
 	}
 	const String target = director.get_tracked_target();
-	director.update(real_t(p_delta), director.is_tracking() ? _who_position_3d(target) : Vector3());
+	director.update(real_t(p_delta), director.is_tracking() ? _camera_point_3d(target) : Vector3());
 	const StudioCameraDirector::Shot &shot = director.get_shot();
 	Transform3D view = shot.get_transform();
 	if (shake_time > 0) {
@@ -5306,6 +5324,12 @@ void StudioPlayPage::_apply_sprite_frame(Sprite3D *p_sprite, const String &p_cha
 	StudioScene3D::anchor_sprite(p_sprite, region.size.y); // Feet at the node's origin.
 }
 
+Vector3 StudioPlayPage::_camera_point_3d(const String &p_who_key) const {
+	const Vector3 at = _who_position_3d(p_who_key);
+	// camera_bounds limits following the player; a camera told to focus on someone else still does.
+	return p_who_key == "player" ? StudioScene3D::clamp_camera_point(area, at) : at;
+}
+
 Vector3 StudioPlayPage::_who_position_3d(const String &p_who_key) const {
 	if (p_who_key != "player") {
 		const Actor *actor = actors.getptr(p_who_key);
@@ -5327,7 +5351,7 @@ void StudioPlayPage::_camera_zoom_3d(real_t p_factor, real_t p_seconds) {
 // where the player is now; following the player resumes when the scene's Camera Follows Player is on.
 void StudioPlayPage::_camera_reset_3d(real_t p_seconds) {
 	StudioCameraDirector::Shot shot = StudioCameraDirector::scene_camera_shot(area);
-	shot.position = player_position_3d + camera_follow_offset;
+	shot.position = _camera_point_3d("player") + camera_follow_offset;
 	resume_follow = false;
 	director.slide(shot, p_seconds, StudioCameraDirector::EASE_IN_OUT);
 	if (camera_follows_player) {
@@ -5338,7 +5362,7 @@ void StudioPlayPage::_camera_reset_3d(real_t p_seconds) {
 
 void StudioPlayPage::_camera_focus_3d(const String &p_who_key) {
 	resume_follow = false;
-	director.set_follow(true, p_who_key, director.get_shot().position - _who_position_3d(p_who_key), FOLLOW_SMOOTHING_3D);
+	director.set_follow(true, p_who_key, director.get_shot().position - _camera_point_3d(p_who_key), FOLLOW_SMOOTHING_3D);
 	_log(vformat(TTR("Camera focus: %s"), p_who_key), LOG_FX);
 }
 
@@ -5613,6 +5637,10 @@ void StudioPlayPage::_refresh_npc_bindings_3d() {
 		const Dictionary object = objects[npc.index];
 		actor.object_id = npc.object_id;
 		actor.feet_3d = StudioScene3D::get_vec3(object, "position");
+		actor.ground_snap = StudioScene3D::ground_snap_enabled(area, object);
+		if (actor.ground_snap) {
+			actor.feet_3d = StudioScene3D::ground_walk(walk_solids_3d, actor.feet_3d, actor.feet_3d, floor_height_3d);
+		}
 		actor.target_3d = actor.feet_3d;
 		actor.moving = false;
 		actor.facing = StudioScene3D::sheet_facing(object, rpg_sheet_3d);
@@ -6177,6 +6205,12 @@ bool StudioPlayPage::_make_walker_3d(Walker3D &r_walker, int p_zone, const Dicti
 		r_walker.alpha = 0.01;
 	}
 	r_walker.facing = side > 0 ? "left" : "right";
+	r_walker.ground_snap = StudioScene3D::ground_snap_enabled(area, p_object);
+	if (r_walker.ground_snap) {
+		// From the lane's start, so one that begins halfway up stairs stands on them.
+		const Vector3 from = StudioScene3D::item_transform(p_object).xform(start);
+		r_walker.ground_at = StudioScene3D::ground_walk(walk_solids_3d, from, from, floor_height_3d);
+	}
 
 	r_walker.sprite = memnew(Sprite3D);
 	r_walker.sprite->set_pixel_size(real_t(0.01) * real_t(Math::random(_get_float(preset, "scale_min", 1.0), _get_float(preset, "scale_max", 1.0))));
@@ -6205,7 +6239,13 @@ void StudioPlayPage::_apply_walker_3d(Walker3D &r_walker, const Transform3D &p_z
 	r_walker.sprite->set_flip_h(mirror);
 	const real_t shown = CLAMP(r_walker.alpha, real_t(0), real_t(1)) * r_walker.opacity;
 	r_walker.sprite->set_modulate(Color(r_walker.tint, shown));
-	const Vector3 feet = p_zone.xform(r_walker.feet);
+	Vector3 feet = p_zone.xform(r_walker.feet);
+	if (r_walker.ground_snap) {
+		if (feet.x != r_walker.ground_at.x || feet.z != r_walker.ground_at.z) {
+			r_walker.ground_at = StudioScene3D::ground_walk(walk_solids_3d, r_walker.ground_at, feet, floor_height_3d);
+		}
+		feet.y = r_walker.ground_at.y;
+	}
 	StudioScene3D::anchor_sprite(r_walker.sprite, region.size.y, feet);
 	// Discard would hide a walker fading in or out, so it blends until opaque.
 	const SpriteBase3D::AlphaCutMode cut = shown >= 0.99 ? SpriteBase3D::ALPHA_CUT_DISCARD : SpriteBase3D::ALPHA_CUT_DISABLED;
@@ -6445,7 +6485,7 @@ void StudioPlayPage::_load_slot_pressed(int p_slot) {
 			director.restore(camera_3d);
 		} else if (camera_follows_player) {
 			StudioCameraDirector::Shot shot = director.get_shot();
-			shot.position = player_position_3d + camera_follow_offset;
+			shot.position = _camera_point_3d("player") + camera_follow_offset;
 			director.cut(shot);
 			director.set_follow(true, "player", camera_follow_offset, FOLLOW_SMOOTHING_3D);
 		}

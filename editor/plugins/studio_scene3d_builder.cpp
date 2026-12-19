@@ -485,6 +485,9 @@ Dictionary StudioScene3D::default_scene(const String &p_id, const String &p_titl
 Dictionary StudioScene3D::default_map(const String &p_id, const String &p_title) {
 	Dictionary map = default_scene(p_id, p_title);
 	map["movement"] = "free";
+	// Phase 6A: new maps only. Loading never adds these, so existing files walk as before.
+	map["ground_snap"] = true;
+	map["walk_slide"] = true;
 	Dictionary camera = map["camera"];
 	camera["position"] = _vec_array(Vector3(0, 12, 10));
 	camera["rotation_deg"] = _vec_array(Vector3(-50, 0, 0));
@@ -1558,6 +1561,143 @@ StudioScene3D::WalkProbe StudioScene3D::probe_walk(const Vector<WalkSolid> &p_so
 		}
 	}
 	return probe;
+}
+
+bool StudioScene3D::ground_snap_enabled(const Dictionary &p_scene, const Dictionary &p_object) {
+	if (p_object.has("ground_snap")) {
+		return p_object["ground_snap"].booleanize();
+	}
+	return p_scene.get("ground_snap", false).booleanize();
+}
+
+bool StudioScene3D::walk_slide_enabled(const Dictionary &p_scene) {
+	return p_scene.get("walk_slide", false).booleanize();
+}
+
+Vector3 StudioScene3D::walk_slide_motion(const Vector<WalkSolid> &p_solids, const Vector3 &p_from, const Vector3 &p_motion, real_t p_floor) {
+	const Vector3 to = p_from + p_motion;
+	const real_t reach = WALK_FOOT_RADIUS - real_t(0.0001);
+	const real_t walkable = Math::cos(Math::deg_to_rad(WALK_MAX_SLOPE_DEGREES)) - real_t(0.0001);
+	bool found = false;
+	real_t best = 0;
+	Vector3 wall;
+	for (const WalkSolid &solid : p_solids) {
+		const Vector3 low = solid.bounds.position;
+		const Vector3 high = solid.bounds.get_end();
+		if (low.x >= to.x + reach || high.x <= to.x - reach || low.z >= to.z + reach || high.z <= to.z - reach) {
+			continue;
+		}
+		Vector<WalkSolid> one;
+		one.push_back(solid);
+		if (!probe_walk(one, to, real_t(-1e6)).blocked) {
+			continue;
+		}
+		for (const WalkFace &face : solid.faces) {
+			if (Math::abs(face.normal.y) >= walkable) {
+				continue;
+			}
+			Vector3 out(face.normal.x, 0, face.normal.z);
+			const real_t length = out.length();
+			if (length < real_t(0.001)) {
+				continue;
+			}
+			out /= length;
+			if (p_motion.dot(out) >= real_t(-0.000001)) {
+				continue;
+			}
+			// How far the footprint still is in front of this face: the largest is the one being approached.
+			const Vector3 on = face.points[0];
+			const real_t gap = (p_from.x - on.x) * out.x + (p_from.z - on.z) * out.z - reach * (Math::abs(out.x) + Math::abs(out.z));
+			if (!found || gap > best) {
+				found = true;
+				best = gap;
+				wall = out;
+			}
+		}
+	}
+	if (!found) {
+		return Vector3();
+	}
+	const Vector3 along = p_motion - wall * p_motion.dot(wall);
+	if (along.length() < WALK_MIN_SLIDE) {
+		return Vector3();
+	}
+	return along + wall * real_t(0.0002); // Just clear of the wall, so rounding doesn't block it again.
+}
+
+Vector3 StudioScene3D::ground_walk(const Vector<WalkSolid> &p_solids, const Vector3 &p_from, const Vector3 &p_to, real_t p_floor) {
+	const Vector2 flat(p_to.x - p_from.x, p_to.z - p_from.z);
+	const int count = CLAMP(int(Math::ceil(flat.length() / WALK_SUBSTEP)), 1, 256);
+	real_t height = p_from.y;
+	for (int i = 1; i <= count; i++) {
+		const real_t at = real_t(i) / real_t(count);
+		const Vector3 point(p_from.x + flat.x * at, height, p_from.z + flat.y * at);
+		const WalkProbe probe = probe_walk(p_solids, point, p_floor);
+		height = probe.has_ground && probe.ground >= height - WALK_STEP_HEIGHT - real_t(0.001) ? probe.ground : p_to.y;
+	}
+	return Vector3(p_to.x, height, p_to.z);
+}
+
+bool StudioScene3D::ground_step(const Vector<WalkSolid> &p_solids, real_t p_floor, Vector3 &r_feet, Vector3 &r_target, real_t p_speed, real_t p_delta) {
+	const Vector2 flat(r_target.x - r_feet.x, r_target.z - r_feet.z);
+	if (flat.length() <= real_t(0.01)) {
+		r_feet = r_feet.move_toward(r_target, p_speed * p_delta);
+		return r_feet.distance_to(r_target) < real_t(0.01);
+	}
+	Vector3 next = r_feet.move_toward(Vector3(r_target.x, r_feet.y, r_target.z), p_speed * p_delta);
+	next.y = Math::move_toward(r_feet.y, r_target.y, p_speed * p_delta);
+	r_feet = ground_walk(p_solids, r_feet, next, p_floor);
+	if (Vector2(r_target.x - r_feet.x, r_target.z - r_feet.z).length() >= real_t(0.01)) {
+		return false;
+	}
+	r_target.y = r_feet.y;
+	return true;
+}
+
+bool StudioScene3D::read_camera_bounds(const Dictionary &p_scene, Vector2 &r_low, Vector2 &r_high) {
+	const Variant value = p_scene.get("camera_bounds", Variant());
+	if (value.get_type() != Variant::DICTIONARY) {
+		return false;
+	}
+	const Dictionary bounds = value;
+	Vector2 corners[2];
+	const char *keys[2] = { "min", "max" };
+	for (int i = 0; i < 2; i++) {
+		const Variant corner = bounds.get(keys[i], Variant());
+		if (corner.get_type() != Variant::ARRAY) {
+			return false;
+		}
+		const Array numbers = corner;
+		if (numbers.size() != 2) {
+			return false;
+		}
+		for (int axis = 0; axis < 2; axis++) {
+			if (numbers[axis].get_type() != Variant::INT && numbers[axis].get_type() != Variant::FLOAT) {
+				return false;
+			}
+			corners[i][axis] = double(numbers[axis]);
+		}
+	}
+	r_low = corners[0].min(corners[1]);
+	r_high = corners[0].max(corners[1]);
+	return true;
+}
+
+Vector3 StudioScene3D::clamp_camera_point(const Dictionary &p_scene, const Vector3 &p_point) {
+	Vector2 low;
+	Vector2 high;
+	if (!read_camera_bounds(p_scene, low, high)) {
+		return p_point;
+	}
+	return Vector3(CLAMP(p_point.x, low.x, high.x), p_point.y, CLAMP(p_point.z, low.y, high.y));
+}
+
+bool StudioScene3D::is_facing(const Variant &p_value) {
+	if (p_value.get_type() != Variant::STRING) {
+		return false;
+	}
+	const String facing = p_value;
+	return facing == "down" || facing == "up" || facing == "left" || facing == "right";
 }
 
 // ---------------------------------------------------------------------------------------------
