@@ -214,6 +214,9 @@ bool StudioEventPreviewer::get_view_shot(StudioCameraDirector::Shot &r_shot) con
 
 void StudioEventPreviewer::_log(const String &p_text) {
 	log_lines.push_back(p_text);
+	if (automating) {
+		automation_log.push_back(p_text);
+	}
 	while (log_lines.size() > MAX_LOG_LINES) {
 		log_lines.remove_at(0);
 	}
@@ -1176,4 +1179,92 @@ StudioEventPreviewer::StudioEventPreviewer() {
 	set_process(false);
 	_update_buttons();
 	_update_time_label();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Automation.
+
+bool StudioEventPreviewer::is_previewed_command(const String &p_cmd) {
+	// Keep beside _exec(): the commands it handles. Branch heads are reported separately.
+	static const char *HANDLED[] = { "if", "choice", "random_branch", "else", "when", "end", "comment", "stop",
+		"camera_move", "camera_zoom_3d", "camera_follow", "camera_zoom", "camera_reset", "weather_3d", "set_speed",
+		"set_movement_3d", "wait", "fade", "emote", "dialogue", "bubble", "set_character", "move", "set_position",
+		"visibility", "transform_prop" };
+	for (const char *handled : HANDLED) {
+		if (p_cmd == handled) {
+			return true;
+		}
+	}
+	return StudioScreenLayer::is_screen_command(p_cmd);
+}
+
+bool StudioEventPreviewer::automation_start(const String &p_scene_id, const Array &p_commands) {
+	automating = true;
+	automation_log.clear();
+	scene_id = p_scene_id;
+	world_dirty = true;
+	_reset_run(0);
+	if (scene.is_empty()) {
+		return false;
+	}
+	screen_layer->preload_images("res://events");
+	run_commands = p_commands.duplicate(true);
+	play_state = PLAY_RUNNING;
+	_run_until_wait();
+	set_process(false);
+	return true;
+}
+
+void StudioEventPreviewer::automation_step(real_t p_delta, real_t p_dialogue_seconds) {
+	if (dialogue_index >= 0) {
+		dialogue_time = MIN(dialogue_time, p_dialogue_seconds);
+	}
+	if (play_state == PLAY_RUNNING) {
+		_tick(p_delta);
+	} else {
+		_update_motion(p_delta);
+	}
+	if (!scene.is_empty()) {
+		weather_fx.update(p_delta, _weather_focus());
+	}
+	set_process(false);
+}
+
+Dictionary StudioEventPreviewer::automation_state(const PackedStringArray &p_object_ids) const {
+	const auto xyz = [](const Vector3 &p_value) {
+		Array result;
+		result.push_back(Math::snapped(p_value.x, real_t(0.001)));
+		result.push_back(Math::snapped(p_value.y, real_t(0.001)));
+		result.push_back(Math::snapped(p_value.z, real_t(0.001)));
+		return result;
+	};
+	const StudioCameraDirector::Shot &shot = director.get_shot();
+	Dictionary camera;
+	camera["position"] = xyz(shot.position);
+	camera["rotation_deg"] = xyz(shot.rotation_deg);
+	camera["fov"] = Math::snapped(shot.fov, real_t(0.001));
+	Dictionary objects;
+	for (const String &id : p_object_ids) {
+		if (id == "player") { // The player, wherever the event has walked them (the spawn's node).
+			Dictionary entry;
+			entry["position"] = xyz(_target_position("player"));
+			entry["visible"] = true;
+			objects[id] = entry;
+			continue;
+		}
+		const Node3D *node = world ? StudioScene3D::find_object_node(world, id) : nullptr;
+		if (node) {
+			Dictionary entry;
+			entry["position"] = xyz(node->get_position());
+			entry["visible"] = node->is_visible();
+			objects[id] = entry;
+		}
+	}
+	Dictionary state;
+	state["command_index"] = last_index;
+	state["camera"] = camera;
+	state["objects"] = objects;
+	state["fade"] = Math::snapped(fade_amount, real_t(0.001));
+	state["dialogue"] = dialogue_index >= 0;
+	return state;
 }

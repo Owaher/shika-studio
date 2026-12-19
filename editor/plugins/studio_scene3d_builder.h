@@ -64,6 +64,14 @@ Dictionary default_object(const String &p_kind);
 Dictionary default_light(const String &p_type);
 // A new scene's "environment": colours, ambient light, and the fog, sky and glow blocks (all off).
 Dictionary default_environment();
+// The limits normalize() holds numbers to, by field path ("environment.glow.intensity"). The schema tools
+// (StudioAI) read the same table.
+struct NumberRange {
+	const char *path;
+	double min;
+	double max;
+};
+const NumberRange *get_number_ranges(int &r_count);
 Dictionary default_marker(const String &p_id, const Transform3D &p_from, real_t p_fov);
 
 Vector3 get_vec3(const Dictionary &p_dict, const String &p_key, const Vector3 &p_default = Vector3());

@@ -1377,3 +1377,26 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - New `studio_split_dialog.{h,cpp}`; Prop Library multi-select Delete and Manage / Delete by Source GLB.
 - Smoke test: `_check_prop_cache()`.
 - Next: compile (scons), run `smoke_cli.gd` on a scratch copy of the RM project, then try: opening and dragging in a big scene, right-click in docked and floating panels, backtick, F5 / F6, and Split GLB on a large pack (whole-pack click, filters, more than 50 saved, bulk delete).
+
+## AI tools, Phase 1 Milestone 1A (C++ not compiled yet)
+- New `studio_ai.{h,cpp}`, `studio_ai_schema.cpp`, `studio_ai_catalog.cpp`, `studio_ai_validate.cpp`; `StudioAI` registered in `register_editor_types.cpp`.
+- Hooks: `StudioScene3D::get_number_ranges()` (now used by `normalize()`), `StudioEventsPage::get_command_schema()`, `StudioProblemChecker::scan_area()`.
+- Game project: `addons/studio_ai/` (enabled), `runtime/tools/ai/studio_cli.gd`, `runtime/tests/ai_test.gd`. Studio repo: `tools/studio_ai_test.ps1`. See STUDIO_SPEC.md, "AI tools".
+- Checked without compiling: the new GDScript parses; smoke test 232 checks, 0 failed; runtime clamps match the range table; the glTF bounds method matches all 11 model blueprints (checked in a Python port).
+- Fixes after the first build: scripts call `StudioAI`'s static methods (`ClassDB.class_call_static`), since a `-s` run can't instantiate an editor class; the test script finds the editor under PowerShell 5.1; tile sizes are checked as two numbers (needs a rebuild).
+- Next: compile (scons), run `tools\studio_ai_test.ps1`, then `studio_cli.gd -- write_schemas` to create `data/ai/`.
+
+## Phase 1B: targeted asset refresh and visual capture
+
+- New: `studio_ai_import.cpp` (import jobs), `studio_ai_render.cpp` (render jobs); game side `runtime/tools/ai/capture.gd`, `render_area.gd`, `runtime/tests/ai_capture_test.gd`; `render_snapshot.gd` is now a wrapper that fails loudly.
+- `import_status` can verify checksums; validation reports `asset_problems` and checks the floor texture; material limits in the schema are read from the builder.
+- Exports leave out the AI addon, tools, tests and `data/ai`.
+- Next: compile (scons), run `tools\studio_ai_test.ps1`, rerun `write_schemas`, check the import job and MCP tools in the editor.
+
+## Phase 1C: inspection, event preview, live reload (C++ not compiled yet)
+
+- New: `studio_ai_inspect.cpp`, `studio_ai_preview.cpp`, `studio_ai_reload.cpp`, `AI_GUIDE.md`; game side `runtime/tools/ai/preview_run.gd`, `runtime/tests/ai_inspect_test.gd`, `ai_preview_test.gd`, `ai_reload_test.gd`.
+- Hooks: `StudioEventPreviewer` automation, `StudioScene3DEditor` disk stamp / conflict prompt / `reload_live()`, `StudioEditorPlugin::ai_reload()`.
+- Checked without compiling: the new GDScript parses; `preview_run.gd` played a fixture event twice with the same trace, captured it, and refused to run outside its sandbox.
+- Next: compile (scons), run `tools\studio_ai_test.ps1`, rerun `write_schemas`, try the save conflict prompt and the MCP tools in the editor.
+- After the first build: `get_job_status` reported `UNKNOWN_JOB` when a poll landed while the job process was replacing its status file; a job with a request file now reads as running (needs a rebuild). Check in `ai_preview_test.gd`.

@@ -1,0 +1,436 @@
+/**************************************************************************/
+/*  studio_ai_schema.cpp                                                  */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+// Schemas are generated from the definitions the Studio itself uses: the default_*() functions give the
+// fields, types and defaults; StudioScene3D::get_number_ranges() the limits normalize() applies; the Event
+// Manager's table the event commands. Only what none of those can say (enums, units, renderer needs) is
+// listed here.
+
+#include "studio_ai.h"
+
+#include "studio_events_page.h"
+#include "studio_prop_builder.h"
+#include "studio_scene3d_builder.h"
+#include "studio_weather_3d.h"
+
+#include "core/config/engine.h"
+#include "core/config/project_settings.h"
+#include "core/io/dir_access.h"
+#include "core/io/file_access.h"
+#include "core/io/json.h"
+#include "core/os/os.h"
+
+namespace {
+
+const char *OBJECT_KINDS[] = { "prop_3d", "tile_3d", "sprite_2d", "npc", "player_spawn", "trigger_3d", "crowd_zone_3d" };
+const char *LIGHT_TYPES[] = { "directional", "omni", "spot" };
+const char *SCHEMA_NAMES[] = { "engine_capabilities", "scene", "map", "prop", "material", "environment", "event_commands" };
+
+struct Extra {
+	const char *path;
+	const char *choices; // "a|b|c" or "".
+	const char *unit;
+	const char *depends_on; // A field that must be on, or "".
+	const char *renderer; // "" for every renderer.
+};
+
+const Extra EXTRAS[] = {
+	{ "movement", "side|free", "", "", "" },
+	{ "sprite_sheet", "auto|side|rpg", "", "", "" },
+	{ "walk_speed", "", "m/s", "", "" },
+	{ "floor_height", "", "m", "", "" },
+	{ "environment.tonemap_mode", "linear|filmic|aces|agx", "", "", "" },
+	{ "environment.fog.mode", "exponential|linear", "", "environment.fog.enabled", "" },
+	{ "environment.fog.start", "", "m", "environment.fog.enabled", "" },
+	{ "environment.fog.end", "", "m", "environment.fog.enabled", "" },
+	{ "environment.ssao.radius", "", "m", "environment.ssao.enabled", "forward_plus" },
+	{ "environment.ssao.intensity", "", "", "environment.ssao.enabled", "forward_plus" },
+	{ "environment.ssil.radius", "", "m", "environment.ssil.enabled", "forward_plus" },
+	{ "environment.ssil.intensity", "", "", "environment.ssil.enabled", "forward_plus" },
+	{ "environment.sky_radiance", "", "", "environment.sky.enabled", "" },
+	{ "camera.fov", "", "deg", "", "" },
+	{ "position", "", "m", "", "" },
+	{ "rotation_deg", "", "deg", "", "" },
+	{ "trigger_type", "event|exit", "", "", "" },
+	{ "activation", "touch|action", "", "", "" },
+	{ "behavior", "pass_through|stroll_pause", "", "", "" },
+	{ "orientation", "floor|wall", "", "", "" },
+	{ "facing", "down|up|left|right", "", "", "" },
+	{ "pivot_preset", "bottom_center|center|back_center", "", "", "" },
+	{ "physics_mode", "static|dynamic|pushable", "", "", "" },
+};
+
+const Extra *_extra(const String &p_path) {
+	for (const Extra &extra : EXTRAS) {
+		if (p_path == extra.path) {
+			return &extra;
+		}
+	}
+	return nullptr;
+}
+
+String _type_name(const Variant &p_value) {
+	switch (p_value.get_type()) {
+		case Variant::BOOL:
+			return "boolean";
+		case Variant::INT:
+			return "integer";
+		case Variant::FLOAT:
+			return "number";
+		case Variant::STRING:
+			return String(p_value).begins_with("#") ? "color" : "string";
+		case Variant::ARRAY:
+			return "array";
+		case Variant::DICTIONARY:
+			return "object";
+		default:
+			return "any";
+	}
+}
+
+// One field per leaf of p_defaults, keyed "a.b.c". p_prefix is the key prefix, p_match the path the
+// range and extra tables are keyed by (the same, except for object and light fields).
+void _add_fields(Dictionary &r_fields, const Dictionary &p_defaults, const String &p_prefix, const String &p_match, const String &p_scope) {
+	int range_count = 0;
+	const StudioScene3D::NumberRange *ranges = StudioScene3D::get_number_ranges(range_count);
+	const Array keys = p_defaults.keys();
+	for (const Variant &key_value : keys) {
+		const String key = key_value;
+		const Variant value = p_defaults[key_value];
+		const String path = p_prefix + key;
+		const String match = p_match + key;
+		if (value.get_type() == Variant::DICTIONARY) {
+			_add_fields(r_fields, value, path + ".", match + ".", p_scope);
+			continue;
+		}
+		Dictionary field;
+		field["type"] = _type_name(value);
+		field["default"] = value;
+		field["required"] = false; // normalize() fills every missing key.
+		field["scope"] = p_scope;
+		for (int i = 0; i < range_count; i++) {
+			if (match == ranges[i].path) {
+				field["type"] = "number";
+				field["min"] = ranges[i].min;
+				field["max"] = ranges[i].max;
+			}
+		}
+		if (const Extra *extra = _extra(match)) {
+			if (extra->choices[0]) {
+				field["enum"] = String(extra->choices).split("|");
+			}
+			if (extra->unit[0]) {
+				field["unit"] = extra->unit;
+			}
+			if (extra->depends_on[0]) {
+				Array depends;
+				depends.push_back(extra->depends_on);
+				field["depends_on"] = depends;
+			}
+			if (extra->renderer[0]) {
+				Array renderers;
+				renderers.push_back(extra->renderer);
+				field["renderer"] = renderers;
+			}
+		}
+		r_fields[path] = field;
+	}
+}
+
+void _set_range(Dictionary &r_fields, const String &p_path, double p_min, double p_max) {
+	if (!r_fields.has(p_path)) {
+		return;
+	}
+	Dictionary field = r_fields[p_path];
+	field["min"] = p_min;
+	field["max"] = p_max;
+}
+
+Dictionary _schema(const String &p_name, const Dictionary &p_fields) {
+	Dictionary schema;
+	schema["ok"] = true;
+	schema["schema_version"] = StudioAI::SCHEMA_VERSION;
+	schema["name"] = p_name;
+	schema["fields"] = p_fields;
+	return schema;
+}
+
+// The ranges normalize() applies to a material, read by running values far outside them through it.
+void _add_material_ranges(Dictionary &r_fields, const String &p_prefix) {
+	for (const String &key : String("roughness,metallic,alpha,normal_scale").split(",")) {
+		double limits[2];
+		for (int side = 0; side < 2; side++) {
+			Dictionary material;
+			material[key] = side == 0 ? -1e9 : 1e9;
+			Dictionary part = StudioPropBuilder::default_part("box", "Box");
+			part["material"] = material;
+			Array parts;
+			parts.push_back(part);
+			Dictionary prop;
+			prop["parts"] = parts;
+			const Array normalized = StudioPropBuilder::normalize(prop)["parts"];
+			limits[side] = Dictionary(Dictionary(normalized[0])["material"])[key];
+		}
+		_set_range(r_fields, p_prefix + key, limits[0], limits[1]);
+	}
+}
+
+Dictionary _area_schema(const String &p_name, const Dictionary &p_defaults) {
+	Dictionary top = p_defaults.duplicate(true);
+	top.erase("lights");
+	top.erase("objects");
+	Dictionary fields;
+	_add_fields(fields, top, String(), String(), "runtime");
+	Dictionary schema = _schema(p_name, fields);
+
+	Dictionary weather = fields["weather_preset"];
+	weather["enum"] = StudioWeather3D::get_presets();
+
+	Dictionary objects;
+	for (const char *kind : OBJECT_KINDS) {
+		Dictionary object_fields;
+		_add_fields(object_fields, StudioScene3D::default_object(kind), String(), String(), "runtime");
+		objects[kind] = object_fields;
+	}
+	schema["objects"] = objects;
+
+	Dictionary lights;
+	for (const char *type : LIGHT_TYPES) {
+		Dictionary light_fields;
+		_add_fields(light_fields, StudioScene3D::default_light(type), String(), String(), "runtime");
+		_set_range(light_fields, "shadow_blur", 0.0, 10.0);
+		_set_range(light_fields, "ray_opacity", 0.0, 1.0);
+		lights[type] = light_fields;
+	}
+	schema["lights"] = lights;
+
+	Dictionary marker_fields;
+	_add_fields(marker_fields, StudioScene3D::default_marker("marker", Transform3D(), 30.0), String(), String(), "runtime");
+	_set_range(marker_fields, "fov", 1.0, 179.0);
+	schema["camera_marker"] = marker_fields;
+
+	Dictionary optional;
+	optional["folder_id"] = "Editor grouping (scope: editor).";
+	optional["editor_locked"] = "Locks selection in the editor (scope: editor).";
+	optional["condition_switch"] = "npc / trigger_3d: present only while this switch is on.";
+	optional["prop"] = "prop_3d: an inline prop used instead of prop_id.";
+	optional["physics_mode"] = "prop_3d: overrides the prop's physics (also mass, friction, bounce, gravity_scale, push_impulse).";
+	optional["media_type"] = "sprite_2d sheet animation: also media_hframes, media_vframes, media_frames, media_fps, media_loop.";
+	schema["optional_object_fields"] = optional;
+
+	Dictionary example = p_defaults.duplicate(true);
+	example["id"] = String("example_") + p_name;
+	Array objects_example;
+	Dictionary spawn = StudioScene3D::default_object("player_spawn");
+	spawn["id"] = "player";
+	objects_example.push_back(spawn);
+	example["objects"] = objects_example;
+	Array examples;
+	examples.push_back(example);
+	schema["examples"] = examples;
+	return schema;
+}
+
+Dictionary _prop_schema() {
+	Dictionary empty;
+	empty["parts"] = Array();
+	Dictionary top = StudioPropBuilder::normalize(empty);
+	top.erase("parts");
+	Dictionary fields;
+	_add_fields(fields, top, String(), String(), "runtime");
+	_set_range(fields, "opacity", 0.0, 1.0);
+	Dictionary schema = _schema("prop", fields);
+
+	Dictionary parts;
+	for (const String &shape : StudioPropBuilder::get_shapes()) {
+		Dictionary part_fields;
+		_add_fields(part_fields, StudioPropBuilder::default_part(shape, shape.capitalize()), String(), String(), "runtime");
+		_set_range(part_fields, "opacity", 0.0, 1.0);
+		_add_material_ranges(part_fields, "material.");
+		parts[shape] = part_fields;
+	}
+	schema["parts"] = parts;
+
+	Dictionary light_fields;
+	_add_fields(light_fields, StudioPropBuilder::default_light("spot", "Light"), String(), String(), "runtime");
+	_set_range(light_fields, "spot_angle", 1.0, 89.0);
+	_set_range(light_fields, "ray_opacity", 0.0, 1.0);
+	_set_range(light_fields, "shadow_blur", 0.0, 10.0);
+	schema["prop_light"] = light_fields;
+
+	Dictionary physics_fields;
+	_add_fields(physics_fields, StudioPropBuilder::physics_defaults(), String(), String(), "runtime");
+	schema["physics"] = physics_fields;
+
+	Dictionary model;
+	model["model_path"] = "A .glb / .gltf under res://. A model prop has parts: [].";
+	model["node_path"] = "Optional: one node inside the model (see get_asset_catalog, type glb_node).";
+	model["base_scale"] = "[x, y, z]";
+	model["collision_mode"] = "auto | custom (with collision_size, collision_offset).";
+	model["tint"] = "#rrggbb";
+	schema["model_fields"] = model;
+
+	Dictionary example;
+	example["id"] = "example_crate";
+	example["name"] = "Example Crate";
+	Array example_parts;
+	example_parts.push_back(StudioPropBuilder::default_part("box", "Box"));
+	example["parts"] = example_parts;
+	Array examples;
+	examples.push_back(StudioPropBuilder::normalize(example));
+	schema["examples"] = examples;
+	return schema;
+}
+
+Array _strings(const char *const *p_items, int p_count) {
+	Array result;
+	for (int i = 0; i < p_count; i++) {
+		result.push_back(p_items[i]);
+	}
+	return result;
+}
+
+} // namespace
+
+PackedStringArray StudioAI::get_schema_names() {
+	PackedStringArray names;
+	for (const char *name : SCHEMA_NAMES) {
+		names.push_back(name);
+	}
+	return names;
+}
+
+Dictionary StudioAI::get_engine_capabilities() {
+	Dictionary result;
+	result["ok"] = true;
+	result["schema_version"] = SCHEMA_VERSION;
+	const Dictionary version = Engine::get_singleton()->get_version_info();
+	result["engine_version"] = version.get("string", String());
+
+	Dictionary renderer;
+	renderer["project_method"] = GLOBAL_GET("rendering/renderer/rendering_method");
+	renderer["active_method"] = OS::get_singleton()->get_current_rendering_method();
+	renderer["active_driver"] = OS::get_singleton()->get_current_rendering_driver_name();
+	renderer["note"] = "A headless run has no real renderer: active values then say nothing about the game.";
+	result["renderer"] = renderer;
+
+	Dictionary features;
+	features["object_kinds"] = _strings(OBJECT_KINDS, int(std::size(OBJECT_KINDS)));
+	features["light_types"] = _strings(LIGHT_TYPES, int(std::size(LIGHT_TYPES)));
+	features["primitive_shapes"] = StudioPropBuilder::get_shapes();
+	features["pivot_presets"] = StudioPropBuilder::get_pivot_presets();
+	features["physics_modes"] = StudioPropBuilder::get_physics_modes();
+	features["weather_presets"] = StudioWeather3D::get_presets();
+	const Dictionary events = get_schema("event_commands");
+	features["event_commands"] = Dictionary(events["commands"]).keys();
+	features["model_formats"] = String("glb,gltf").split(",");
+	result["features"] = features;
+
+	Dictionary renderer_dependent;
+	renderer_dependent["environment.ssao"] = "forward_plus";
+	renderer_dependent["environment.ssil"] = "forward_plus";
+	result["renderer_dependent"] = renderer_dependent;
+
+	result["tools"] = list_tools();
+	result["planned_tools"] = PackedStringArray();
+	result["editor_only"] = true;
+	return result;
+}
+
+Dictionary StudioAI::get_schema(const String &p_name) {
+	if (p_name == "engine_capabilities") {
+		return get_engine_capabilities();
+	}
+	if (p_name == "scene") {
+		return _area_schema(p_name, StudioScene3D::default_scene("example", "Example"));
+	}
+	if (p_name == "map") {
+		return _area_schema(p_name, StudioScene3D::default_map("example", "Example"));
+	}
+	if (p_name == "prop") {
+		return _prop_schema();
+	}
+	if (p_name == "material") {
+		Dictionary fields;
+		_add_fields(fields, StudioPropBuilder::default_material(), String(), String(), "runtime");
+		_add_material_ranges(fields, String());
+		return _schema(p_name, fields);
+	}
+	if (p_name == "environment") {
+		Dictionary wrapper;
+		wrapper["environment"] = StudioScene3D::default_environment();
+		Dictionary fields;
+		_add_fields(fields, wrapper, String(), String(), "runtime");
+		return _schema(p_name, fields);
+	}
+	if (p_name == "event_commands") {
+		Dictionary schema;
+		schema["ok"] = true;
+		schema["schema_version"] = SCHEMA_VERSION;
+		schema["name"] = p_name;
+		schema["commands"] = StudioEventsPage::get_command_schema();
+		schema["block_rows"] = "if / choice / random_branch blocks close with {\"cmd\": \"end\"}; else and when rows divide them.";
+		return schema;
+	}
+	Dictionary result;
+	result["ok"] = false;
+	result["error"] = vformat("Unknown schema \"%s\". One of: %s.", p_name, String(", ").join(get_schema_names()));
+	return result;
+}
+
+Dictionary StudioAI::write_schemas(const String &p_folder) {
+	Dictionary result;
+	result["ok"] = false;
+	if (!p_folder.begins_with("res://") || p_folder.contains("..")) {
+		result["error"] = "The folder must be inside res://.";
+		return result;
+	}
+	DirAccess::make_dir_recursive_absolute(p_folder);
+	PackedStringArray written;
+	for (const String &name : get_schema_names()) {
+		const String file_name = (name == "scene" || name == "map" || name == "prop" || name == "material" || name == "environment") ? name + "_schema.json" : name + ".json";
+		const String path = p_folder.path_join(file_name);
+		Dictionary schema = get_schema(name);
+		if (name == "engine_capabilities") {
+			schema.erase("renderer"); // Depends on the run, so it would churn the file.
+		}
+		schema.erase("ok");
+		Ref<FileAccess> file = FileAccess::open(path, FileAccess::WRITE);
+		if (file.is_null()) {
+			result["error"] = vformat("Can't write %s.", path);
+			return result;
+		}
+		file->store_string(JSON::stringify(schema, "\t", false) + "\n");
+		written.push_back(path);
+	}
+	result["ok"] = true;
+	result["written"] = written;
+	return result;
+}

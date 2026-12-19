@@ -1170,3 +1170,30 @@ New keys, all optional so older files load as before. C++ is `StudioScene3D` / `
 ## Status
 
 Draft for review. Items here are decisions from the worksheet. Open items are not decided.
+
+## AI tools
+
+Editor-only tools for AI authoring: `StudioAI` (`editor/plugins/studio_ai*.{h,cpp}`). Every tool takes and returns a Dictionary; `ok: false` with `error` means the call failed. They never change project sources. The only writes are caches in `res://.godot/studio_ai`, `write_schemas` and `get_texture_catalog` with `write`.
+
+- Tools: `get_engine_capabilities`, `get_scene_schema`, `get_map_schema`, `get_prop_schema`, `get_schema` (name: scene, map, prop, material, environment, event_commands), `write_schemas` (folder, default `res://data/ai`), `get_asset_catalog`, `get_texture_catalog`, `validate_scene`, `validate_map`, `validate_prop`.
+- Through MCP: the project addon `addons/studio_ai` registers them with Godot AI (the editor must be open).
+- Command line: `godot --headless --path <project> -s res://runtime/tools/ai/studio_cli.gd -- <tool> [key=value ...] [--out=<file>]`; `list_tools` lists them. Exit 0 done, 1 failed, 2 validation errors.
+- Schemas come from the `default_*()` functions, `StudioScene3D::get_number_ranges()` (the limits `normalize()` applies) and the Event Manager's tables (`StudioEventsPage::get_command_schema()`). Enums, units and renderer needs are listed in `studio_ai_schema.cpp`; prop and material limits there repeat `StudioPropBuilder`'s clamps.
+- Asset catalog: props, unwrapped models and (with `include_nodes` or `type=glb_node`) every node inside them. Models are read from the glTF JSON, never instantiated. `approximate` marks skinned, quantized or renamed nodes. Thumbnails aren't made yet. `limit` is 100 by default, 500 at most.
+- Validation: the Problem Checker's findings for that file, plus (3D areas) unknown fields, transforms, markers, asset import state, spawn and exit placement, floating, sunken and coincident objects, and light counts. Heuristic findings are warnings. Path reachability isn't checked. 2D areas get the Problem Checker's checks only.
+- Tests: `.\tools\studio_ai_test.ps1 -Project "<game project>"` runs the smoke test and `runtime/tests/ai_test.gd` on a scratch copy.
+- Exporting a game: exclude `addons/studio_ai/*` and `runtime/tools/ai/*` in the export preset.
+
+Import and capture (1B):
+- `import_assets` / `refresh_assets {paths, force}` import only the listed files (and a glTF's own textures and buffers), verify each against the importer's checksum, and drop only their catalog entries. In the editor it is a job that reimports one file per tick (each file still blocks while it imports). Without the editor it runs Godot's `--import`, which rescans the project; don't do that while the editor has the project open.
+- `render_camera_marker` / `render_all_camera_angles` start `runtime/tools/ai/render_area.gd` in a windowed off-screen process and write images, `contact_sheet.png` and `diagnostics.json` under `res://.tmp/review/<area>/`. A missing, unimported or stale referenced asset refuses the render (`STALE_ASSETS`). Headless, blank and unreadable images fail. UI and the screen overlay are not captured.
+- `get_job_status` / `cancel_job {job_id}` follow a job. `runtime/tools/render_snapshot.gd` is a wrapper over `runtime/tools/ai/capture.gd`.
+- `get_asset_catalog` re-hashes unchanged files only with `verify_checksums: true`.
+
+Inspection, preview and reload (1C; how to use them: AI_GUIDE.md):
+- `inspect_scene_3d` builds the area with `StudioScene3D::build()` and answers support, visible, region, sightline, walkable and floor queries with the builder's own bounds and walk solids. Boxes, not meshes; frustums are 16:9. 50 items a page, 200 at most.
+- `preview_event` `backend: "game"` runs `runtime/tools/ai/preview_run.gd`: the real runner off-screen at a fixed 60 fps, started like a loaded save, without the area's triggers. `user://` is redirected to a temporary folder through `APPDATA` / `LOCALAPPDATA` / `XDG_DATA_HOME`, checked by the child before anything runs, and removed when the job ends. `backend: "studio"` drives a hidden `StudioEventPreviewer` (trace only). `parity_gaps` comes from `StudioEventPreviewer::is_previewed_command()`: keep it beside `_exec()`.
+- `reload_scene_live` calls `StudioScene3DEditor::reload_live()`. `safe` refuses over unsaved edits (`CONFLICT`); `take_disk` puts the editor's version on the undo stack; `keep_mine` keeps it. Selection (by ID) and the view camera stay. Nothing polls.
+- Saving a scene or map that changed on disk since it was opened or saved asks: Overwrite, Reload from Disk or Cancel. Save All reports it as not saved.
+- Prop files are no longer hashed by the catalog; `verify_checksums` reads them again. Models and textures are still checked.
+- Tests: `ai_inspect_test.gd`, `ai_preview_test.gd` and `ai_reload_test.gd` (in the headless editor, through a throwaway plugin) are part of `tools/studio_ai_test.ps1`.
