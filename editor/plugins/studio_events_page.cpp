@@ -44,6 +44,7 @@
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/plugins/studio_event_previewer.h"
+#include "editor/plugins/studio_video_render_dialog.h"
 #include "editor/plugins/studio_folder_tree.h"
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc::list_pools() for Set Ambience Crowd.
 #include "editor/plugins/studio_prop_motion.h"
@@ -3181,6 +3182,14 @@ void StudioEventsPage::_preview_auto_pressed() {
 	_set_status(TTR("No 3D scene or map has a trigger that runs this event. Pick a Preview Scene by hand."));
 }
 
+void StudioEventsPage::_render_video_pressed() {
+	if (!event_open) {
+		_set_status(TTR("Open an event first."));
+		return;
+	}
+	video_dialog->open_for(_get_string(event, "id"));
+}
+
 void StudioEventsPage::_previewer_toggled(bool p_pressed) {
 	previewer_window->set_visible(p_pressed);
 	if (p_pressed) {
@@ -3446,6 +3455,13 @@ StudioEventsPage::StudioEventsPage() {
 	previewer_toggle->set_tooltip_text(TTRC("Show the Event Previewer: play this event in its Preview Scene with the 3D camera, movement and dialogue."));
 	previewer_toggle->connect(SceneStringName(toggled), callable_mp(this, &StudioEventsPage::_previewer_toggled));
 	preview_row->add_child(previewer_toggle);
+	Button *video_button = memnew(Button);
+	video_button->set_text(TTRC("Render Video..."));
+	video_button->set_tooltip_text(TTRC("Render this event in the game to PNG frames and an .ogv video."));
+	video_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEventsPage::_render_video_pressed));
+	preview_row->add_child(video_button);
+	video_dialog = memnew(StudioVideoRenderDialog);
+	add_child(video_dialog);
 	// Auto-Save: on by default, remembered per project.
 	if (EditorSettings::get_singleton()) {
 		autosave_enabled = bool(EditorSettings::get_singleton()->get_project_metadata("studio_events", "auto_save", true));

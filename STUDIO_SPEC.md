@@ -861,6 +861,33 @@ Story camera guides (resolved 2026-11-28, Stage 4D Part 1)
 - Crafting and trading beyond shops
 - Blur and other heavy effects on low-spec machines
 
+## Pixel-art sprites in 3D areas (Phase 5)
+
+Code: `StudioScene3D` (`sprite_settings`, `configure_sprite`, `anchor_sprite`) and `studio_sprite_outline.*`; twins `runtime/core/scene3d_builder.gd` and `runtime/core/sprite_outline.gd`. Every key is optional and none is added to existing files.
+
+- **Render layer:** sprites, blob shadows and balloons are on layer 20 (`524288`) only. Cameras, lights and probes include it by default.
+- **Object keys** (`sprite_2d`, `npc`, `player_spawn`), also allowed in a `characters.json` record's `sprite3d` block (the object wins):
+
+| Key | Default | Values |
+|---|---|---|
+| `shaded`, `cast_shadow`, `double_sided` | true | bool |
+| `mipmaps` | false | bool (Nearest only; the texture must be imported with mipmaps) |
+| `alpha_cut` | `discard` | `discard`, `opaque_prepass`, `disabled` |
+| `alpha_threshold` | 0.5 | 0..1 |
+| `render_priority` | 0 | -128..127 (see-through sprites only) |
+| `sorting_offset` | 0 | -1000..1000 (see-through sprites only) |
+| `ground_offset_px` | 0 | -512..512 texture pixels; **positive moves the art down** (closes padding under the feet), negative raises it |
+| `billboard_pivot` | `center` | `center`, `feet` (an `enabled` billboard turns about its feet) |
+| `highlight` | `none` | `none`, `hover` (pointer over an NPC), `interact` (player within `interact_radius`), `always` |
+| `highlight_color` | `#ffe66dff` | RGBA |
+
+- **Opacity:** below 1 a sprite blends (`alpha_cut` disabled); back at 1 it gets its configured `alpha_cut`.
+- **Outline:** a `material_overlay` on the sprite painting transparent texels next to opaque ones inside the current frame. Art touching a frame's edge is not outlined there; leave 1 px of padding.
+- **Interactables:** an `npc` with a `texture_path` and no `character_id`.
+- **Validator:** `INVALID_SPRITE`, `SPRITE_VALUE_CLAMPED`, `SPRITE_HIGHLIGHT_IGNORED`, `SPRITE_TEXTURE_VRAM_COMPRESSED`, `SPRITE_MIPMAPS_MISSING` (`.import` files are only read).
+- **Deferred:** per-sprite fog exemption (Sprite3D has no such flag; it needs a custom material). Fog, SSAO and DOF apply to sprites as to any geometry; `shaded: false` keeps lights from pushing a sprite over the glow threshold.
+- **Compatibility renderer:** no decals there; check the outline and glow by eye.
+
 ## Out of scope for v0.1
 
 - Combat and battle system (minigames only, later)
@@ -922,9 +949,29 @@ Story camera guides (resolved 2026-11-28, Stage 4D Part 1)
 
 - 3D scenes and maps: the environment has `sky` (`enabled`, `top_color`, `horizon_color`, `ground_color`, `energy`: a ProceduralSkyMaterial gradient that replaces the flat `background_color`) and `glow` (`enabled`, `intensity`, `strength`, `bloom`, `hdr_threshold`), both off by default, so older files look the same. Ambient light is always `ambient_color`. Fog is the existing `fog` block (`enabled` false, `mode` `"exponential"`, `color` `#8a8f9a`, `density` 0.02, `start` 8, `end` 40). The Studio viewport, Play tab, Event Previewer and runtime (`runtime/core/scene3d_builder.gd`) build them alike.
 - The top of **Environment & Lighting** has a **Lighting Preset** dropdown and **Apply**: it copies the preset's background, ambient light, fog, sky and glow into the scene, and its sun angle, colour, energy and shadows onto the first directional light (adding a Sun if there's none). It's one undo step, and saved with the scene; the scene doesn't remember the preset.
-- Built-in presets come first and can't be changed: Daylight Clear, Golden Hour, Overcast / Foggy, Moonlit Night and Indoor Warm.
+- Built-in presets come first and can't be changed: Daylight Clear, Golden Hour, Overcast / Foggy, Moonlit Night, Indoor Warm, Overcast Rain, Fluorescent Interior and Dramatic Interior.
+- A preset that lacks the newer blocks (`ambient_source`, `reflected_light_source`, `ssr`, `sdfgi`, `volumetric_fog`, `adjustments`, the fog extras, `camera.dof`) leaves the scene's own values alone. Tick **Reset effects the preset doesn't define** before Apply to clear them.
 - **Save Current as Preset...**, **Overwrite**, **Rename...** and **Delete...** (the last three for the project's own presets only) write `res://data/lighting_presets.json` at once: `{ "schema_version": 1, "presets": [ { "id", "name", "environment": { "background_color", "ambient_color", "ambient_energy", "fog": {...}, "sky": {...}, "glow": {...} }, "sun": { "rotation_deg", "color", "energy", "shadow_enabled" } } ] }`. The ID is made from the name (lowercase) and never changes; a preset saved from a scene without a directional light has no `sun`. If the file isn't valid JSON, its presets aren't listed and nothing is written over it.
 - Code: `editor/plugins/studio_lighting_presets.{h,cpp}` (namespace `StudioLightingPresets`: `list()`, `find()`, `is_builtin()`, `capture()`, `apply()`, `load_user()`, `write_user()`, `make_id()`); the preset bar lives in the 3D editor's inspector. Presets are editor-only: the runtime only reads what Apply wrote into the scene.
+
+### Lighting, reflections, atmosphere and depth of field
+
+Every key is optional; a file without it looks as before, and the Studio writes it only once you change it. All heavy effects are off by default and need Forward+. C++ (`StudioScene3D`) and `runtime/core/scene3d_builder.gd` build them alike.
+
+- `environment.ambient_source`: `background`, `disabled`, `color` or `sky`. `environment.reflected_light_source`: `background`, `disabled` or `sky`. Omitted keeps the older behaviour (`sky_radiance`).
+- `environment.fog`: `sky_affect`, `height`, `height_density`, `depth_curve` (linear mode only), `sun_scatter`, `aerial_perspective`.
+- `environment.ssr`: `{enabled, max_steps, fade_in, fade_out, depth_tolerance}`. `environment.sdfgi`: `{enabled, cascades, min_cell_size, use_occlusion, energy}`.
+- `environment.volumetric_fog`: `{enabled, density, albedo, emission, emission_energy, anisotropy, length, ambient_inject, sky_affect, detail_spread}`.
+- `environment.adjustments`: `{enabled, brightness, contrast, saturation, color_correction}`; the last is a `res://` Texture3D or GradientTexture1D. A missing or wrong one warns and is ignored.
+- `camera.dof`: `{near: {enabled, distance, transition}, far: {enabled, distance, transition}, amount}`. Play, the game and the editor's Camera Mode show it; Free Roam and the Event Previewer don't.
+- Scene and prop lights: `shadow_bias`, `shadow_normal_bias` (0 to 10; omitted keeps the engine default for the light type). Prop lights have no inspector row for them yet.
+- Object kind `reflection_probe`: `size` [x,y,z], `intensity`, `max_distance`, `box_projection`, `interior`, `update_mode` (`once` by default, or `always`), `enable_shadows`. No collision, and left out of walk, support and sightline queries. Added from the 3D editor's Add menu; picked and drawn like a box volume.
+- A build from before this shows an unknown object kind as a sprite, so the probe is written with `opacity` 0.
+- The inspector's **Environment** and probe panels are `editor/plugins/studio_scene3d_env_panel.{h,cpp}`; the light panel has a shadow bias override and a Kelvin helper that writes the hex colour.
+
+### Database folders
+
+The Registries lists have **Expand All** and **Collapse All**, and remember which folders are folded (editor project metadata, not `studio_folders.json`). Opt-in per list: `StudioFolderTree::enable_fold_controls()`.
 
 ### Transform Prop
 
@@ -1171,6 +1218,47 @@ New keys, all optional so older files load as before. C++ is `StudioScene3D` / `
 
 Draft for review. Items here are decisions from the worksheet. Open items are not decided.
 
+### Material presets and channels (Phase 2A)
+
+C++ is `StudioMaterialPresets` and `StudioPropBuilder`; GDScript is `runtime/core/material_presets.gd` and `prop_builder.gd`.
+
+**Preset files.** `res://data/materials/<id>.json`: `{"schema_version": 1, "id", "name", "material": {...}}`. The ID is the file name (a-z, 0-9, _). `material` is partial and holds only the keys the preset decides: any part material key except `face_textures`, `face_presets`, `preset` and `preset_overrides`. A part keeps its own value of every other key. Built-ins (Matte Plaster, Warm Wood, Brushed Metal, Dark Rubber, Frosted Glass, Rough Stone) set tint, roughness, metallic, alpha and no emission, and have no textures; a file with a built-in's ID is merged over it.
+
+**Linking.** A part material may have `preset` (ID), `preset_overrides` (keys where the part's value wins) and `face_presets` (`{face: ID}`, box and wedge). Precedence: `face_textures[face]` (that face's albedo texture) > `face_presets[face]` > `preset` with `preset_overrides` > the part's own flat values. The flat values are a snapshot: they render when the preset is missing, and are refreshed from the preset when the prop is saved. All three keys are stored only when set.
+
+**Prop Maker.** Preset picker (None detaches), Reset Override (one key or all), Detach Preset, Save as Preset (surface values plus whatever differs from a new material), Update Preset (the preset's keys plus this part's overrides), and a preset picker per face. Other views rebuild when you switch to them; nothing polls the disk. Preset files are reread when their modified time or size changes, and `reload_scene_live` with a `data/materials` path refreshes the Side Scroll and Maps views.
+
+**New material keys** (all optional; the defaults render as before):
+
+| Key | Default | Values |
+|---|---|---|
+| `metallic_texture_path`, `ao_texture_path`, `emission_texture_path` | `""` | res:// texture; set on the material only when non-empty (emission also needs `emission_energy` > 0) |
+| `ao_light_affect` | 0.0 | 0 to 1 |
+| `transparency` | `auto` | `auto` (blend when alpha < 1), `opaque`, `alpha`, `scissor`, `hash` |
+| `alpha_scissor_threshold` | 0.5 | 0 to 1 |
+| `cull_mode` | `auto` | `auto` (both sides of a quad), `back`, `front`, `disabled` |
+| `triplanar_sharpness` | 4.0 | 0.1 to 64 |
+
+Height/parallax maps are left out: Godot doesn't support them with triplanar mapping. Presets don't apply to tiles or imported glTF models.
+
+### Vegetation, wind and scatter (Phase 4)
+
+Code: `studio_foliage.*` / `runtime/core/foliage_builder.gd` (twins), panels in `studio_scene3d_foliage_panel.*`.
+
+**Wind** (`environment.wind`, optional; omitted = still):
+`{"enabled": false, "strength": 0.2, "direction_deg": 0, "speed": 1.0, "gust": 0.25}`. Ranges: strength 0..2, direction -360..360 (0 blows toward +Z, 90 toward +X), speed 0..8, gust 0..1. Only foliage materials move.
+
+**Foliage** (a part or scatter material's optional `foliage`; omitted = an unchanged StandardMaterial3D):
+`{"enabled": false, "mode": "grass", "sway_strength": 0.15, "sway_speed": 1.2, "sway_frequency": 1.5, "gust_strength": 0.3, "backlight_color": "#d8f09c", "backlight_strength": 0, "double_sided": true, "alpha_scissor_threshold": 0.5}`. Modes: `grass` (held at the base), `leaf` (edge flutter), `vine` (held at the top). Triplanar is ignored: the shader uses UVs. Transparency is alpha scissor, never blending.
+
+**Scatter** (`"kind": "scatter_3d"`, a box of `size`):
+`{"id", "name": "Scatter", "position", "rotation_deg", "size": [6, 2, 6], "opacity": 0.0, "region_shape": "rect"|"circle", "source": "grass_clump"|"shrub_cluster"|"vine_drape"|"prop", "prop_id": "", "seed": 1337, "count": 120, "scale_range": [0.8, 1.25], "yaw_range_deg": [0, 360], "tilt_max_deg": 8, "min_spacing": 0, "max_slope_deg": 45, "align_to_normal": false, "ground_snap": true, "require_ground": false, "cast_shadow": false, "visibility_range_end": 0, "visibility_range_fade_margin": 0, "color_a": "#6ca14c", "color_b": "#8fbe58", "material": {}}`
+- Built-in meshes: grass_clump (30 triangles), shrub_cluster (28), vine_drape (44, hangs from the box's top face, no ground snap). They are tinted between `color_a` and `color_b` and sway unless `material.foliage` says otherwise.
+- `prop` merges the prop's meshes and keeps its materials (`material` is ignored). Missing or rigged props leave the scatter empty with a warning.
+- Ground snap: the highest upward surface inside the box's height, from the floor and static collidable props and tiles. Surfaces steeper than `max_slope_deg` are skipped. With no hit the instance sits at the box's floor, or is dropped when `require_ground` is true.
+- Placement: xorshift32 seeded from `seed`, 8 draws per candidate; up to 4 candidates per instance, 8 with `min_spacing`.
+- No collision: not walkable, not supporting, not blocking sight, and left out of walk limits. In the 3D editor its origin marker is picked first and its box last, so things standing in grass stay selectable.
+
 ## AI tools
 
 Editor-only tools for AI authoring: `StudioAI` (`editor/plugins/studio_ai*.{h,cpp}`). Every tool takes and returns a Dictionary; `ok: false` with `error` means the call failed. They never change project sources. The only writes are caches in `res://.godot/studio_ai`, `write_schemas` and `get_texture_catalog` with `write`.
@@ -1197,3 +1285,224 @@ Inspection, preview and reload (1C; how to use them: AI_GUIDE.md):
 - Saving a scene or map that changed on disk since it was opened or saved asks: Overwrite, Reload from Disk or Cancel. Save All reports it as not saved.
 - Prop files are no longer hashed by the catalog; `verify_checksums` reads them again. Models and textures are still checked.
 - Tests: `ai_inspect_test.gd`, `ai_preview_test.gd` and `ai_reload_test.gd` (in the headless editor, through a throwaway plugin) are part of `tools/studio_ai_test.ps1`.
+
+### Procedural part shapes (Phase 3A)
+
+A prop part's `shape` may also be `frame`, `tube`, `elbow`, `arch`, `stairs` or `railing`, and a `box` may be beveled. Settings live in an optional `shape_params` object that only holds values differing from the default; a part without any keeps the JSON it had. C++ is `StudioPropShapes` (`studio_prop_shapes.*`), the twin is `runtime/core/prop_shapes.gd`.
+
+Every shape fills its part's `scale` box, centred on the part's origin, with +Z at the back, so pivots, gizmos and floor snap work as for the six older shapes. Sizes in `shape_params` are metres and don't scale with the gizmo.
+
+| Shape | `scale` | Parameters: default (limits) |
+|---|---|---|
+| `box` | size | `bevel` 0 (0..10), `bevel_segments` 1 (1..4) |
+| `frame` | outer width, height, depth | `border` 0.1 (0.005..10), `sill` true, `panel` 0 (0..10) |
+| `tube` | diameter, length, diameter (z is forced to x) | `wall` 0.05 (0.005..10), `sides` 16 (6..32), `collision` solid / shell |
+| `elbow` | footprint x, pipe diameter, footprint z | `wall` 0.05, `bend_deg` 90 (15..180), `sides` 16 (6..24), `segments` 8 (4..24), `collision` solid / shell |
+| `arch` | width, height, depth | `thickness` 0.2 (0.005..10), `rise` 0 (0..100), `segments` 16 (4..32) |
+| `stairs` | width, rise, run toward +Z | `steps` 8 (1..64), `style` solid / open, `collision` auto / ramp / steps |
+| `railing` | length, height, post depth | `post_spacing` 1.0 (0.1..100), `rails` 2 (1..6), `rail_size` 0.06, `baluster_spacing` 0.15 (0..10, 0 = none), `baluster_size` 0.025 |
+
+Rules:
+
+- **Bevel:** used as `min(bevel, smallest side / 2 - 0.001)` when the mesh is built; the file keeps what was typed. Under 0.0005 m the box is the ordinary box. One segment is a flat chamfer; 2..4 are rows on each face's half of a round, smooth across the round with flat faces kept flat. The six face slots stay (each face takes half of every adjoining edge). Collision is the plain box.
+- **Frame:** the border is used as `min(border, 0.45 x min(width, height))`. `panel` is the thickness of a back panel, flush with the back face (+Z), clamped to the depth; 0 leaves it open. `sill: false` leaves the bottom open (a doorway).
+- **Tube:** outer radius = scale x / 2. A wall at least as thick as the radius gives a solid rod. `solid` collision is one cylinder; `shell` is at most 12 wall pieces, so the bore is open.
+- **Elbow:** pipe radius = `min(y / 2, x / 3, z / 3)`. The centerline is an arc of an ellipse in the XZ plane: it starts at the -Z face heading +Z and turns toward +X by `bend_deg`. Its two radii are solved (fixed iteration) so the swept pipe's outline touches all four sides of the x-z footprint at any bend. `solid` collision is at most 8 pieces; `shell` at most 4 slices x 4 walls = 16. A very small footprint with a thick pipe can pinch the inside of the bend.
+- **Arch:** a half ellipse, width x `rise` (0 = half the width, clamped to the height), of the given thickness (at most 0.9 x the smaller of half-width and rise). Whenever height > rise it stands on two solid piers reaching the bottom; otherwise it is the curve alone. Collision: the piers and at most 8 curve pieces.
+- **Stairs:** `open` is treads (up to 5 cm thick) between two sloped side stringers. `collision`: `auto` is a ramp up to 45 degrees and steps above; an explicit `ramp` or `steps` is always honoured. A ramp is one wedge under the whole flight. Steps collide as boxes to the floor (`solid`) or as the treads (`open`). The player climbs at most 0.45 m per step and slopes up to 50 degrees.
+- **Railing:** posts at both ends, then evenly so no span exceeds `post_spacing` (at most 31 spans); rails between posts, the top one flush with the top; at most 128 balusters. Collision is one box of the whole `scale`.
+- **Walking:** an opening needs to be wider than 0.5 m and taller than 1.6 m.
+- New shapes have no face slots; materials, linked presets and triplanar apply to the whole part. New meshes carry tangents and UVs in metres.
+- Studio builds before Phase 3A read a new shape as a box, and saving there drops it.
+
+### Extruded paths (Phase 3B)
+
+A part with `"shape": "path"` sweeps a 2D profile along Bezier control points. It uses the same `shape_params`, C++ and GDScript twins and cache as the shapes above, with these differences:
+
+- **Scale and pivot:** `points` are metres from the part's origin and `scale` multiplies them (and their handles). The profile doesn't scale, so a molding keeps its thickness. The part's box is what's swept, possibly off-centre; pivot, floor snap, gizmo, picking and Surface Snap use it.
+- **Parameters:** `points` (2..64 of `{"p", "in", "out"}`, handles relative to `p`, each coordinate -500..500; always stored), `profile` circle / rect / l_molding / custom, `profile_size` [0.1, 0.1] (0.005..10), `profile_sides` 8 (3..16, circle), `profile_points` (3..16 x,y in -0.5..0.5 of `profile_size`), `flip_profile` false, `sample_length` 0.2 (0.02..5), `closed` false (needs 3 points), `caps` true, `collision` pieces / none.
+- **Profiles:** x is sideways (+Z on a path heading +X), y is up. `circle` uses the width as its diameter. `l_molding` is a floor leg and a back leg, each a quarter of the smaller side. A custom outline that crosses itself or has under 3 corners is drawn as `rect`.
+- **Sampling:** each span by `Curve3D.sample`, about one sample per `sample_length`; a straight span of an open path is one segment. At most 256 samples (the spacing is stretched). Points under 1 mm apart are dropped.
+- **Frames:** carried from segment to segment by the smallest rotation (rotation-minimizing, no Frenet flips); a loop's leftover twist is spread along its length. Corners get one mitred ring, stretched at most 3x.
+- **UVs:** U is metres along the path, V metres around the profile; caps are planar. Triplanar works as for any part.
+- **Collision:** convex hulls between rings along runs that follow the path within 1 cm, at most 32 (two per run for `l_molding`). A concave custom outline collides as its convex hull. `none` still picks in the editor.
+- **Mirror:** negates the points' x and toggles `flip_profile`, so asymmetric profiles mirror truly.
+- **Editing (Prop Maker, also "Edit Parts..."):** Edit Points, then click a point or handle and drag it with the Move gizmo; Insert, Delete (or the Delete key), Smooth, Corner; "Closed" closes the loop; all undoable.
+- Studio builds before Phase 3B read a path as a box, and saving there drops its points.
+
+### Decals (Phase 3B)
+
+A Scene3D object of `"kind": "decal_3d"`: a box (`size`, 0.01..500) that projects textures along its local -Y onto what's inside it. Rotate it 90 degrees for a wall. Inspector: the Decal section of the lighting panel.
+
+| Key | Default | Limits |
+|---|---|---|
+| `albedo_path`, `normal_path`, `orm_path`, `emission_path` | "" | `res://` textures |
+| `emission_energy` | 1 | 0..16 |
+| `modulate` | "#ffffffff" | RGBA |
+| `albedo_mix` | 1 | 0..1 |
+| `normal_fade` | 0 | 0..0.999 |
+| `upper_fade`, `lower_fade` | 0.3 | 0..8 |
+| `distance_fade` | enabled false, begin 40, length 10 | 0..4096 |
+| `cull_mask` | 1048575 | 20 layer bits |
+
+- A missing albedo file shows magenta; other missing maps are left out. The validator reports both.
+- No collision, support or sightline, and no part in automatic walk limits. `opacity` is 0 so builds before 3B draw nothing for it.
+- **Sprites:** decals skip cutouts, characters, blob shadows and balloons (render layer 20, Phase 5) unless the decal has `"affect_sprites": true`. The mask used is `cull_mask & ~524288`; the saved `cull_mask` is never rewritten.
+- **Renderer:** nothing is drawn with Compatibility (`RENDERER_UNSUPPORTED`). Texture filtering follows the project-wide decal filter setting, not the material settings.
+
+## Map traversal (Phase 6A)
+
+Every key is optional and absent means off. Loading, normalizing and saving never add them; only New 3D Map sets `ground_snap` and `walk_slide`.
+
+| Where | Key | Meaning |
+|---|---|---|
+| area | `ground_snap` (bool) | NPCs on entry, scripted moves and crowd passersby follow surfaces |
+| `npc`, `crowd_zone_3d` | `ground_snap` (bool) | overrides the area |
+| area | `walk_slide` (bool) | free movement slides along angled walls |
+| area | `camera_bounds` `{"min": [x, z], "max": [x, z]}` | the followed player point is clamped to it |
+| `player_spawn` | `facing` (`down`, `up`, `left`, `right`) | starting direction |
+| exit `trigger_3d` | `arrival_facing` (same values) | direction on arriving through its `door_id` |
+
+- **walk_slide:** a substep tries straight, then up to 3 projections along the blocking wall (stopping under 2 mm or when the motion turns back), then X, then Z. Side movement never slides.
+- **ground_snap:** feet move in substeps of 0.1 m and take the ground within the 0.45 m step; where there is none, the move's own height is used. A scripted move walks on X / Z and replaces the target's height with the ground on arrival; a move with no X / Z distance is the straight 3D move. Idle characters are not re-probed. Moving platforms do not carry anyone.
+- **camera_bounds:** corners in any order; an axis with no width holds the camera at that value; a malformed block is ignored. Only the player follow is limited: Camera Focus on another character is not.
+- **Shared code:** `StudioScene3D::walk_substep`, `walk_slide_motion`, `ground_walk`, `ground_step`, `clamp_camera_point` and their twins in `core/scene3d_builder.gd`.
+- **Editor (Walk View menu, all off by default):** walkable / blocked cells, triggers with door links (red: no such door), walk bounds, camera bounds, facing arrows. New items are placed on the surface under the pointer, else at `floor_height`.
+- **Reachability** (`studio_walk_check.cpp`, editor only): a flood fill from the Player Spawn on a 0.25 to 0.5 m grid, at most 62,500 columns and 90,000 nodes, over a window of 125 x 125 m around the spawn; levels closer than 0.2 m in one column are one. NPCs, locked doors, conditions and moving props are ignored, and narrow gaps can be missed, so results are warnings. A partial check reports nothing as unreachable.
+- **Validator codes:** `DOOR_TARGET_MISSING` (error), `INVALID_CAMERA_BOUNDS` (error), `DOOR_DUPLICATE_ID`, `DOOR_ARRIVAL_BLOCKED`, `EXIT_UNREACHABLE`, `NPC_UNREACHABLE` (NPCs with an event), `SPAWN_ENCLOSED` (under 2 m2, or 1.5 m in side movement), `NPC_OFF_GROUND`, `WALK_BOUNDS_SUSPECT`, `CAMERA_BOUNDS_DEGENERATE`, `INVALID_FACING`, `INVALID_TYPE`.
+- **inspect_scene_3d queries:** `walk_path` (`from`, `moves`, optional `slide`), `ground_walk` (`from`, `to`), `camera_point` (`position`).
+
+## Terrain: `terrain_3d` (Phase 6B)
+
+Heightfield patches, built by `studio_terrain.{h,cpp}` and its twin `runtime/core/terrain_builder.gd`.
+
+| Key | Default | Limits |
+|---|---|---|
+| `position` | `[0,0,0]` | centre of the patch; heights are added to `position.y` |
+| `size` | `[16,16]` | `[X, Z]` m, up to 1000, each cell at least 0.25 m |
+| `cells` | `[32,32]` | `[X, Z]`, 1-128 each |
+| `heights` | 1089 zeros | `(X+1)*(Z+1)` numbers, rounded to 0.001, -500 to 500; `heights[j*(X+1)+i]`, rows along +Z |
+| `material` | grass green, roughness 0.95, triplanar | same as props |
+| `uv_scale` | `1.0` | 0.001-1000, multiplies the material's UV scale |
+| `has_collision` | `true` | |
+| `cast_shadow` | `true` | |
+
+- Never rotated or scaled.
+- Each cell splits from (i, j) to (i+1, j+1) into (p00,p10,p11) and (p00,p11,p01), clockwise seen from above (Godot front face), normals +Y. Meshes are 32x32-cell chunks.
+- Where a collidable patch is, it is the ground: the area floor (`floor_height`) is cut away under it, so valleys can go below the floor. Patches with `has_collision: false` cut nothing.
+- Overlapping collidable patches: the higher surface is the ground (`TERRAIN_OVERLAP` warns).
+- Faces up to 50 degrees are walkable; steeper ones block.
+- Sculpting (3D Scene editor, terrain selected): Raise, Lower, Smooth, Flatten; radius and strength; Shift swaps Raise/Lower; Ctrl+click samples the flatten height. One drag is one undo. Chunks update during the drag; collision, scatter, shadows and god rays rebuild on release and on undo/redo.
+- Validator codes: `INVALID_TERRAIN`, `TERRAIN_HEIGHTS_LENGTH`, `TERRAIN_HEIGHTS_VALUE` (errors); `TERRAIN_CLAMPED`, `TERRAIN_HEIGHT_RANGE`, `TERRAIN_STEEP`, `TERRAIN_DENSE`, `TERRAIN_OVERLAP`, `TERRAIN_TRANSFORM_IGNORED` (warnings).
+- `inspect_scene_3d`: a `terrain` digest per patch; queries `terrain_height` and `terrain_brush` (a dry run, nothing is changed).
+
+Known limits:
+
+- The camera can clip into hills.
+- Sprite bases can sink slightly into steep slopes.
+- Crowd walkers and triggers don't follow terrain.
+- Do not save scenes containing `terrain_3d` in `rm-studio` or `kimya-studio` until Phase 6B is merged there.
+
+## Interchange (Phase 7A)
+
+Moving 3D areas and props between projects and builds. C++: `studio_interchange.{h,cpp}`; GDScript twin and package tool: `runtime/tools/interchange.gd`.
+
+### `studio_requires`
+
+An optional array on a 3D scene, map or prop file. It is written on save only when the file uses a listed feature, sorted and without duplicates, and removed when there is none. Names a build doesn't know are kept. The canonical list:
+
+| Name | Used when the file has |
+|---|---|
+| `decal_3d` | a `decal_3d` object |
+| `foliage` | a part or object material with `foliage.enabled` |
+| `geometry_shapes` | a `frame`, `tube`, `elbow`, `arch`, `stairs` or `railing` part, or a bevelled `box` |
+| `path_shape` | a `path` part |
+| `reflection_probe` | a `reflection_probe` object |
+| `scatter_3d` | a `scatter_3d` object |
+| `sprite3d` | a `sprite_2d`, `npc` or `player_spawn` object with a Phase 5 sprite key |
+| `terrain_3d` | a `terrain_3d` object |
+| `wind` | `environment.wind.enabled` |
+
+- A scene names only what is written in it, including inline props. A referenced prop file carries its own list.
+- Not counted: `sprite3d` blocks in `characters.json` and foliage that comes only from a linked material preset.
+- A prop file gets the list when the Studio writes it; a scene when the 3D editor saves it, or a rename, duplicate, folder or door change rewrites it.
+- Only builds from Phase 7A on check the list. Older builds keep the key but can't warn.
+
+### Unknown keys and values
+
+Unknown keys survive load and save at the top level of areas and props, on objects (including unknown `kind`s), in `environment` and its blocks, and on prop lights, parts, materials and foliage blocks. Not kept: unknown keys inside a part's `shape_params`.
+
+Unknown or out-of-range values are rewritten:
+
+| Where | Rewrite |
+|---|---|
+| area | `world` becomes `3d`; `schema_version` below 2 becomes 2 (higher is kept) |
+| area | unknown `movement` -> `side`, `sprite_sheet` -> `auto`, `weather_preset` -> `none`; non-numeric `walk_speed`, `floor_height`, `weather_intensity` -> defaults |
+| `environment` | unknown `tonemap_mode` -> `linear`; numbers clamped to their ranges; a non-dictionary `fog`, `sky`, `glow`, `ssao` or `ssil` is replaced |
+| lights | unknown `type` -> `omni`; shadow bias clamped to 0-10 |
+| objects | an empty `id` is assigned; an unknown `kind` gains the sprite defaults and draws as a sprite |
+| folders | entries that aren't dictionaries are dropped; a `folder_id` naming no folder is removed |
+| props | unknown `shape` -> `box`, `pivot_preset` -> `bottom_center`, `collision_mode` -> `auto`; numbers clamped; round shapes force `scale.z = scale.x` |
+| materials | unknown `transparency` or `cull_mode` -> `auto`; numbers clamped |
+
+### Packages
+
+`runtime/tools/interchange.gd` zips scenes, maps or props with what they use (`ZIPPacker`):
+
+```
+godot --headless --path <project> -s res://runtime/tools/interchange.gd -- export --out=<file.zip> res://scenes/a.json
+godot --headless --path <project> -s res://runtime/tools/interchange.gd -- import --zip=<file.zip> [--apply] [--force] [--allow-protected]
+```
+
+`manifest.json` (files are stored as `files/<path without res://>`):
+
+```json
+{"package_version": 1, "roots": ["res://scenes/a.json"], "studio_requires": [],
+ "files": [{"path": "res://...", "sha256": "...", "bytes": 0}], "missing": []}
+```
+
+- **Followed:** `res://` strings, `prop_id`, `event_id`, `dialogue_id`, dialogue titles, `character_id`, NPC `pool`, material presets, glTF buffers and images, Godot resource dependencies, `.import` sidecars.
+- **Not followed:** `target_scene` / `target_id` (other areas), and database files other than characters, NPC presets and material presets.
+- `data/characters.json` and `data/npc_presets.json` travel whole; an existing different file is kept, so add the records by hand.
+- **Import** checks every size and SHA-256 first and writes nothing if one is wrong. It only previews unless `--apply`; a different existing file needs `--force`. Paths with `..`, drive letters, backslashes, colons or Windows aliases are rejected. `project.godot`, `override.cfg`, `export_presets.cfg`, `runtime/`, `addons/`, `.godot/`, `.git/` and script files also need `--allow-protected`.
+- **Pixel art:** texture filtering comes from the JSON material, compression and mipmaps from the `.import` sidecar. The tool warns when an image has none, and never puts a sidecar on a different image that was kept.
+- Godot resources (`.tres`, `.tscn`) can carry scripts: import only packages you trust. After importing, open the editor so the new files are imported.
+
+### Validator codes
+
+`validate_scene`, `validate_map` and `validate_prop` add three warnings: `UNSUPPORTED_FEATURE`, `INVALID_REQUIRES`, `ABSOLUTE_PATH` (drive letter, UNC, `file://`, `/home/`, `/Users/`). 3D areas and props only.
+
+## Prerendered video (Phase 7B)
+
+**Render Video...** (Events tab) and the `render_event_video` tool play a saved event in the real game runner (`runtime/tools/ai/video_run.gd`, sandboxed `user://`, `--fixed-fps`) and save PNG frames; `ffmpeg`, if installed, makes an `.ogv`. No sound, no transparency. Nothing is copied into `res://cutscenes`.
+
+### The event's `render` block
+
+Every key is optional; tool arguments override it.
+
+| Key | Default | Bounds |
+|---|---|---|
+| `area` | the event's `preview_scene` | a 3D scene or map |
+| `fps` | 12 | 10-60 |
+| `resolution` | `[1920, 1080]` | both even, 320-1920 by 180-1080 |
+| `start_command` | 0 | a command index |
+| `end_command` | -1 (to the end) | -1 or at least `start_command` |
+| `max_seconds` | 120 | 1-300 |
+| `include_ui` | true | |
+| `seed` | 1 | |
+| `dialogue_seconds` | 2.5 | 0.1-30 |
+| `choices` | `[]` (first option) | option numbers from 0, in order |
+
+The event always runs from its first command, so a range shows the same frames as the full video. Frames are numbered from `frame_00000.png`.
+
+### Tool
+
+`render_event_video`: `event` (required), the keys above, `output_dir` (default `res://.tmp/video/<event>`; under `res://.tmp/` or an absolute folder outside the project), `dry_run`. Returns a `vid_` job for `get_job_status` / `cancel_job`. Codes: `UNKNOWN_EVENT`, `INVALID_EVENT`, `INVALID_RENDER`, `UNKNOWN_AREA`, `NOT_3D`, `BAD_RANGE`, `BAD_ARGUMENTS`, `UNSUPPORTED_COMMAND`, `INSUFFICIENT_DISK`, `STALE_ASSETS`, `NO_VIDEO_SCRIPT`, `WRITE_FAILED`, `BUSY`, `SPAWN_FAILED`; from the job: `FOLDER_NOT_EMPTY`, `CAPTURE_FAILED`, `ENCODE_FAILED`, `NO_FRAMES`, `STALLED`, `TIMEOUT`, `PROCESS_EXITED`. Warnings: `WALL_CLOCK`, `CHANGE_AREA`, `UNKNOWN_FIELD`, `TRUNCATED`, `FFMPEG_MISSING`.
+
+- **Unsupported:** `cutscene`, `minigame`, `save_screen`, `title_screen`, also inside common events.
+- **Disk:** refused unless free space on the target drive covers 1.2 x (`max_seconds` x `fps` x width x height x 3 x 0.75) plus 1 GB.
+- **One render at a time** (`res://.tmp/video/render.lock`). Cancel keeps the frames written so far.
+- **Folder:** `video_meta.json` marks it; a new render replaces only the tool's own files.
+- **`video_meta.json`:** `schema_version`, `event`, `area`, `fps`, `resolution`, `frame_count`, `first_simulated_frame`, `last_simulated_frame`, `start_command`, `end_command`, `seed`, `dialogue_seconds`, `include_ui`, `complete`, `truncated`, `video`, `ffmpeg_command`.
+- **Encoding:** `ffmpeg -framerate <fps> -start_number 0 -i frame_%05d.png -fps_mode cfr -c:v libtheora -q:v 7 -g:v 64 -pix_fmt yuv420p -an`, to `<event>.ogv.part`, renamed on success. Without ffmpeg the command is in `encode_command.txt`.
+- **Determinism:** foliage wind is set from the frame number; `wait` counts seconds. Anything a game add-on animates from the wall clock can differ between renders.

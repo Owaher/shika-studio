@@ -37,6 +37,7 @@
 #include "core/io/json.h"
 #include "core/math/math_funcs.h"
 #include "editor/file_system/editor_file_system.h"
+#include "editor/plugins/studio_interchange.h"
 #include "editor/plugins/studio_scene3d_builder.h"
 
 // JSON numbers parse as floats; whole ones go back to ints, so older 2D files keep their look.
@@ -193,7 +194,9 @@ String StudioAreas::set_start(const String &p_path, bool p_keep_door) {
 Error StudioAreas::write(const String &p_path, const Dictionary &p_data) {
 	String text;
 	if (StudioScene3D::is_3d(p_data)) {
-		text = JSON::stringify(p_data, "\t", false) + "\n"; // As the 3D editor saves.
+		Dictionary data = p_data.duplicate();
+		StudioInterchange::stamp_requires(data);
+		text = JSON::stringify(data, "\t", false) + "\n"; // As the 3D editor saves.
 	} else {
 		const Dictionary data = _whole_numbers(p_data);
 		const bool tile_map = data.get("layers", Variant()).get_type() == Variant::ARRAY && data.get("collision", Variant()).get_type() == Variant::ARRAY;

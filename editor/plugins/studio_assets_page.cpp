@@ -1,5 +1,7 @@
 #include "studio_assets_page.h"
 
+#include "editor/plugins/studio_material_presets.h"
+
 #include "core/config/project_settings.h"
 #include "core/input/input_event.h"
 #include "core/io/dir_access.h"
@@ -14,6 +16,7 @@
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/plugins/studio_god_rays.h"
 #include "editor/plugins/studio_prop_builder.h"
+#include "editor/plugins/studio_prop_shapes.h"
 #include "editor/plugins/studio_prop_tools.h"
 #include "editor/plugins/studio_prop_viewport.h"
 #include "editor/plugins/studio_scene3d_builder.h" // Walk solids, for ray occlusion.
@@ -48,7 +51,7 @@ static constexpr double GRID_SNAPS[] = { 0.05, 0.1, 0.25 };
 static constexpr double ROTATION_SNAPS[] = { 15.0, 45.0 };
 static constexpr int UNDO_LIMIT = 100;
 static constexpr uint64_t UNDO_COALESCE_MSEC = 800;
-static constexpr const char *SHAPE_LABELS[] = { TTRC("Box"), TTRC("Wedge"), TTRC("Cylinder"), TTRC("Sphere"), TTRC("Cone"), TTRC("Quad") };
+static constexpr const char *SHAPE_LABELS[] = { TTRC("Box"), TTRC("Wedge"), TTRC("Cylinder"), TTRC("Sphere"), TTRC("Cone"), TTRC("Quad"), TTRC("Frame"), TTRC("Tube"), TTRC("Elbow"), TTRC("Arch"), TTRC("Stairs"), TTRC("Railing"), TTRC("Path") };
 static constexpr const char *PIVOT_LABELS[] = { TTRC("Bottom-Center"), TTRC("Center"), TTRC("Back-Center") };
 static constexpr const char *PIVOT_VALUES[] = { "bottom_center", "center", "back_center" };
 
@@ -76,7 +79,7 @@ static void _set_vec3(Dictionary &r_dict, const String &p_key, const Vector3 &p_
 }
 
 static bool _is_round_shape(const String &p_shape) {
-	return p_shape == "cylinder" || p_shape == "sphere" || p_shape == "cone";
+	return p_shape == "cylinder" || p_shape == "sphere" || p_shape == "cone" || StudioPropShapes::is_round(p_shape);
 }
 
 static Ref<StandardMaterial3D> _make_overlay_material(const Color &p_color, bool p_vertex_color) {
@@ -297,6 +300,12 @@ bool StudioAssetsPage::_save() {
 	prop["id"] = id;
 	String name = name_edit->get_text().strip_edges();
 	prop["name"] = name.is_empty() ? id : name;
+	// Linked parts save their preset's current values too, so the file still looks right without it.
+	const Array saved_parts = _parts();
+	for (int i = 0; i < saved_parts.size(); i++) {
+		Dictionary material = Dictionary(saved_parts[i])["material"];
+		StudioMaterialPresets::refresh_snapshot(material);
+	}
 	const Error err = StudioPropBuilder::write_prop(new_path, prop);
 	if (err != OK) {
 		EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't write %s (error %d)."), new_path, err));
@@ -750,6 +759,7 @@ void StudioAssetsPage::_update_overlays() {
 			_add_line(outline, p - Vector3(0, 0.1, 0), p + Vector3(0, 0.1, 0), color);
 			_add_line(outline, p - Vector3(0, 0, 0.1), p + Vector3(0, 0, 0.1), color);
 		}
+		_path_overlay(outline);
 		outline->surface_end();
 	}
 	selection_box->set_transform(Transform3D());
@@ -769,6 +779,9 @@ void StudioAssetsPage::_set_mode(int p_mode) {
 
 StudioGizmo3D::State StudioAssetsPage::gizmo_get_state() const {
 	StudioGizmo3D::State state;
+	if (_path_gizmo_state(state)) {
+		return state;
+	}
 	if (_has_light()) {
 		if (_is_light_locked(selected_light)) {
 			return state;
@@ -790,6 +803,13 @@ StudioGizmo3D::State StudioAssetsPage::gizmo_get_state() const {
 	state.extent = StudioPropBuilder::part_size(primary);
 	state.size = _get_vec3(primary, "scale");
 	state.lock_xz = _is_round_shape(String(primary["shape"]));
+	if (String(primary["shape"]) == "path") {
+		// Its box is what's swept, which needn't be centred; "scale" multiplies the points.
+		const AABB bounds = StudioPropBuilder::part_local_aabb(primary);
+		state.extent = bounds.size;
+		state.center_offset = bounds.get_center();
+		state.relative = true;
+	}
 	return state;
 }
 
@@ -816,7 +836,7 @@ void StudioAssetsPage::gizmo_set_state(const StudioGizmo3D::State &p_state) {
 		_fill_light_fields();
 		return;
 	}
-	if (!_has_selection()) {
+	if (!_has_selection() || _path_drag(p_state.position)) {
 		return;
 	}
 	const Vector3 offset = p_state.position - group_start_state.position;
@@ -865,7 +885,14 @@ void StudioAssetsPage::gizmo_set_state(const StudioGizmo3D::State &p_state) {
 			follower.extent = StudioPropBuilder::part_size(start_part);
 			Dictionary resized = start_part.duplicate();
 			_set_vec3(resized, "scale", new_size);
-			const Vector3 grown = StudioPropBuilder::part_size(resized); // A quad's thickness never changes.
+			Vector3 grown = StudioPropBuilder::part_size(resized); // A quad's thickness never changes.
+			if (String(start_part.get("shape", "")) == "path") {
+				const AABB bounds = StudioPropBuilder::part_local_aabb(start_part);
+				follower.extent = bounds.size;
+				follower.center_offset = bounds.get_center();
+				follower.relative = true;
+				grown = StudioPropBuilder::part_local_aabb(resized).size;
+			}
 			_set_vec3(target_part, "scale", new_size);
 			_set_vec3(target_part, "position", gizmo.resize_position(follower, Vector3(grown.x / MAX(follower.extent.x, 0.0001), grown.y / MAX(follower.extent.y, 0.0001), grown.z / MAX(follower.extent.z, 0.0001))));
 		}
@@ -897,6 +924,16 @@ int StudioAssetsPage::_pick_part(const Point2 &p_pos) const {
 			continue; // Clicks go through locked parts.
 		}
 		const Dictionary candidate = parts[i];
+		if (StudioPropShapes::get_shapes().has(String(candidate.get("shape", "box")))) {
+			// Its real pieces, not its box: a click goes through a doorway.
+			real_t hit_distance = 0;
+			Vector3 hit_normal;
+			if (StudioPropTools::raycast_part(candidate, ray_origin, ray_dir, hit_distance, hit_normal) && hit_distance < best_distance) {
+				best_distance = hit_distance;
+				best = i;
+			}
+			continue;
+		}
 		const Transform3D inverse = StudioPropBuilder::part_transform(candidate).affine_inverse();
 		const Vector3 local_origin = inverse.xform(ray_origin);
 		const Vector3 local_dir = inverse.basis.xform(ray_dir);
@@ -928,6 +965,16 @@ Vector3 StudioAssetsPage::_surface_point_at(const Point2 &p_pos) const {
 		const Transform3D inverse = xform.affine_inverse();
 		Vector3 clip;
 		bool inside = false;
+		if (StudioPropShapes::get_shapes().has(String(candidate.get("shape", "box")))) {
+			real_t hit_distance = 0;
+			Vector3 hit_normal;
+			if (StudioPropTools::raycast_part(candidate, ray_origin, ray_dir, hit_distance, hit_normal) && hit_distance < best_distance) {
+				best_distance = hit_distance;
+				hit = ray_origin + ray_dir * hit_distance;
+				found = true;
+			}
+			continue;
+		}
 		if (StudioPropBuilder::part_local_aabb(candidate).find_intersects_ray(inverse.xform(ray_origin), inverse.basis.xform(ray_dir), inside, &clip)) {
 			const Vector3 world_hit = xform.xform(clip);
 			const real_t distance = ray_origin.distance_to(world_hit);
@@ -989,6 +1036,10 @@ void StudioAssetsPage::_viewport_input(const Ref<InputEvent> &p_event) {
 		if (!button->is_pressed() && (reference_dragging || scatter_stroke)) {
 			reference_dragging = false;
 			scatter_stroke = false;
+			viewport->accept_event();
+			return;
+		}
+		if (button->is_pressed() && tool == TOOL_NONE && _path_press(button->get_position())) {
 			viewport->accept_event();
 			return;
 		}
@@ -1127,7 +1178,9 @@ void StudioAssetsPage::shortcut_input(const Ref<InputEvent> &p_event) {
 	} else if (command) {
 		handled = false;
 	} else if (code == Key::KEY_DELETE || code == Key::BACKSPACE) {
-		_delete_selected();
+		if (!_path_delete_point()) {
+			_delete_selected();
+		}
 	} else if (code == Key::T) {
 		_set_mode(StudioGizmo3D::MODE_FACE);
 	} else if (code == Key::V) {
@@ -1231,7 +1284,7 @@ void StudioAssetsPage::_snap_to_floor() {
 
 void StudioAssetsPage::_fill_add_items(PopupMenu *p_menu) {
 	const PackedStringArray shapes = StudioPropBuilder::get_shapes();
-	for (int i = 0; i < shapes.size() && i <= MENU_ADD_QUAD - MENU_ADD_BOX; i++) {
+	for (int i = 0; i < shapes.size() && i <= MENU_ADD_PATH - MENU_ADD_BOX; i++) {
 		p_menu->add_item(vformat(TTR("Add %s"), TTRGET(SHAPE_LABELS[i])), MENU_ADD_BOX + i);
 	}
 	p_menu->add_separator();
@@ -1286,7 +1339,7 @@ void StudioAssetsPage::_popup_context_menu(const Vector2 &p_screen_position) {
 }
 
 void StudioAssetsPage::_menu_id_pressed(int p_id) {
-	if (p_id >= MENU_ADD_BOX && p_id <= MENU_ADD_QUAD) {
+	if (p_id >= MENU_ADD_BOX && p_id <= MENU_ADD_PATH) {
 		const PackedStringArray shapes = StudioPropBuilder::get_shapes();
 		const int shape_index = p_id - MENU_ADD_BOX;
 		if (shape_index < shapes.size()) {
@@ -1348,6 +1401,12 @@ void StudioAssetsPage::_notification(int p_what) {
 		}
 	} else if ((p_what == NOTIFICATION_ENTER_TREE || p_what == NOTIFICATION_VISIBILITY_CHANGED) && is_visible_in_tree()) {
 		_refresh_characters();
+		// A preset may have changed on disk while another tab was open.
+		_refresh_material_presets(true);
+		if (p_what == NOTIFICATION_VISIBILITY_CHANGED) {
+			_rebuild_preview();
+			_fill_part_fields();
+		}
 	}
 }
 
@@ -1379,6 +1438,7 @@ void StudioAssetsPage::_fill_part_fields() {
 		const String shape = part["shape"];
 		part_name_edit->set_text(part["name"]);
 		shape_label->set_text(shape.capitalize());
+		_fill_shape_fields(part);
 		const char *keys[3] = { "position", "rotation_deg", "scale" };
 		for (int group = 0; group < 3; group++) {
 			const Vector3 v = _get_vec3(part, keys[group]);
@@ -1392,7 +1452,7 @@ void StudioAssetsPage::_fill_part_fields() {
 
 		part_opacity_spin->set_value_no_signal(StudioPropBuilder::read_opacity(part));
 
-		const Dictionary part_mat = part["material"];
+		const Dictionary part_mat = StudioPropBuilder::effective_material(part["material"]);
 		texture_edit->set_text(part_mat["texture_path"]);
 		normal_edit->set_text(part_mat.get("normal_texture_path", ""));
 		normal_scale_spin->set_value_no_signal(double(part_mat.get("normal_scale", 1.0)));
@@ -1408,7 +1468,7 @@ void StudioAssetsPage::_fill_part_fields() {
 		for (int axis = 0; axis < 3; axis++) {
 			uv_offset_spins[axis]->set_value_no_signal(uv_offset[axis]);
 		}
-		preset_option->select(0);
+		_fill_preset_fields(part["material"], part_mat);
 		emission_picker->set_pick_color(Color::html(String(part_mat["emission_color"])));
 		emission_energy_spin->set_value_no_signal(part_mat["emission_energy"]);
 		filter_option->select(bool(part_mat["filter_nearest"]) ? 0 : 1);
@@ -1602,6 +1662,7 @@ void StudioAssetsPage::_set_material_value(const String &p_key, const Variant &p
 	Dictionary part = _part(selected);
 	Dictionary part_mat = part["material"];
 	part_mat[p_key] = p_value;
+	StudioMaterialPresets::mark_override(part_mat, p_key);
 	_sync_twins(edited, twins, false, true);
 	_set_dirty(true);
 	_rebuild_preview();
@@ -1687,6 +1748,8 @@ void StudioAssetsPage::_texture_clear(int p_face) {
 		_set_material_value("normal_texture_path", "", String());
 	} else if (p_face == -3) {
 		_set_material_value("roughness_texture_path", "", String());
+	} else if (!_map_key_for_code(p_face).is_empty()) {
+		_set_material_value(_map_key_for_code(p_face), "", String());
 	} else if (p_face < 0) {
 		_set_material_value("texture_path", "", String());
 	} else if (p_face < face_rows.size()) {
@@ -1701,6 +1764,8 @@ void StudioAssetsPage::_texture_selected(const String &p_path) {
 		_set_material_value("normal_texture_path", p_path, String());
 	} else if (texture_dialog_face == -3) {
 		_set_material_value("roughness_texture_path", p_path, String());
+	} else if (!_map_key_for_code(texture_dialog_face).is_empty()) {
+		_set_material_value(_map_key_for_code(texture_dialog_face), p_path, String());
 	} else if (texture_dialog_face < 0) {
 		_set_material_value("texture_path", p_path, String());
 	} else if (texture_dialog_face < face_rows.size()) {
@@ -2005,6 +2070,7 @@ StudioAssetsPage::StudioAssetsPage() {
 	part_opacity_spin->set_tooltip_text(TTRC("How solid this part looks. Collision doesn't change."));
 	part_opacity_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_part_opacity_changed));
 	_add_row(part_grid, TTRC("Opacity"), part_opacity_spin);
+	_build_shape_fields(part_content);
 
 	Label *material_heading = memnew(Label);
 	material_heading->set_text(TTRC("Material"));
@@ -2111,7 +2177,7 @@ StudioAssetsPage::StudioAssetsPage() {
 	faces_box = faces_content;
 	part_content->add_child(faces_content);
 	Label *faces_heading = memnew(Label);
-	faces_heading->set_text(TTRC("Face Textures (override the texture above)"));
+	faces_heading->set_text(TTRC("Face Textures and Presets (override the above)"));
 	faces_content->add_child(faces_heading);
 	const char *face_names[7] = { "top", "bottom", "front", "back", "left", "right", "slope" };
 	for (int i = 0; i < 7; i++) {
@@ -2134,7 +2200,14 @@ StudioAssetsPage::StudioAssetsPage() {
 		clear->set_text(TTRC("x"));
 		clear->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_texture_clear).bind(i));
 		row->add_child(clear);
+		OptionButton *face_preset = memnew(OptionButton);
+		face_preset->set_tooltip_text(TTRC("A material preset for this face only. A face texture still wins over its texture."));
+		face_preset->set_fit_to_longest_item(false);
+		face_preset->set_custom_minimum_size(Size2(100, 0) * EDSCALE);
+		face_preset->connect(SceneStringName(item_selected), callable_mp(this, &StudioAssetsPage::_face_preset_selected).bind(i));
+		row->add_child(face_preset);
 		faces_content->add_child(row);
+		face_row.preset = face_preset;
 		face_row.row = row;
 		face_row.edit = edit;
 		face_rows.push_back(face_row);

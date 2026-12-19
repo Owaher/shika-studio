@@ -121,7 +121,8 @@ Dictionary StudioAI::start_job(const String &p_prefix, const String &p_script, c
 
 	const int64_t now = int64_t(OS::get_singleton()->get_unix_time());
 	const String job_id = vformat("%s_%d_%d_%d", p_prefix, now, int64_t(OS::get_singleton()->get_ticks_usec() % 1000000), ++render_count);
-	const int timeout = CLAMP(int(p_request.get("timeout_sec", DEFAULT_TIMEOUT)), 30, 1800);
+	// A video may take hours; everything else stays within 30 minutes.
+	const int timeout = CLAMP(int(p_request.get("timeout_sec", DEFAULT_TIMEOUT)), 30, p_prefix == "vid" ? 14400 : 1800);
 	Dictionary request = p_request.duplicate(true);
 	request["job_id"] = job_id;
 	request["timeout_sec"] = timeout;
@@ -136,7 +137,7 @@ Dictionary StudioAI::start_job(const String &p_prefix, const String &p_script, c
 	}
 	Dictionary status;
 	status["job_id"] = job_id;
-	status["kind"] = p_prefix == "prv" ? "preview" : "render";
+	status["kind"] = p_prefix == "vid" ? "video" : (p_prefix == "prv" ? "preview" : "render");
 	status["state"] = "queued";
 	status["created"] = now;
 	status["timeout_sec"] = timeout;
@@ -252,7 +253,8 @@ Dictionary StudioAI::get_job_status(const Dictionary &p_args) {
 		const Dictionary job = get_import_job(job_id);
 		return job.is_empty() ? fail("UNKNOWN_JOB", "No such import job in this process.") : job;
 	}
-	if (!(job_id.begins_with("ren_") || job_id.begins_with("prv_")) || !job_id.is_valid_filename()) {
+	const bool video = job_id.begins_with("vid_");
+	if (!(job_id.begins_with("ren_") || job_id.begins_with("prv_") || video) || !job_id.is_valid_filename()) {
 		return fail("UNKNOWN_JOB", "\"job_id\" isn't a job ID.");
 	}
 	const String status_path = String(JOB_DIR).path_join(job_id + ".status.json");
@@ -280,13 +282,32 @@ Dictionary StudioAI::get_job_status(const Dictionary &p_args) {
 			status["error"] = error;
 		}
 	}
+	// A video reports as it goes: silence means it hangs, or died with an earlier editor.
+	if (video && !unreadable && !_is_final(status.get("state", String()))) {
+		const int64_t now = int64_t(OS::get_singleton()->get_unix_time());
+		const bool silent = status.has("updated") ? now - int64_t(status["updated"]) > 180 : now - int64_t(status.get("created", 0)) > 300;
+		if (silent) {
+			FileAccess::open(String(JOB_DIR).path_join(job_id + ".cancel"), FileAccess::WRITE);
+			status["state"] = "failed";
+			Dictionary error;
+			error["code"] = "STALLED";
+			error["message"] = "The render stopped reporting progress.";
+			status["error"] = error;
+		}
+	}
 	status["ok"] = true;
-	if (job_id.begins_with("prv_") && _is_final(status.get("state", String()))) {
+	if ((job_id.begins_with("prv_") || video) && _is_final(status.get("state", String()))) {
 		// Its log file is open until it has quit.
 		for (int i = 0; i < 100 && processes.has(job_id) && OS::get_singleton()->is_process_running(processes[job_id]); i++) {
 			OS::get_singleton()->delay_usec(50000);
 		}
-		remove_sandbox(_read_json(String(JOB_DIR).path_join(job_id + ".json")).get("sandbox", String()));
+		const Dictionary request = _read_json(String(JOB_DIR).path_join(job_id + ".json"));
+		remove_sandbox(request.get("sandbox", String()));
+		// A process that died couldn't drop its own lock.
+		const String lock = request.get("lock_path", String());
+		if (!lock.is_empty() && String(_read_json(lock).get("job_id", String())) == job_id) {
+			DirAccess::remove_absolute(lock);
+		}
 	}
 	return status;
 }

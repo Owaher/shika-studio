@@ -56,6 +56,21 @@ reload_scene_live path=res://scenes/my_scene.json dry_run=true
 - `tile_3d` `size` is `[width, height]`; `trigger_3d` and crowd boxes are invisible volumes.
 - Give every tile and sprite a texture: an untextured one draws magenta.
 
+## Materials
+
+- List presets with `get_asset_catalog` `{"type": "material_preset"}`; read `get_schema` `{"name": "material"}` for every key.
+- Link a part with `"material": {"preset": "warm_wood"}`. To keep one value different, set it and add the key to `preset_overrides`. Per face: `face_presets: {"top": "brushed_metal"}`.
+- A new preset is `res://data/materials/<id>.json` (`{schema_version: 1, id, name, material}`), holding only the keys it decides. Call `reload_scene_live` with that path to refresh open views.
+- `validate_prop` reports unknown presets and override keys, bad `transparency` / `cull_mode` values and missing maps.
+
+## Lighting and atmosphere
+
+- `get_schema` `{"name": "environment"}` lists every key, including the optional ones (SSR, SDFGI, volumetric fog, adjustments, fog extras); `scene` also has `camera.dof`, light shadow bias and the `reflection_probe` object. Leave a key out to keep it off.
+- Presets: `get_asset_catalog` `{"type": "lighting_preset"}`. `inspect_scene_3d` with `apply_preset` (and `reset_missing`) previews one without writing; `capture_preset: true` shows what saving the area's look would store.
+- `inspect_scene_3d` `effective_environment: true` reports the values the builder really set, after clamping.
+- Put one `reflection_probe` per room, sized to it, `update_mode` `once`. Keep SSR, SDFGI, volumetric fog and depth of field for scenes that need them.
+- A capture with `include_post_processing: false` leaves out glow, SSAO, SSIL, SSR, adjustments, tonemapping and depth of field. The game's screen overlay is never captured.
+
 ## Spatial rules
 
 - `support`: the highest surface under an object's box; `gap` > 0 means floating, < 0 sunken.
@@ -90,3 +105,52 @@ reload_scene_live path=res://scenes/my_scene.json dry_run=true
 - `reload_scene_live` reloads scenes and maps. For props and assets it refreshes caches and the 3D views; a prop
   open in the Prop Maker isn't reloaded.
 - No path finding check.
+
+## Procedural part shapes
+
+Prop parts can be `frame`, `tube`, `elbow`, `arch`, `stairs` and `railing` besides the six basic shapes, and a `box` can be beveled, through the part's optional `shape_params`. `get_prop_schema` lists every parameter with its default and limits. `scale` is always the part's outer box. Leave `shape_params` out, or write only the values you change. `validate_prop` warns about unknown or out-of-range parameters and stairs that can't be climbed (`STAIRS_STEEP_RAMP`, `STAIRS_STEP_TOO_HIGH`). `inspect_scene_3d` with `include: ["geometry"]` returns each part's mesh and collision numbers (large: ask for one object).
+
+## Paths and decals
+
+A prop part `"shape": "path"` extrudes a profile (circle, rect, l_molding, custom) along `shape_params.points` (`{"p","in","out"}`): use it for rails, pipes, cables, moldings and curbs. Points are metres, `scale` multiplies them, `profile_size` is in metres. `validate_prop` warns `PATH_TIGHT_BEND`, `PATH_PROFILE_INVALID`, `PATH_NOT_CLOSED` and `INVALID_PATH`.
+
+A scene object `"kind": "decal_3d"` projects textures along its -Y inside its `size` box: stains, signs, cracks, markings. Always give `albedo_path`. Decals skip sprites and characters unless `"affect_sprites": true`. `validate_scene` reports `DECAL_NEEDS_ALBEDO`, `DECAL_EMPTY`, `DECAL_VALUE_CLAMPED`, `DECAL_CULL_MASK_EMPTY`, `INVALID_DECAL` and `TOO_MANY_DECALS`.
+
+## Sprites in 3D
+
+`sprite_2d`, `npc` and `player_spawn` take optional `shaded`, `cast_shadow`, `double_sided`, `mipmaps`, `alpha_cut`, `alpha_threshold`, `render_priority`, `sorting_offset`, `ground_offset_px` (texture pixels, positive moves the art down), `billboard_pivot` (`center`/`feet`) and `highlight` (`none`/`hover`/`interact`/`always`) with `highlight_color`. Shared per character: a `sprite3d` block in `characters.json`. An interactable object is an `npc` with a `texture_path` and an `event_id`. Import sprite textures Lossless.
+
+## Vegetation, wind and scatter
+
+- Greenery: add `"kind": "scatter_3d"` objects rather than many props. Set `size` to cover the ground (the box's height must reach it) and keep `count` under 1000 (hard cap 5000; under 10000 per area).
+- Sources: `grass_clump`, `shrub_cluster`, `vine_drape` (hangs from the box's top; place it at a wall or ledge), or `prop` with `prop_id`. `get_asset_catalog` with `type: "foliage_source"` lists the built-ins.
+- Motion needs `environment.wind.enabled`; without it foliage is still. Backlight (`material.foliage.backlight_strength`, 0.5..1.2) shows with a low sun behind the leaves.
+- `inspect_scene_3d` reports `effective_wind` and each scatter's instance count, bounds and first transforms. `render_camera_marker` and `render_all_camera_angles` take `wind_time` to freeze the sway.
+- `validate_scene` reports `INVALID_SCATTER`, `INVALID_ENUM`, `SCATTER_VALUE_CLAMPED`, `SCATTER_DENSE`, `SCATTER_SHADOWS`, `SCATTER_SCENE_BUDGET`, `SCATTER_MISSING_PROP`, `SCATTER_UNSUPPORTED_PROP`, `SCATTER_MATERIAL_IGNORED`, `SCATTER_COMPATIBILITY`, `FOLIAGE_VALUE_CLAMPED` and `FOLIAGE_MODE_MISMATCH`.
+
+## Traversal (Phase 6A)
+
+- Optional keys: area `ground_snap`, `walk_slide`, `camera_bounds` `{"min": [x, z], "max": [x, z]}`; `npc` / `crowd_zone_3d` `ground_snap`; `player_spawn.facing`; exit `arrival_facing` (`down|up|left|right`). Don't add them to an existing area unless asked.
+- After placing doors, exits or NPCs, run `validate` and read the `DOOR_*`, `*_UNREACHABLE`, `SPAWN_ENCLOSED` and `NPC_OFF_GROUND` diagnostics. Reachability results are heuristics.
+- `inspect_scene_3d` answers `walk_path` `{"from": [x, y, z], "moves": [[x, z], ...]}` with where the player ends each move.
+
+## Terrain (Phase 6B)
+
+- `terrain_3d`: `position` (centre), `size` [X,Z], `cells` [X,Z] up to 128, `heights` with `(X+1)*(Z+1)` metres, rows along +Z. Write every height; missing ones are 0.
+- Keep slopes under 50 degrees where the player should walk (rise per cell < 1.19 x cell width).
+- Don't rotate or scale it, and avoid overlapping patches.
+- Check a point with `inspect_scene_3d` query `{"type": "terrain_height", "position": [x, 0, z]}`; try a brush with `{"type": "terrain_brush", "id": "...", "mode": "raise", "at": [x, z], "radius": 2, "amount": 0.5}` (changes nothing).
+
+## Interchange (Phase 7A)
+
+- Never write `studio_requires` yourself: the Studio sets it on save. Keep any names already there.
+- Use `res://` paths only; `ABSOLUTE_PATH` means a path works on one computer.
+- `UNSUPPORTED_FEATURE`: a newer build made the file. Don't rewrite what you don't understand.
+- To move content between projects, use `runtime/tools/interchange.gd` (preview the import before `--apply`). See STUDIO_SPEC.md, "Interchange".
+
+## Video renders (Phase 7B)
+
+- Call `render_event_video` with `dry_run: true` first: it checks the settings, unsupported commands and disk space.
+- Then start it and poll `get_job_status`; `cancel_job` stops it. It reads the saved event file.
+- Test with a small size (`resolution: [320, 180]`, a few `max_seconds`). Use `output_dir` on another drive for long 1080p renders.
+- Schema: `get_schema` `event_render`. See STUDIO_SPEC.md, "Prerendered video".

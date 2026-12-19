@@ -10,6 +10,10 @@ them as skipped. Run one at a time.
 param(
 	[Parameter(Mandatory = $true)][string]$Project,
 	[string]$Godot,
+	# Legacy geometry recorded before a change to the builders (see runtime/tests/ai_geometry_test.gd).
+	[string]$Baseline,
+	# Walk paths recorded before Phase 6A (see runtime/tests/ai_maps_test.gd). Re-record it after editing maps.
+	[string]$WalkBaseline,
 	[switch]$SkipRender
 )
 
@@ -18,6 +22,23 @@ if (-not $Godot) { $Godot = Join-Path $PSScriptRoot "..\bin\godot.windows.editor
 
 if (-not (Test-Path -LiteralPath $Godot)) { Write-Error "No editor build at $Godot"; exit 1 }
 if (-not (Test-Path -LiteralPath (Join-Path $Project "project.godot"))) { Write-Error "No project.godot in $Project"; exit 1 }
+
+# SHA-256 of every authored file in the real project, taken again at the end: the tests only touch the copy.
+function Get-AuthoredHashes {
+	$hashes = @{}
+	foreach ($folder in "scenes", "maps", "props", "data\materials", "events", "dialogue") {
+		$root = Join-Path $Project $folder
+		if (Test-Path -LiteralPath $root) {
+			Get-ChildItem -LiteralPath $root -Recurse -File -Filter *.json | ForEach-Object { $hashes[$_.FullName] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
+		}
+	}
+	foreach ($name in "data\lighting_presets.json", "data\studio_folders.json") {
+		$file = Join-Path $Project $name
+		if (Test-Path -LiteralPath $file) { $hashes[$file] = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash }
+	}
+	return $hashes
+}
+$authored = Get-AuthoredHashes
 
 $scratch = Join-Path ([System.IO.Path]::GetTempPath()) ("studio_ai_test_" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 robocopy $Project $scratch /E /XD .git .tmp /NFL /NDL /NJH /NJS /NP | Out-Null
@@ -34,6 +55,39 @@ $captureArgs = @("--scratch")
 if ($SkipRender) { $captureArgs += "--skip-render"; Write-Host "Render tests SKIPPED (-SkipRender)" }
 & $Godot --headless --path $scratch -s res://runtime/tests/ai_capture_test.gd -- @captureArgs
 if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI capture test FAILED" }
+
+$materialArgs = @("--scratch")
+if ($SkipRender) { $materialArgs += "--skip-render" }
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_materials_test.gd -- @materialArgs
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI materials test FAILED" }
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_environment_test.gd -- @materialArgs
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI environment test FAILED" }
+
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_decals_test.gd -- @captureArgs
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI decals test FAILED" }
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_vegetation_test.gd -- @captureArgs
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI vegetation test FAILED" }
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_sprites_test.gd -- @captureArgs
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI sprites test FAILED" }
+
+if (-not $WalkBaseline) { $WalkBaseline = Join-Path $Project ".tmp\phase6a_walk_baseline.json" }
+$mapsArgs = @() + $captureArgs
+if (Test-Path -LiteralPath $WalkBaseline) { $mapsArgs += "--baseline=" + (Resolve-Path -LiteralPath $WalkBaseline).Path.Replace("\", "/") }
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_maps_test.gd -- @mapsArgs
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI maps test FAILED" }
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_terrain_test.gd -- @captureArgs
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI terrain test FAILED" }
+
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_interchange_test.gd -- --scratch
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI interchange test FAILED" }
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_video_test.gd -- @captureArgs
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI video test FAILED" }
+
+if (-not $Baseline) { $Baseline = Join-Path $Project ".tmp\phase3b_geometry_baseline.json" }
+$geometryArgs = @("--scratch")
+if (Test-Path -LiteralPath $Baseline) { $geometryArgs += "--baseline=" + (Resolve-Path -LiteralPath $Baseline).Path.Replace("\", "/") }
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_geometry_test.gd -- @geometryArgs
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI geometry test FAILED" }
 
 # Headless checks first, then the ones that open windows, one at a time so they don't share GPU memory.
 & $Godot --headless --path $scratch -s res://runtime/tests/ai_inspect_test.gd -- --scratch
@@ -73,6 +127,16 @@ if ($SkipRender) {
 		$failed = 1
 		Write-Host "AI reload test FAILED: the editor wrote no result"
 	}
+}
+
+$after = Get-AuthoredHashes
+$changed = @(@($authored.Keys) + @($after.Keys) | Sort-Object -Unique | Where-Object { $authored[$_] -ne $after[$_] })
+if ($changed.Count -gt 0) {
+	$failed = 1
+	Write-Host "Authored files changed during the run FAILED:"
+	$changed | ForEach-Object { Write-Host "  $_" }
+} else {
+	Write-Host "Authored files unchanged: $($authored.Count) SHA-256 hashes match."
 }
 
 if ($failed -eq 0) {

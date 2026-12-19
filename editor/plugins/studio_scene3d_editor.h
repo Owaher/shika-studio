@@ -41,6 +41,9 @@
 class AspectRatioContainer;
 class Button;
 class CheckBox;
+class StudioScene3DEnvPanel;
+class StudioScene3DFoliagePanel;
+class StudioScene3DTerrainPanel;
 class ConfirmationDialog;
 class EditorFileDialog;
 class GridContainer;
@@ -136,6 +139,10 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 		MENU_DELETE,
 		MENU_ADD_INLINE_PROP, // Phase 2.
 		MENU_ADD_CROWD,
+		MENU_ADD_PROBE, // Reflection probe.
+		MENU_ADD_DECAL,
+		MENU_ADD_SCATTER,
+		MENU_ADD_TERRAIN,
 		MENU_LOCK,
 		MENU_UNLOCK,
 		MENU_UNLOCK_ALL,
@@ -303,6 +310,15 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	ConfirmationDialog *preset_name_dialog = nullptr; // Save Current as Preset... and Rename...
 	LineEdit *preset_name_edit = nullptr;
 	bool preset_renaming = false;
+	CheckBox *preset_reset_check = nullptr; // Apply also clears effects the preset doesn't define.
+	// Optional environment / DOF settings, and the selected light's or probe's extras.
+	StudioScene3DEnvPanel *environment_panel = nullptr;
+	StudioScene3DEnvPanel *item_panel = nullptr;
+	StudioScene3DFoliagePanel *wind_panel = nullptr;
+	StudioScene3DFoliagePanel *scatter_panel = nullptr;
+	StudioScene3DTerrainPanel *terrain_panel = nullptr;
+	bool preview_wind = true; // Editor only.
+	void _set_preview_wind(bool p_on);
 	ConfirmationDialog *preset_confirm_dialog = nullptr; // Overwrite and Delete.
 	bool preset_deleting = false;
 
@@ -348,6 +364,7 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	void _after_edit(bool p_rebuild_tree);
 	void _sync_start();
 	AABB _object_bounds(const Dictionary &p_object) const;
+	AABB _pick_bounds(const Dictionary &p_object) const;
 	AABB _world_bounds(SelectionType p_type, int p_index) const;
 	real_t _grid() const;
 	real_t _angle_snap() const;
@@ -426,6 +443,13 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 
 	// World and selection.
 	void _rebuild_world();
+	// Phase 6A.
+	int walk_overlay_flags = 0; // StudioWalkCheck::OverlayFlags; off so Side Scroll stays uncluttered.
+	ObjectID walk_overlay_world;
+	MenuButton *walk_view_button = nullptr;
+	void _refresh_walk_overlay();
+	void _walk_view_toggled(int p_flag);
+	bool _surface_point(const Point2 &p_pos, Vector3 &r_point) const;
 	void _move_world_nodes(); // Re-places the selected items' nodes without a rebuild.
 	Vector3 _weather_focus() const;
 	void _update_selection_box();
@@ -482,6 +506,7 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	// Lighting presets. Applying one is an undoable scene edit; Save / Overwrite / Rename / Delete write
 	// res://data/lighting_presets.json straight away.
 	void _build_preset_bar();
+	void _panel_changed();
 	void _refresh_presets(const String &p_select_id = String());
 	void _update_preset_buttons();
 	String _selected_preset_id() const;

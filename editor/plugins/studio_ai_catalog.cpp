@@ -34,6 +34,9 @@
 
 #include "studio_ai.h"
 
+#include "studio_foliage.h"
+#include "studio_lighting_presets.h"
+#include "studio_material_presets.h"
 #include "studio_prop_builder.h"
 
 #include "core/io/config_file.h"
@@ -441,19 +444,15 @@ Dictionary _prop_entry(const String &p_path) {
 	for (int i = 0; i < parts.size(); i++) {
 		const Dictionary part = _dict(parts[i]);
 		materials.push_back(part.get("name", String()));
-		const Dictionary material = _dict(part.get("material", Variant()));
-		Array paths = _dict(material.get("face_textures", Variant())).values();
-		paths.push_back(material.get("texture_path", String()));
-		paths.push_back(material.get("normal_texture_path", String()));
-		paths.push_back(material.get("roughness_texture_path", String()));
-		for (const Variant &path : paths) {
-			if (path.get_type() == Variant::STRING && !String(path).is_empty() && !textures.has(path)) {
+		for (const String &path : StudioPropBuilder::part_texture_paths(part)) {
+			if (!textures.has(path)) {
 				textures.push_back(path);
 			}
 		}
 	}
 	entry["materials"] = materials;
 	entry["textures"] = textures;
+	entry["material_presets"] = StudioPropBuilder::material_preset_ids(prop);
 	entry["meshes"] = parts.size();
 	return entry;
 }
@@ -821,6 +820,62 @@ String StudioAI::import_status(const String &p_path, bool p_verify) {
 }
 
 Dictionary StudioAI::get_asset_catalog(const Dictionary &p_args) {
+	// Material presets aren't files to import: built-ins and res://data/materials, listed on request only.
+	if (String(p_args.get("type", String())) == "material_preset") {
+		const String wanted = p_args.get("name", String());
+		Array presets;
+		String problem;
+		for (const Variant &value : StudioMaterialPresets::list(&problem)) {
+			Dictionary entry = Dictionary(value).duplicate(true);
+			entry["type"] = "material_preset";
+			if (wanted.is_empty() || String(entry["id"]).containsn(wanted) || String(entry["name"]).containsn(wanted)) {
+				presets.push_back(entry);
+			}
+		}
+		Dictionary listed = _page(presets, p_args);
+		if (!problem.is_empty()) {
+			listed["problem"] = problem;
+		}
+		return listed;
+	}
+	// Built-in scatter_3d sources: meshes made in code, listed on request only.
+	if (String(p_args.get("type", String())) == "foliage_source") {
+		const String wanted = p_args.get("name", String());
+		Array sources;
+		for (const String &id : StudioFoliage::get_sources()) {
+			if (id == "prop" || (!wanted.is_empty() && !id.containsn(wanted))) {
+				continue;
+			}
+			const Ref<ArrayMesh> mesh = StudioFoliage::builtin_mesh(id);
+			Dictionary entry;
+			entry["type"] = "foliage_source";
+			entry["id"] = id;
+			entry["mode"] = StudioFoliage::builtin_mode(id);
+			entry["triangles"] = mesh->surface_get_array_len(0) / 3;
+			entry["size"] = _vec(mesh->get_aabb().size);
+			entry["anchor"] = id == "vine_drape" ? "top" : "bottom";
+			sources.push_back(entry);
+		}
+		return _page(sources, p_args);
+	}
+	// Lighting presets likewise: the built-ins and res://data/lighting_presets.json.
+	if (String(p_args.get("type", String())) == "lighting_preset") {
+		const String wanted = p_args.get("name", String());
+		Array presets;
+		String problem;
+		for (const Variant &value : StudioLightingPresets::list(&problem)) {
+			Dictionary entry = Dictionary(value).duplicate(true);
+			entry["type"] = "lighting_preset";
+			if (wanted.is_empty() || String(entry["id"]).containsn(wanted) || String(entry["name"]).containsn(wanted)) {
+				presets.push_back(entry);
+			}
+		}
+		Dictionary listed = _page(presets, p_args);
+		if (!problem.is_empty()) {
+			listed["problem"] = problem;
+		}
+		return listed;
+	}
 	int rebuilt = 0;
 	const bool verify = p_args.get("verify_checksums", false);
 	Array entries = _index_assets(rebuilt, verify);

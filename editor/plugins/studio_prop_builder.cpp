@@ -1,5 +1,7 @@
 #include "studio_prop_builder.h"
 
+#include "editor/plugins/studio_foliage.h"
+
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/json.h"
@@ -9,6 +11,9 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "editor/plugins/studio_god_rays.h"
+#include "editor/plugins/studio_interchange.h"
+#include "editor/plugins/studio_material_presets.h"
+#include "editor/plugins/studio_prop_shapes.h"
 #include "scene/3d/light_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/physics/collision_shape_3d.h"
@@ -30,7 +35,8 @@
 #include "scene/resources/surface_tool.h"
 #include "scene/resources/texture.h"
 
-static constexpr const char *PROP_SHAPES[] = { "box", "wedge", "cylinder", "sphere", "cone", "quad" };
+// The last five are procedural (studio_prop_shapes.h).
+static constexpr const char *PROP_SHAPES[] = { "box", "wedge", "cylinder", "sphere", "cone", "quad", "frame", "tube", "elbow", "arch", "stairs", "railing", "path" };
 static constexpr const char *PROP_PIVOTS[] = { "bottom_center", "center", "back_center" };
 static constexpr const char *PROP_FOLDER = "res://props";
 static constexpr double QUAD_THICKNESS = 0.02;
@@ -40,7 +46,7 @@ static constexpr double MIN_PART_SIZE = 0.01;
 // Reading helpers.
 
 static bool _is_round(const String &p_shape) {
-	return p_shape == "cylinder" || p_shape == "sphere" || p_shape == "cone";
+	return p_shape == "cylinder" || p_shape == "sphere" || p_shape == "cone" || StudioPropShapes::is_round(p_shape);
 }
 
 static double _num(const Variant &p_value, double p_default) {
@@ -116,6 +122,95 @@ PackedStringArray StudioPropBuilder::get_faces(const String &p_shape) {
 	return faces;
 }
 
+PackedStringArray StudioPropBuilder::get_transparency_modes() {
+	PackedStringArray modes;
+	for (const char *mode : { "auto", "opaque", "alpha", "scissor", "hash" }) {
+		modes.push_back(mode);
+	}
+	return modes;
+}
+
+PackedStringArray StudioPropBuilder::get_cull_modes() {
+	PackedStringArray modes;
+	for (const char *mode : { "auto", "back", "front", "disabled" }) {
+		modes.push_back(mode);
+	}
+	return modes;
+}
+
+Dictionary StudioPropBuilder::effective_material(const Dictionary &p_material, const String &p_face) {
+	const bool face_linked = !p_face.is_empty() && p_material.get("face_presets", Variant()).get_type() == Variant::DICTIONARY && Dictionary(p_material["face_presets"]).has(p_face);
+	if (!p_material.has("preset") && !face_linked) {
+		return p_material; // Unlinked materials are used exactly as stored.
+	}
+	return normalize_material(StudioMaterialPresets::resolve(p_material, p_face));
+}
+
+PackedStringArray StudioPropBuilder::part_texture_paths(const Dictionary &p_part) {
+	PackedStringArray paths;
+	const Variant value = p_part.get("material", Variant());
+	if (value.get_type() != Variant::DICTIONARY) {
+		return paths;
+	}
+	const Dictionary stored = value;
+	const Variant face_textures = stored.get("face_textures", Variant());
+	Array values = face_textures.get_type() == Variant::DICTIONARY ? Dictionary(face_textures).values() : Array();
+	Array materials;
+	materials.push_back(effective_material(stored));
+	const Variant face_presets = stored.get("face_presets", Variant());
+	if (face_presets.get_type() == Variant::DICTIONARY) {
+		const Array faces = Dictionary(face_presets).keys();
+		for (const Variant &face : faces) {
+			materials.push_back(effective_material(stored, face));
+		}
+	}
+	for (const Variant &entry : materials) {
+		const Dictionary material = entry;
+		for (const char *key : { "texture_path", "normal_texture_path", "roughness_texture_path", "metallic_texture_path", "ao_texture_path", "emission_texture_path" }) {
+			values.push_back(material.get(key, Variant()));
+		}
+	}
+	for (const Variant &path : values) {
+		const String text = _str(path);
+		if (!text.is_empty() && !paths.has(text)) {
+			paths.push_back(text);
+		}
+	}
+	return paths;
+}
+
+PackedStringArray StudioPropBuilder::material_preset_ids(const Dictionary &p_prop) {
+	PackedStringArray ids;
+	const Variant parts = p_prop.get("parts", Variant());
+	if (parts.get_type() != Variant::ARRAY) {
+		return ids;
+	}
+	const Array part_array = parts;
+	for (const Variant &part : part_array) {
+		if (part.get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		const Variant value = Dictionary(part).get("material", Variant());
+		if (value.get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		const Dictionary material = value;
+		Array links;
+		links.push_back(material.get("preset", Variant()));
+		const Variant faces = material.get("face_presets", Variant());
+		if (faces.get_type() == Variant::DICTIONARY) {
+			links.append_array(Dictionary(faces).values());
+		}
+		for (const Variant &link : links) {
+			const String id = _str(link);
+			if (!id.is_empty() && !ids.has(id)) {
+				ids.push_back(id);
+			}
+		}
+	}
+	return ids;
+}
+
 Dictionary StudioPropBuilder::default_material() {
 	Dictionary material;
 	material["tint"] = "#ffffff";
@@ -137,6 +232,14 @@ Dictionary StudioPropBuilder::default_material() {
 	material["normal_texture_path"] = "";
 	material["normal_scale"] = 1.0;
 	material["roughness_texture_path"] = "";
+	material["metallic_texture_path"] = "";
+	material["ao_texture_path"] = "";
+	material["ao_light_affect"] = 0.0;
+	material["emission_texture_path"] = "";
+	material["transparency"] = "auto";
+	material["alpha_scissor_threshold"] = 0.5;
+	material["cull_mode"] = "auto";
+	material["triplanar_sharpness"] = 4.0;
 	return material;
 }
 
@@ -144,12 +247,17 @@ Dictionary StudioPropBuilder::default_part(const String &p_shape, const String &
 	Dictionary part;
 	part["name"] = p_name;
 	part["shape"] = p_shape;
-	part["position"] = _vec3_array(Vector3(0, 0.5, 0));
+	const Vector3 size = StudioPropShapes::default_size(p_shape);
+	part["position"] = _vec3_array(Vector3(0, size.y * 0.5, 0));
 	part["rotation_deg"] = _vec3_array(Vector3());
-	part["scale"] = _vec3_array(Vector3(1, 1, 1));
+	part["scale"] = _vec3_array(size);
 	part["material"] = default_material();
 	part["opacity"] = 1.0;
 	part["editor_locked"] = false;
+	if (p_shape == "path") { // Its points, lying on the floor.
+		part["position"] = _vec3_array(Vector3(0, 0.05, 0));
+		part["shape_params"] = StudioPropShapes::normalize_params(p_shape, Dictionary());
+	}
 	return part;
 }
 
@@ -206,7 +314,7 @@ static Dictionary _normalize_light(const Variant &p_source) {
 	return light;
 }
 
-static Dictionary _normalize_material(const Variant &p_source) {
+Dictionary StudioPropBuilder::normalize_material(const Variant &p_source) {
 	const Dictionary source = p_source.get_type() == Variant::DICTIONARY ? Dictionary(p_source) : Dictionary();
 	Dictionary material;
 	material["tint"] = _color_text(source.get("tint", Variant()), "#ffffff");
@@ -253,6 +361,61 @@ static Dictionary _normalize_material(const Variant &p_source) {
 	material["normal_texture_path"] = _str(source.get("normal_texture_path", Variant()));
 	material["normal_scale"] = CLAMP(_num(source.get("normal_scale", Variant()), 1.0), -4.0, 4.0);
 	material["roughness_texture_path"] = _str(source.get("roughness_texture_path", Variant()));
+	material["metallic_texture_path"] = _str(source.get("metallic_texture_path", Variant()));
+	material["ao_texture_path"] = _str(source.get("ao_texture_path", Variant()));
+	material["ao_light_affect"] = CLAMP(_num(source.get("ao_light_affect", Variant()), 0.0), 0.0, 1.0);
+	material["emission_texture_path"] = _str(source.get("emission_texture_path", Variant()));
+	const String transparency = _str(source.get("transparency", Variant()));
+	material["transparency"] = get_transparency_modes().has(transparency) ? transparency : String("auto");
+	material["alpha_scissor_threshold"] = CLAMP(_num(source.get("alpha_scissor_threshold", Variant()), 0.5), 0.0, 1.0);
+	const String cull_mode = _str(source.get("cull_mode", Variant()));
+	material["cull_mode"] = get_cull_modes().has(cull_mode) ? cull_mode : String("auto");
+	material["triplanar_sharpness"] = CLAMP(_num(source.get("triplanar_sharpness", Variant()), 4.0), 0.1, 64.0);
+	// The preset link keys are stored only when set, so unlinked materials don't carry them.
+	const String preset = _str(source.get("preset", Variant()));
+	if (!preset.is_empty()) {
+		material["preset"] = preset;
+		Array overrides;
+		const Variant override_value = source.get("preset_overrides", Variant());
+		if (override_value.get_type() == Variant::ARRAY) {
+			const Array override_source = override_value;
+			for (const Variant &key : override_source) {
+				if (key.get_type() == Variant::STRING && !overrides.has(key)) {
+					overrides.push_back(key);
+				}
+			}
+		}
+		material["preset_overrides"] = overrides;
+	}
+	// Stored only when set: a material without it stays a StandardMaterial3D.
+	if (source.get("foliage", Variant()).get_type() == Variant::DICTIONARY) {
+		Dictionary foliage = StudioFoliage::normalize_block(source["foliage"]);
+		foliage.merge(Dictionary(source["foliage"])); // Adds only the keys Studio doesn't read.
+		material["foliage"] = foliage;
+	}
+	const Variant face_preset_value = source.get("face_presets", Variant());
+	if (face_preset_value.get_type() == Variant::DICTIONARY) {
+		const Dictionary face_source = face_preset_value;
+		Dictionary face_presets;
+		const Array face_keys = face_source.keys();
+		for (const Variant &key : face_keys) {
+			const String id = _str(face_source[key]);
+			if (key.get_type() == Variant::STRING && !id.is_empty()) {
+				face_presets[key] = id;
+			}
+		}
+		if (!face_presets.is_empty()) {
+			material["face_presets"] = face_presets;
+		}
+	}
+	// Keys Studio doesn't read survive a load and save.
+	const Array source_keys = source.keys();
+	for (const Variant &key : source_keys) {
+		const String name = key;
+		if (!material.has(key) && name != "preset" && name != "preset_overrides" && name != "foliage" && name != "face_presets") {
+			material[key] = source[key];
+		}
+	}
 	return material;
 }
 
@@ -279,9 +442,21 @@ static Dictionary _normalize_part(const Variant &p_source) {
 	part["position"] = _vec3_array(_read_vec3(source.get("position", Variant()), Vector3()));
 	part["rotation_deg"] = _vec3_array(_read_vec3(source.get("rotation_deg", Variant()), Vector3()));
 	part["scale"] = _vec3_array(size);
-	part["material"] = _normalize_material(source.get("material", Variant()));
+	part["material"] = StudioPropBuilder::normalize_material(source.get("material", Variant()));
 	part["opacity"] = CLAMP(_num(source.get("opacity", Variant()), 1.0), 0.0, 1.0);
 	part["editor_locked"] = source.get("editor_locked", false).booleanize();
+	// Stored only when something differs from the shape's defaults.
+	const Dictionary shape_params = StudioPropShapes::normalize_params(shape, source.get("shape_params", Variant()));
+	if (!shape_params.is_empty()) {
+		part["shape_params"] = shape_params;
+	}
+	// Keys Studio doesn't read survive a load and save.
+	const Array source_keys = source.keys();
+	for (const Variant &key : source_keys) {
+		if (!part.has(key) && String(key) != "shape_params") {
+			part[key] = source[key];
+		}
+	}
 	return part;
 }
 
@@ -441,6 +616,9 @@ void StudioPropBuilder::clear_prop_cache() {
 	_prop_index.clear();
 	_prop_index_valid = false;
 	_prop_generation++;
+	StudioPropShapes::clear_cache();
+	StudioFoliage::clear_cache();
+	StudioMaterialPresets::clear_cache(); // Also on shutdown, while the parsed Dictionaries can still be freed.
 }
 
 Dictionary StudioPropBuilder::read_prop(const String &p_path) {
@@ -479,7 +657,9 @@ Error StudioPropBuilder::write_prop(const String &p_path, const Dictionary &p_pr
 	}
 	_prop_files.erase(p_path); // Two writes can share one modified time.
 	_prop_generation++;
-	if (!file->store_string(JSON::stringify(p_prop, "\t", false) + "\n")) {
+	Dictionary prop = p_prop.duplicate();
+	StudioInterchange::stamp_requires(prop);
+	if (!file->store_string(JSON::stringify(prop, "\t", false) + "\n")) {
 		return ERR_FILE_CANT_WRITE;
 	}
 	if (_prop_index_valid && p_path.begins_with(String(PROP_FOLDER)) && !_prop_index.has(p_path.get_file().get_basename())) {
@@ -561,8 +741,7 @@ Vector3 StudioPropBuilder::part_size(const Dictionary &p_part) {
 }
 
 AABB StudioPropBuilder::part_local_aabb(const Dictionary &p_part) {
-	const Vector3 size = part_size(p_part);
-	return AABB(-size * 0.5, size);
+	return StudioPropShapes::local_aabb(_str(p_part.get("shape", Variant()), "box"), part_size(p_part), p_part.get("shape_params", Variant()));
 }
 
 bool StudioPropBuilder::is_model_prop(const Dictionary &p_prop) {
@@ -844,14 +1023,28 @@ Vector3 StudioPropBuilder::pivot_point(const Dictionary &p_prop) {
 // ---------------------------------------------------------------------------------------------
 // Meshes, materials and collision shapes.
 
+static Ref<Texture2D> _load_texture(const Dictionary &p_material, const char *p_key) {
+	const String path = _str(p_material.get(p_key, Variant()));
+	if (path.is_empty() || !ResourceLoader::exists(path)) {
+		return Ref<Texture2D>();
+	}
+	return ResourceLoader::load(path);
+}
+
 static Ref<StandardMaterial3D> _make_material(const Dictionary &p_material, const String &p_texture_override, bool p_double_sided) {
 	Ref<StandardMaterial3D> mat;
 	mat.instantiate();
 	Color tint = Color::html(_str(p_material.get("tint", Variant()), "#ffffff"));
 	tint.a = CLAMP(_num(p_material.get("alpha", Variant()), 1.0), 0.0, 1.0);
 	mat->set_albedo(tint);
-	if (tint.a < 0.999) {
+	const String transparency = _str(p_material.get("transparency", Variant()), "auto");
+	if (transparency == "alpha" || (transparency == "auto" && tint.a < 0.999)) {
 		mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+	} else if (transparency == "scissor") {
+		mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA_SCISSOR);
+		mat->set_alpha_scissor_threshold(CLAMP(_num(p_material.get("alpha_scissor_threshold", Variant()), 0.5), 0.0, 1.0));
+	} else if (transparency == "hash") {
+		mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA_HASH);
 	}
 	mat->set_metallic(_num(p_material.get("metallic", Variant()), 0.0));
 	mat->set_uv1_offset(_read_vec3(p_material.get("uv_offset", Variant()), Vector3()));
@@ -864,7 +1057,7 @@ static Ref<StandardMaterial3D> _make_material(const Dictionary &p_material, cons
 	}
 	if (p_material.get("triplanar", true).booleanize()) {
 		mat->set_flag(BaseMaterial3D::FLAG_UV1_USE_TRIPLANAR, true);
-		mat->set_uv1_triplanar_blend_sharpness(4.0);
+		mat->set_uv1_triplanar_blend_sharpness(CLAMP(_num(p_material.get("triplanar_sharpness", Variant()), 4.0), 0.1, 64.0));
 	}
 	mat->set_uv1_scale(_read_vec3(p_material.get("uv_scale", Variant()), Vector3(1, 1, 1)));
 	mat->set_roughness(_num(p_material.get("roughness", Variant()), 0.8));
@@ -884,15 +1077,33 @@ static Ref<StandardMaterial3D> _make_material(const Dictionary &p_material, cons
 			mat->set_texture(BaseMaterial3D::TEXTURE_ROUGHNESS, roughness_texture);
 		}
 	}
+	// Each map is set only when it has a path, so other materials keep their shader as it was.
+	const Ref<Texture2D> metallic_texture = _load_texture(p_material, "metallic_texture_path");
+	if (metallic_texture.is_valid()) {
+		mat->set_texture(BaseMaterial3D::TEXTURE_METALLIC, metallic_texture);
+	}
+	const Ref<Texture2D> ao_texture = _load_texture(p_material, "ao_texture_path");
+	if (ao_texture.is_valid()) {
+		mat->set_feature(BaseMaterial3D::FEATURE_AMBIENT_OCCLUSION, true);
+		mat->set_texture(BaseMaterial3D::TEXTURE_AMBIENT_OCCLUSION, ao_texture);
+		mat->set_ao_light_affect(CLAMP(_num(p_material.get("ao_light_affect", Variant()), 0.0), 0.0, 1.0));
+	}
 	const double energy = _num(p_material.get("emission_energy", Variant()), 0.0);
 	if (energy > 0.0) {
 		mat->set_feature(BaseMaterial3D::FEATURE_EMISSION, true);
 		mat->set_emission(Color::html(_str(p_material.get("emission_color", Variant()), "#000000")));
 		mat->set_emission_energy_multiplier(energy);
+		const Ref<Texture2D> emission_texture = _load_texture(p_material, "emission_texture_path");
+		if (emission_texture.is_valid()) {
+			mat->set_texture(BaseMaterial3D::TEXTURE_EMISSION, emission_texture);
+		}
 	}
 	mat->set_texture_filter(p_material.get("filter_nearest", true).booleanize() ? BaseMaterial3D::TEXTURE_FILTER_NEAREST_WITH_MIPMAPS : BaseMaterial3D::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS);
-	if (p_double_sided) {
+	const String cull_mode = _str(p_material.get("cull_mode", Variant()), "auto");
+	if (cull_mode == "disabled" || (cull_mode == "auto" && p_double_sided)) {
 		mat->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+	} else if (cull_mode == "front") {
+		mat->set_cull_mode(BaseMaterial3D::CULL_FRONT);
 	}
 	return mat;
 }
@@ -1049,7 +1260,9 @@ void StudioPropBuilder::apply_sprite_opacity(Sprite3D *p_sprite, real_t p_opacit
 	Color modulate = p_sprite->get_modulate();
 	modulate.a = CLAMP(p_opacity, real_t(0), real_t(1));
 	p_sprite->set_modulate(modulate);
-	p_sprite->set_alpha_cut_mode(p_opacity >= FULL_OPACITY ? SpriteBase3D::ALPHA_CUT_DISCARD : SpriteBase3D::ALPHA_CUT_DISABLED);
+	// A see-through sprite blends; back at full opacity it gets its configured "alpha_cut" again.
+	const int configured = p_sprite->get_meta("studio_alpha_cut", int(SpriteBase3D::ALPHA_CUT_DISCARD));
+	p_sprite->set_alpha_cut_mode(p_opacity >= FULL_OPACITY ? SpriteBase3D::AlphaCutMode(configured) : SpriteBase3D::ALPHA_CUT_DISABLED);
 }
 
 // A see-through copy of p_material (a plain white one when there is none), so the shared original stays opaque.
@@ -1138,6 +1351,15 @@ Light3D *StudioPropBuilder::make_light(const Dictionary &p_light) {
 	light->set_color(color);
 	light->set_shadow(data.get("shadow_enabled", false).booleanize());
 	light->set_param(Light3D::PARAM_SHADOW_BLUR, CLAMP(_num(data.get("shadow_blur", Variant()), 1.0), 0.0, 10.0));
+	// Bias: only when the prop sets it, so each light type keeps the engine's default.
+	const Variant bias = data.get("shadow_bias", Variant());
+	if (bias.get_type() == Variant::INT || bias.get_type() == Variant::FLOAT) {
+		light->set_param(Light3D::PARAM_SHADOW_BIAS, CLAMP(double(bias), 0.0, 10.0));
+	}
+	const Variant normal_bias = data.get("shadow_normal_bias", Variant());
+	if (normal_bias.get_type() == Variant::INT || normal_bias.get_type() == Variant::FLOAT) {
+		light->set_param(Light3D::PARAM_SHADOW_NORMAL_BIAS, CLAMP(double(normal_bias), 0.0, 10.0));
+	}
 	light->set_transform(part_transform(data));
 	const double opacity = _num(data.get("ray_opacity", Variant()), 0.25);
 	light->set_meta("studio_ray_opacity", opacity);
@@ -1272,6 +1494,19 @@ static Vector3 _scaled_part_size(const Vector3 &p_size, const Basis &p_rotation,
 // ---------------------------------------------------------------------------------------------
 // Building.
 
+Ref<StandardMaterial3D> StudioPropBuilder::make_standard_material(const Dictionary &p_material, bool p_double_sided) {
+	return _make_material(p_material, String(), p_double_sided);
+}
+
+// The foliage shader when the material's "foliage" block is enabled, else the StandardMaterial3D.
+static Ref<Material> _surface_material(const Dictionary &p_material, const String &p_texture_override, bool p_double_sided, const AABB &p_bounds) {
+	const Variant foliage = p_material.get("foliage", Variant());
+	if (foliage.get_type() == Variant::DICTIONARY && Dictionary(foliage).get("enabled", false).booleanize()) {
+		return StudioFoliage::make_material(p_material, p_texture_override, p_bounds);
+	}
+	return _make_material(p_material, p_texture_override, p_double_sided);
+}
+
 Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_options) {
 	const Dictionary prop = normalize(p_prop);
 	const Dictionary physics = resolve_physics(prop, p_options.physics_override);
@@ -1396,16 +1631,27 @@ Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_opti
 		const String shape = part["shape"];
 		const Vector3 size = part_size(part);
 		const Transform3D xf = part_transform(part);
-		const Dictionary material = part["material"];
-		const Dictionary face_textures = material["face_textures"];
+		const Dictionary stored = part["material"];
+		const Dictionary material = effective_material(stored);
+		const Dictionary face_textures = stored["face_textures"]; // Per part, never from a preset.
+		const Variant face_preset_value = stored.get("face_presets", Variant());
+		const Dictionary face_presets = face_preset_value.get_type() == Variant::DICTIONARY ? Dictionary(face_preset_value) : Dictionary();
 		const PackedStringArray faces = get_faces(shape);
 
 		bool has_face_texture = false;
 		for (const String &face : faces) {
-			has_face_texture = has_face_texture || !_str(face_textures.get(face, Variant())).is_empty();
+			has_face_texture = has_face_texture || !_str(face_textures.get(face, Variant())).is_empty() || face_presets.has(face);
 		}
-		const bool faceted = shape == "wedge" || (shape == "box" && has_face_texture);
-		Ref<Mesh> mesh = faceted ? Ref<Mesh>(_make_faceted_mesh(shape, size)) : _make_simple_mesh(shape, size);
+		// A procedural shape, or a beveled box; a box without a bevel takes the code it always did.
+		const Variant shape_params = part.get("shape_params", Variant());
+		const bool procedural = StudioPropShapes::handles(shape, size, shape_params);
+		const bool faceted = shape == "wedge" || (shape == "box" && (has_face_texture || procedural));
+		Ref<Mesh> mesh;
+		if (procedural) {
+			mesh = StudioPropShapes::mesh(shape, size, shape_params);
+		} else {
+			mesh = faceted ? Ref<Mesh>(_make_faceted_mesh(shape, size)) : _make_simple_mesh(shape, size);
+		}
 
 		MeshInstance3D *instance = memnew(MeshInstance3D);
 		instance->set_name(String(part["name"]));
@@ -1413,16 +1659,71 @@ Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_opti
 		instance->set_transform(xf);
 		instance->set_meta("part_index", i);
 		content->add_child(instance, true);
-		const Ref<StandardMaterial3D> base = _make_material(material, String(), shape == "quad");
+		const AABB bounds = mesh->get_aabb();
+		const Ref<Material> base = _surface_material(material, String(), shape == "quad", bounds);
 		if (faceted) {
 			for (int s = 0; s < faces.size(); s++) {
 				const String override_path = _str(face_textures.get(faces[s], Variant()));
-				instance->set_surface_override_material(s, override_path.is_empty() ? base : _make_material(material, override_path, false));
+				// A face texture beats the face's preset, which beats the part's.
+				const bool linked = face_presets.has(faces[s]);
+				const Dictionary face_material = linked ? effective_material(stored, faces[s]) : material;
+				instance->set_surface_override_material(s, !linked && override_path.is_empty() ? base : _surface_material(face_material, override_path, false, bounds));
 			}
 		} else {
 			instance->set_surface_override_material(0, base);
 		}
 		apply_opacity(instance, read_opacity(prop) * read_opacity(part));
+
+		// A procedural shape is solid as its convex pieces (a doorway stays open). A beveled box is one box.
+		if (procedural && shape != "box") {
+			const Vector<StudioPropShapes::Piece> pieces = StudioPropShapes::pieces(shape, size, shape_params);
+			if (rigid) {
+				for (const StudioPropShapes::Piece &piece : pieces) {
+					Vector<Vector3> points;
+					for (const Vector3 &point : StudioPropShapes::piece_points(piece)) {
+						points.push_back(content->get_position() + xf.xform(point) * body_scale);
+					}
+					Ref<ConvexPolygonShape3D> hull;
+					hull.instantiate();
+					hull->set_points(points);
+					CollisionShape3D *piece_collision = memnew(CollisionShape3D);
+					piece_collision->set_shape(hull);
+					rigid->add_child(piece_collision, true);
+				}
+			}
+			if (has_collision && (p_options.collision || p_options.wireframe)) {
+				for (const StudioPropShapes::Piece &piece : pieces) {
+					Vector3 offset;
+					const Ref<Shape3D> piece_resource = StudioPropShapes::piece_shape(piece, offset);
+					const Transform3D piece_xf = xf * Transform3D(Basis(), offset);
+					if (p_options.collision && !rigid) {
+						if (!body) {
+							body = memnew(StaticBody3D);
+							body->set_name("Collision");
+							content->add_child(body);
+						}
+						CollisionShape3D *collision_shape = memnew(CollisionShape3D);
+						collision_shape->set_shape(piece_resource);
+						collision_shape->set_transform(piece_xf);
+						body->add_child(collision_shape, true);
+					}
+					if (p_options.wireframe) {
+						if (!debug_root) {
+							debug_root = memnew(Node3D);
+							debug_root->set_name("CollisionDebug");
+							content->add_child(debug_root);
+						}
+						MeshInstance3D *lines = memnew(MeshInstance3D);
+						lines->set_mesh(piece_resource->get_debug_mesh());
+						lines->set_material_override(_make_debug_material(Color(0.25, 1.0, 0.45)));
+						lines->set_transform(piece_xf);
+						lines->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+						debug_root->add_child(lines);
+					}
+				}
+			}
+			continue;
+		}
 
 		if (rigid) {
 			// A moving prop always collides: one shape per part, straight under the body.

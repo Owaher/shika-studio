@@ -1400,3 +1400,106 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - Checked without compiling: the new GDScript parses; `preview_run.gd` played a fixture event twice with the same trace, captured it, and refused to run outside its sandbox.
 - Next: compile (scons), run `tools\studio_ai_test.ps1`, rerun `write_schemas`, try the save conflict prompt and the MCP tools in the editor.
 - After the first build: `get_job_status` reported `UNKNOWN_JOB` when a poll landed while the job process was replacing its status file; a job with a request file now reads as running (needs a rebuild). Check in `ai_preview_test.gd`.
+
+## Phase 2A: material presets and PBR channels (C++ not compiled yet)
+
+Branch `phase2a-materials-lighting` (game runtime on its `main`, uncommitted).
+
+- Linked material presets with a local snapshot, `preset_overrides` and per-face `face_presets`; six texture-free built-ins; project files in `res://data/materials`.
+- Metallic, AO and emission maps, AO light affect, transparency and cull modes, triplanar sharpness.
+- Prop Maker: preset picker, Reset Override, Detach, Save as Preset, Update Preset, per-face pickers. The old copy-once quick presets are replaced by the linked ones.
+- AI: schema, `get_asset_catalog` type `material_preset`, validation codes, inspect fields, cache clearing.
+- Tests: smoke checks, `ai_materials_test.gd`, and SHA-256 checks of authored files in `tools/studio_ai_test.ps1`.
+- Note for 2B: applying an old lighting preset must not silently reset newly enabled effects.
+
+## Phase 2B + 2C: lighting, reflections, atmosphere, post-processing, folders (C++ not compiled yet)
+
+Branch `phase2b-2c-lighting-post` from `phase2a-materials-lighting` (game runtime on its `main`, uncommitted).
+
+- Optional environment keys (ambient / reflection source, fog extras, SSR, SDFGI, volumetric fog, adjustments), `camera.dof`, light shadow bias, `reflection_probe` object, Kelvin helper, three built-in presets, non-destructive preset apply.
+- Database Registries: Expand All / Collapse All with remembered folds.
+- AI: schema, catalog type `lighting_preset`, validation codes, inspect effective values and preset preview, capture options.
+- Tests: smoke checks and `ai_environment_test.gd`; `studio_folders.json` added to the authored-file check.
+- Manual checklist after the build: folders fold, Expand All and stay folded after a restart; Kelvin writes a hex colour; depth of field in Camera Mode, sharp in Free Roam, back again; applying an old preset keeps SSR and fog extras.
+- Known: in the game (not Play), a probe outside all geometry widens automatic walk limits to its position (`game_runner.gd` left untouched).
+
+## Phase 3A: beveled boxes and procedural part shapes (C++ not compiled yet)
+
+Branch `phase3a-geometry` from `main` (3a77dac1); the game runtime is on its `main`, uncommitted.
+
+- New `studio_prop_shapes.*` / `runtime/core/prop_shapes.gd`: bevels and `frame`, `tube`, `elbow`, `arch`, `stairs`, `railing`, with shared convex collision pieces used by physics, walk solids, picking and wireframes.
+- Prop Maker: add menu entries, generic `shape_params` rows (`studio_assets_page_shapes.cpp`), picking and Surface Snap through openings, mirroring and symmetry twins.
+- AI: schema fields, validation warnings, `geometry` in `inspect_scene_3d`.
+- Tests: walking checks in `smoke_test.gd`; `ai_geometry_test.gd` (legacy and saved-prop parity against a baseline taken before the change, limits, C++/GDScript parity); added to `studio_ai_test.ps1`.
+- Manual checklist after the build: add each new shape; edit its parameters and undo; Mirror X / Y / Z on stairs, elbow and a frame with a panel; symmetry mode while editing a parameter; click through a doorway; a dynamic prop made of the new shapes in Play.
+- Later: Phase 3B (decals, paths) and, with it, the walk-bounds drift (`game_runner.gd` ignores only `crowd_zone_3d`; Play also ignores `reflection_probe`).
+- Future cleanup: `game_runner.gd` calls a game-specific `_rm_is_trio_cart()` check, against the game-agnostic runtime rule. Not changed here.
+
+## Phase 3B: decals, extruded paths, walk-limit fix (C++ not compiled yet)
+
+Branch `phase3b-decals-paths` from `main` (03fc4d46); the game runtime is on its `main`, uncommitted.
+
+- `path` part shape in both shape libraries, with point editing in the Prop Maker (`studio_assets_page_path.cpp`).
+- `decal_3d` object in both builders, the 3D editor's Add menu and lighting panel, AI schema / validate / inspect.
+- `game_runner.gd`: automatic walk limits now skip `reflection_probe` and `decal_3d`, as Play in the Studio does.
+- Tests: path parity and limits in `ai_geometry_test.gd` (baseline `.tmp/phase3b_geometry_baseline.json`, now with the 3A variants), new `ai_decals_test.gd`, a walk-limit check in `smoke_test.gd`. The 3A editor parity passed against the 3A build before these changes.
+- Manual checklist after the build: add a Path, Edit Points, drag a point and a handle, insert / delete / smooth / corner, close the loop, undo; mirror an L molding; symmetry mode while dragging; click through a path's bend. Add a Decal, set its albedo, rotate it onto a wall, check the panel rows and undo.
+
+## Phase 4: foliage wind, backlit leaves, scatter_3d
+
+Branch `phase4-vegetation-wind` from `main` (e21bcebf); the game runtime is on its `main`.
+
+Design:
+- `environment.wind` is optional and per scene; omitted or disabled means still. It is set on each foliage material after the build, so `project.godot` gets no global shader uniforms.
+- A material's `foliage` block is stored only when present; `enabled` swaps its StandardMaterial3D for one cached shader per feature set (`studio_foliage.*` / `runtime/core/foliage_builder.gd`).
+- `scatter_3d` is a box object (`opacity` 0, so older builds show nothing) built into one MultiMeshInstance3D. Placement is a masked 32-bit xorshift with 8 draws per candidate, identical in C++ and GDScript.
+- Ground is the floor plus static walk solids, so it needs no physics server and works headless.
+- The 3D editor rebuilds its world on every edit, so a scatter is regenerated then (same seed, same result), not only on Resnap.
+
+Baseline on the pre-Phase-4 binary: everything passed except 4 checks in `ai_decals_test.gd`, a bug in the test itself (it read `errors` / `warnings` instead of `diagnostics`), now fixed. 41 authored-file hashes matched.
+
+- **Older builds:** they don't know `scatter_3d`. They hide it (`opacity` 0), but saving the scene from one can drop or alter its keys, so don't save scenes with vegetation from a pre-Phase-4 editor.
+- **RTX 3050 density:** keep a scatter under 1000 instances and a scene under 10000; turn `cast_shadow` on only up to about 250. `count` is capped at 5000. `validate_scene` warns past these.
+- **Compatibility renderer:** foliage uses alpha scissor and `BACKLIGHT` only; heavy scatters with backlight are slower there and should be checked by eye. The captures run on Forward+ only.
+- Not done: no Foliage section in the Prop Maker (optional in the plan); a prop part's `foliage` block is edited as JSON.
+- Manual checklist: Add > Add Vegetation Scatter; move, resize, change source / seed / count and undo; turn on Scene Wind and toggle Preview Wind; select a prop standing inside grass; point a scatter at a prop; a vine drape on a wall; backlit leaves against the sun; walk through grass in Play.
+
+## Phase 5: pixel-art sprites and interactables (branch phase5-pixel-art-sprites)
+
+- Sprites, blob shadows and balloons moved to render layer 20; decals strip it unless `affect_sprites`. Existing decals therefore stop painting sprites.
+- One sprite setup in each builder (`configure_sprite` + `anchor_sprite`) used by scene objects, the walking player and crowd walkers; optional keys and the `characters.json` `sprite3d` block; outline overlay shader.
+- `apply_sprite_opacity` and the per-frame depth writes restore the configured `alpha_cut`.
+- Editor: inspector rows, "Affect Sprites" on the Decal panel, "3D Sprite" tab on the Characters page, billboard-aware click picking.
+- Tests: `runtime/tests/ai_sprites_test.gd`; `ai_decals_test.gd` now requires that decals skip sprites.
+- C++ needs a rebuild; its validator, schema and inspect checks are skipped on older editor builds.
+
+## Phase 6A: map traversal, validation and walk view (branch phase6-maps-traversal; C++ not compiled yet)
+
+- Optional `ground_snap`, `walk_slide`, `camera_bounds`, `facing`, `arrival_facing`; shared walk functions in both builders, used by Play and `game_runner.gd`.
+- Editor: inspector rows, Walk View overlay (off by default), surface placement. New `studio_walk_check.{h,cpp}`.
+- AI: schema keys, traversal validator codes, `walk_path` / `ground_walk` / `camera_point` inspect queries.
+- Tests: `runtime/tests/ai_maps_test.gd` and `ai_maps_baseline.gd`; 163 legacy walks recorded before the change replay identically.
+- Deferred to 6B: `terrain_3d` heightfield patches with basic raise / lower / smooth / flatten brushes. Not planned in Phase 6: moving platforms carrying the player.
+
+## Phase 6B: terrain_3d heightfield and sculpting (branch phase6b-terrain; C++ syntax-checked only)
+
+- New `studio_terrain.{h,cpp}` (+ `runtime/core/terrain_builder.gd`), `studio_scene3d_terrain_panel.{h,cpp}`.
+- Walking, scatter, blob shadows, god rays, floor holes, physics floor, editor picking, schema, validator, inspect.
+- Test: `runtime/tests/ai_terrain_test.gd`; parity, brush and validator checks are skipped on older editor builds.
+
+## Phase 7A: interchange safety (branch phase7-interchange-video; C++ not compiled yet)
+
+- New `studio_interchange.{h,cpp}` and `runtime/tools/interchange.gd`: `studio_requires`, packages with SHA-256 manifest and preview-first import.
+- One-call save hooks in `studio_scene3d_editor.cpp`, `studio_prop_builder.cpp` and `studio_area_io.cpp`.
+- Fixed: saving a prop dropped unknown keys inside parts, materials and foliage blocks (C++ and `prop_builder.gd`).
+- Validator codes `UNSUPPORTED_FEATURE`, `INVALID_REQUIRES`, `ABSOLUTE_PATH`; schema and inspect list `studio_requires`.
+- Test: `runtime/tests/ai_interchange_test.gd` (C++ parity and validator checks skipped on older builds). The runner's SHA-256 guard now covers `events` and `dialogue`.
+- Kimya (read-only check): keeps unknown top-level and object keys, so `studio_requires` passes through unchecked, but its prop save drops unknown part and material keys and `shape_params`, and rewrites unknown shapes (all Phase 3 shapes) to `box`. Its builder has none of the decal, scatter, terrain or probe kinds.
+- Not done: 7B (video).
+
+## Phase 7B: prerendered video (branch phase7-interchange-video; C++ not compiled yet)
+
+- New `runtime/tools/ai/video_run.gd` (extends `preview_run.gd`), `studio_ai_video.cpp` (`render_event_video`, `event_render` schema) and `studio_video_render_dialog.{h,cpp}`.
+- `studio_events_page.{h,cpp}`: one "Render Video..." button and its handler.
+- `vid_` jobs: up to 4 hours, `studio_vid_` sandboxes the preview sweep never matches, a lock file, a stall check.
+- Test: `runtime/tests/ai_video_test.gd` (tool checks skipped on builds without 7B), added to `studio_ai_test.ps1`.

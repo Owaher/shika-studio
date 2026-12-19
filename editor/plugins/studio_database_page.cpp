@@ -1660,6 +1660,7 @@ StudioDatabasePage::StudioDatabasePage() {
 	entry_tree->connect("duplicate_requested", callable_mp(this, &StudioDatabasePage::_duplicate_entries));
 	entry_tree->connect("delete_requested", callable_mp(this, &StudioDatabasePage::_delete_entries));
 	entry_tree->set_delete_confirmation(true, TTRC("Events and scenes that use these IDs keep them as text. Nothing is written until Save All."));
+	entry_tree->enable_fold_controls();
 	entry_tree->set_list_key(String("database_") + REGISTRY_ID_KINDS[REG_FLAGS]);
 	center->add_child(entry_tree);
 	insert_button = memnew(Button);
