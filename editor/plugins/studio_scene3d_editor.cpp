@@ -2866,7 +2866,8 @@ void StudioScene3DEditor::_fill_fields() {
 	updating = true;
 	const int cls = _selected_class();
 	inspector->set_visible(scene_open);
-	const String headings[] = { TTR("Prop"), TTR("Sprite"), TTR("NPC"), TTR("Player Spawn"), TTR("Trigger"), TTR("Sun"), TTR("Omni Light"), TTR("Spot Light"), TTR("Camera Angle Marker"), TTR("Scene Camera"), TTR("Crowd Zone"), TTR("Tile"), String(), TTR("Reflection Probe") };
+	const String headings[] = { TTR("Prop"), TTR("Sprite"), TTR("NPC"), TTR("Player Spawn"), TTR("Trigger"), TTR("Sun"), TTR("Omni Light"), TTR("Spot Light"), TTR("Camera Angle Marker"), TTR("Scene Camera"), TTR("Crowd Zone"), TTR("Tile"), String(), TTR("Reflection Probe"), TTR("Decal"), TTR("Vegetation Scatter"), TTR("Terrain") };
+	static_assert(sizeof(headings) / sizeof(headings[0]) == CLS_TERRAIN + 1, "One heading per ItemClass.");
 	if (cls < 0) {
 		item_heading->set_text(TTR("Nothing selected"));
 	} else if (selection.size() > 1) {
