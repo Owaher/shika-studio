@@ -19,6 +19,21 @@ if (-not $Godot) { $Godot = Join-Path $PSScriptRoot "..\bin\godot.windows.editor
 if (-not (Test-Path -LiteralPath $Godot)) { Write-Error "No editor build at $Godot"; exit 1 }
 if (-not (Test-Path -LiteralPath (Join-Path $Project "project.godot"))) { Write-Error "No project.godot in $Project"; exit 1 }
 
+# SHA-256 of every authored file in the real project, taken again at the end: the tests only touch the copy.
+function Get-AuthoredHashes {
+	$hashes = @{}
+	foreach ($folder in "scenes", "maps", "props", "data\materials") {
+		$root = Join-Path $Project $folder
+		if (Test-Path -LiteralPath $root) {
+			Get-ChildItem -LiteralPath $root -Recurse -File -Filter *.json | ForEach-Object { $hashes[$_.FullName] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
+		}
+	}
+	$presets = Join-Path $Project "data\lighting_presets.json"
+	if (Test-Path -LiteralPath $presets) { $hashes[$presets] = (Get-FileHash -LiteralPath $presets -Algorithm SHA256).Hash }
+	return $hashes
+}
+$authored = Get-AuthoredHashes
+
 $scratch = Join-Path ([System.IO.Path]::GetTempPath()) ("studio_ai_test_" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 robocopy $Project $scratch /E /XD .git .tmp /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { Write-Error "Copying the project failed"; exit 1 }
@@ -34,6 +49,11 @@ $captureArgs = @("--scratch")
 if ($SkipRender) { $captureArgs += "--skip-render"; Write-Host "Render tests SKIPPED (-SkipRender)" }
 & $Godot --headless --path $scratch -s res://runtime/tests/ai_capture_test.gd -- @captureArgs
 if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI capture test FAILED" }
+
+$materialArgs = @("--scratch")
+if ($SkipRender) { $materialArgs += "--skip-render" }
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_materials_test.gd -- @materialArgs
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI materials test FAILED" }
 
 # Headless checks first, then the ones that open windows, one at a time so they don't share GPU memory.
 & $Godot --headless --path $scratch -s res://runtime/tests/ai_inspect_test.gd -- --scratch
@@ -73,6 +93,16 @@ if ($SkipRender) {
 		$failed = 1
 		Write-Host "AI reload test FAILED: the editor wrote no result"
 	}
+}
+
+$after = Get-AuthoredHashes
+$changed = @(@($authored.Keys) + @($after.Keys) | Sort-Object -Unique | Where-Object { $authored[$_] -ne $after[$_] })
+if ($changed.Count -gt 0) {
+	$failed = 1
+	Write-Host "Authored files changed during the run FAILED:"
+	$changed | ForEach-Object { Write-Host "  $_" }
+} else {
+	Write-Host "Authored files unchanged: $($authored.Count) SHA-256 hashes match."
 }
 
 if ($failed -eq 0) {

@@ -177,8 +177,44 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 		String face;
 		Control *row = nullptr;
 		LineEdit *edit = nullptr;
+		OptionButton *preset = nullptr; // face_presets[face].
 	};
 	Vector<FaceRow> face_rows;
+
+	// Material presets and the extra channels (studio_assets_page_materials.cpp).
+	LineEdit *extra_map_edits[3] = {}; // Metallic, AO, emission (texture_dialog_face -4, -5, -6).
+	SpinBox *ao_affect_spin = nullptr;
+	SpinBox *cutoff_spin = nullptr;
+	SpinBox *sharpness_spin = nullptr;
+	OptionButton *transparency_option = nullptr;
+	OptionButton *cull_option = nullptr;
+	Label *override_label = nullptr;
+	MenuButton *reset_override_button = nullptr;
+	Button *detach_button = nullptr;
+	Button *update_preset_button = nullptr;
+	ConfirmationDialog *save_preset_dialog = nullptr;
+	LineEdit *save_preset_name = nullptr;
+	ConfirmationDialog *update_preset_dialog = nullptr;
+	uint64_t preset_list_generation = UINT64_MAX; // The prop cache generation the lists were filled at.
+
+	String _map_key_for_code(int p_code) const;
+	void _build_preset_controls(GridContainer *p_grid);
+	void _update_preset_buttons();
+	void _refresh_material_presets(bool p_force);
+	void _fill_preset_fields(const Dictionary &p_stored, const Dictionary &p_effective);
+	template <typename F>
+	void _edit_selected_materials(F p_apply); // Only used in that file.
+	void _face_preset_selected(int p_index, int p_row);
+	void _reset_override_pressed(int p_index);
+	void _detach_preset_pressed();
+	void _save_preset_pressed();
+	void _save_preset_confirmed();
+	void _update_preset_pressed();
+	void _update_preset_confirmed();
+	void _extra_map_text_changed(const String &p_text, int p_code);
+	void _extra_number_changed(double p_value, const String &p_key);
+	void _transparency_selected(int p_index);
+	void _cull_selected(int p_index);
 
 	EditorFileDialog *texture_dialog = nullptr;
 	int texture_dialog_face = -1; // -1: the part's texture; otherwise an index into face_rows.

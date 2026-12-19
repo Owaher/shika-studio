@@ -35,6 +35,7 @@
 #include "studio_ai.h"
 
 #include "studio_problem_checker.h"
+#include "studio_material_presets.h"
 #include "studio_prop_builder.h"
 #include "studio_scene3d_builder.h"
 
@@ -172,21 +173,62 @@ void _check_asset(Report &r_report, const String &p_asset, const String &p_objec
 	}
 }
 
+// A part's preset links. A preset that's gone is a warning: the part's saved values still render.
+void _check_preset_links(Report &r_report, const Dictionary &p_part, const String &p_object) {
+	const Dictionary material = _dict(p_part.get("material", Variant()));
+	const String part_name = p_part.get("name", String());
+	const Dictionary face_presets = _dict(material.get("face_presets", Variant()));
+	Array links;
+	if (material.has("preset")) {
+		links.push_back(material["preset"]);
+	}
+	links.append_array(face_presets.values());
+	for (const Variant &link : links) {
+		const String id = link.get_type() == Variant::STRING ? String(link) : String();
+		if (!StudioMaterialPresets::is_valid_id(id)) {
+			r_report.add(true, "INVALID_PRESET_ID", vformat("Part \"%s\" links \"%s\": preset IDs are lowercase a-z, 0-9 and _.", part_name, String(link)), p_object);
+		} else if (StudioMaterialPresets::find(id).is_empty()) {
+			r_report.add(false, "UNKNOWN_PRESET", vformat("Part \"%s\" links the material preset \"%s\", which doesn't exist.", part_name, id), p_object);
+		}
+	}
+	for (const Variant &key : _array(material.get("preset_overrides", Variant()))) {
+		if (!StudioMaterialPresets::get_keys().has(String(key))) {
+			r_report.add(false, "UNKNOWN_OVERRIDE", vformat("Part \"%s\" overrides \"%s\", which isn't a preset key.", part_name, String(key)), p_object);
+		}
+	}
+	const PackedStringArray faces = StudioPropBuilder::get_faces(p_part.get("shape", String()));
+	const Array face_keys = face_presets.keys();
+	for (const Variant &face : face_keys) {
+		if (!faces.has(String(face))) {
+			r_report.add(false, "UNKNOWN_FACE", vformat("Part \"%s\" has a face preset for \"%s\", which its shape doesn't have.", part_name, String(face)), p_object);
+		}
+	}
+}
+
+// On the file as written: normalize() would quietly turn a wrong value into "auto".
+void _check_material_enums(Report &r_report, const Dictionary &p_prop, const String &p_object) {
+	for (const Variant &value : _array(p_prop.get("parts", Variant()))) {
+		const Dictionary part = _dict(value);
+		const Dictionary material = _dict(part.get("material", Variant()));
+		const String part_name = part.get("name", String());
+		if (material.has("transparency") && !StudioPropBuilder::get_transparency_modes().has(String(material["transparency"]))) {
+			r_report.add(true, "INVALID_TRANSPARENCY", vformat("Part \"%s\": transparency is one of %s.", part_name, String(", ").join(StudioPropBuilder::get_transparency_modes())), p_object);
+		}
+		if (material.has("cull_mode") && !StudioPropBuilder::get_cull_modes().has(String(material["cull_mode"]))) {
+			r_report.add(true, "INVALID_CULL_MODE", vformat("Part \"%s\": cull_mode is one of %s.", part_name, String(", ").join(StudioPropBuilder::get_cull_modes())), p_object);
+		}
+	}
+}
+
 void _check_prop_assets(Report &r_report, const Dictionary &p_prop, const String &p_object, HashMap<String, String> &r_statuses) {
 	if (StudioPropBuilder::is_model_prop(p_prop)) {
 		_check_asset(r_report, p_prop.get("model_path", String()), p_object, "Model", r_statuses);
 	}
 	for (const Variant &part : _array(p_prop.get("parts", Variant()))) {
-		const Dictionary material = _dict(_dict(part).get("material", Variant()));
-		Array textures = _dict(material.get("face_textures", Variant())).values();
-		textures.push_back(material.get("texture_path", String()));
-		textures.push_back(material.get("normal_texture_path", String()));
-		textures.push_back(material.get("roughness_texture_path", String()));
-		for (const Variant &texture : textures) {
-			if (texture.get_type() == Variant::STRING) {
-				_check_asset(r_report, texture, p_object, "Texture", r_statuses);
-			}
+		for (const String &texture : StudioPropBuilder::part_texture_paths(_dict(part))) {
+			_check_asset(r_report, texture, p_object, "Texture", r_statuses);
 		}
+		_check_preset_links(r_report, _dict(part), p_object);
 	}
 }
 
@@ -376,6 +418,9 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 			const String prop_id = object.get("prop_id", String());
 			if (!prop.is_empty() && (StudioScene3D::has_inline_prop(object) || !checked_props.has(prop_id))) {
 				_check_prop_assets(r_report, prop, id, statuses);
+				if (StudioScene3D::has_inline_prop(object)) {
+					_check_material_enums(r_report, _dict(object.get("prop", Variant())), id);
+				}
 				checked_props.insert(prop_id);
 			}
 			for (const Variant &value : _array(prop.get("lights", Variant()))) {
@@ -497,6 +542,7 @@ Dictionary StudioAI::validate_prop(const Dictionary &p_args) {
 		_check_vector(report, part, "rotation_deg", name);
 		_check_vector(report, part, "scale", name);
 	}
+	_check_material_enums(report, data, String());
 	HashMap<String, String> statuses;
 	_check_prop_assets(report, prop, String(), statuses);
 	const String node_path = prop.get("node_path", String());

@@ -36,6 +36,7 @@
 #include "studio_ai.h"
 
 #include "studio_events_page.h"
+#include "studio_material_presets.h"
 #include "studio_prop_builder.h"
 #include "studio_scene3d_builder.h"
 #include "studio_weather_3d.h"
@@ -85,6 +86,10 @@ const Extra EXTRAS[] = {
 	{ "facing", "down|up|left|right", "", "", "" },
 	{ "pivot_preset", "bottom_center|center|back_center", "", "", "" },
 	{ "physics_mode", "static|dynamic|pushable", "", "", "" },
+	{ "transparency", "auto|opaque|alpha|scissor|hash", "", "", "" },
+	{ "cull_mode", "auto|back|front|disabled", "", "", "" },
+	{ "material.transparency", "auto|opaque|alpha|scissor|hash", "", "", "" },
+	{ "material.cull_mode", "auto|back|front|disabled", "", "", "" },
 };
 
 const Extra *_extra(const String &p_path) {
@@ -164,6 +169,24 @@ void _add_fields(Dictionary &r_fields, const Dictionary &p_defaults, const Strin
 	}
 }
 
+// The link keys normalize() stores only when set, and the preset file format.
+Dictionary _preset_link_fields() {
+	Dictionary links;
+	links["preset"] = "A material preset ID. The part's flat keys stay a snapshot, used when the preset is missing.";
+	links["preset_overrides"] = "Keys where the part's own value wins over its preset: " + String(", ").join(StudioMaterialPresets::get_keys()) + ".";
+	links["face_presets"] = "box / wedge: {face: preset ID}. face_textures > face_presets > preset (+ preset_overrides) > snapshot.";
+	links["preset_file"] = "res://data/materials/<id>.json: {schema_version: 1, id, name, material: {any of the preset keys}}. A built-in's ID is merged over the built-in.";
+	PackedStringArray builtins;
+	for (const Variant &value : StudioMaterialPresets::list()) {
+		const Dictionary preset = value;
+		if (bool(preset["builtin"])) {
+			builtins.push_back(preset["id"]);
+		}
+	}
+	links["builtin_presets"] = builtins;
+	return links;
+}
+
 void _set_range(Dictionary &r_fields, const String &p_path, double p_min, double p_max) {
 	if (!r_fields.has(p_path)) {
 		return;
@@ -184,7 +207,7 @@ Dictionary _schema(const String &p_name, const Dictionary &p_fields) {
 
 // The ranges normalize() applies to a material, read by running values far outside them through it.
 void _add_material_ranges(Dictionary &r_fields, const String &p_prefix) {
-	for (const String &key : String("roughness,metallic,alpha,normal_scale").split(",")) {
+	for (const String &key : String("roughness,metallic,alpha,normal_scale,ao_light_affect,alpha_scissor_threshold,triplanar_sharpness").split(",")) {
 		double limits[2];
 		for (int side = 0; side < 2; side++) {
 			Dictionary material;
@@ -277,6 +300,7 @@ Dictionary _prop_schema() {
 		parts[shape] = part_fields;
 	}
 	schema["parts"] = parts;
+	schema["material_links"] = _preset_link_fields();
 
 	Dictionary light_fields;
 	_add_fields(light_fields, StudioPropBuilder::default_light("spot", "Light"), String(), String(), "runtime");
@@ -347,6 +371,9 @@ Dictionary StudioAI::get_engine_capabilities() {
 	features["primitive_shapes"] = StudioPropBuilder::get_shapes();
 	features["pivot_presets"] = StudioPropBuilder::get_pivot_presets();
 	features["physics_modes"] = StudioPropBuilder::get_physics_modes();
+	features["transparency_modes"] = StudioPropBuilder::get_transparency_modes();
+	features["cull_modes"] = StudioPropBuilder::get_cull_modes();
+	features["material_presets"] = "get_asset_catalog with type material_preset.";
 	features["weather_presets"] = StudioWeather3D::get_presets();
 	const Dictionary events = get_schema("event_commands");
 	features["event_commands"] = Dictionary(events["commands"]).keys();
@@ -381,7 +408,9 @@ Dictionary StudioAI::get_schema(const String &p_name) {
 		Dictionary fields;
 		_add_fields(fields, StudioPropBuilder::default_material(), String(), String(), "runtime");
 		_add_material_ranges(fields, String());
-		return _schema(p_name, fields);
+		Dictionary schema = _schema(p_name, fields);
+		schema["material_links"] = _preset_link_fields();
+		return schema;
 	}
 	if (p_name == "environment") {
 		Dictionary wrapper;

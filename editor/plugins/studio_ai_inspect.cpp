@@ -34,6 +34,7 @@
 #include "core/io/json.h"
 #include "core/math/projection.h"
 #include "editor/plugins/studio_camera_director.h"
+#include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_scene3d_builder.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/resources/material.h"
@@ -148,6 +149,14 @@ void _collect_materials(Node *p_node, Array &r_materials) {
 			entry["roughness"] = material->get_roughness();
 			entry["metallic"] = material->get_metallic();
 			entry["transparent"] = material->get_transparency() != BaseMaterial3D::TRANSPARENCY_DISABLED;
+		const char *map_names[5] = { "normal_texture", "roughness_texture", "metallic_texture", "ao_texture", "emission_texture" };
+		const BaseMaterial3D::TextureParam map_slots[5] = { BaseMaterial3D::TEXTURE_NORMAL, BaseMaterial3D::TEXTURE_ROUGHNESS, BaseMaterial3D::TEXTURE_METALLIC, BaseMaterial3D::TEXTURE_AMBIENT_OCCLUSION, BaseMaterial3D::TEXTURE_EMISSION };
+		for (int m = 0; m < 5; m++) {
+			const Ref<Texture2D> map = material->get_texture(map_slots[m]);
+			if (map.is_valid()) {
+				entry[map_names[m]] = map->get_path();
+			}
+		}
 			r_materials.push_back(entry);
 		}
 	}
@@ -176,6 +185,10 @@ Dictionary _describe(const Item &p_item, const PackedStringArray &p_include, con
 		Array materials;
 		_collect_materials(p_item.node, materials);
 		result["materials"] = materials;
+		const PackedStringArray preset_ids = StudioPropBuilder::material_preset_ids(StudioScene3D::object_prop(p_item.object));
+		if (!preset_ids.is_empty()) {
+			result["material_presets"] = preset_ids;
+		}
 	}
 	if (p_include.has("collision")) {
 		Vector<StudioScene3D::WalkSolid> solids;

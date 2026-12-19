@@ -1079,6 +1079,29 @@ New keys, all optional so older files load as before. C++ is `StudioScene3D` / `
 
 Draft for review. Items here are decisions from the worksheet. Open items are not decided.
 
+### Material presets and channels (Phase 2A)
+
+C++ is `StudioMaterialPresets` and `StudioPropBuilder`; GDScript is `runtime/core/material_presets.gd` and `prop_builder.gd`.
+
+**Preset files.** `res://data/materials/<id>.json`: `{"schema_version": 1, "id", "name", "material": {...}}`. The ID is the file name (a-z, 0-9, _). `material` is partial and holds only the keys the preset decides: any part material key except `face_textures`, `face_presets`, `preset` and `preset_overrides`. A part keeps its own value of every other key. Built-ins (Matte Plaster, Warm Wood, Brushed Metal, Dark Rubber, Frosted Glass, Rough Stone) set tint, roughness, metallic, alpha and no emission, and have no textures; a file with a built-in's ID is merged over it.
+
+**Linking.** A part material may have `preset` (ID), `preset_overrides` (keys where the part's value wins) and `face_presets` (`{face: ID}`, box and wedge). Precedence: `face_textures[face]` (that face's albedo texture) > `face_presets[face]` > `preset` with `preset_overrides` > the part's own flat values. The flat values are a snapshot: they render when the preset is missing, and are refreshed from the preset when the prop is saved. All three keys are stored only when set.
+
+**Prop Maker.** Preset picker (None detaches), Reset Override (one key or all), Detach Preset, Save as Preset (surface values plus whatever differs from a new material), Update Preset (the preset's keys plus this part's overrides), and a preset picker per face. Other views rebuild when you switch to them; nothing polls the disk. Preset files are reread when their modified time or size changes, and `reload_scene_live` with a `data/materials` path refreshes the Side Scroll and Maps views.
+
+**New material keys** (all optional; the defaults render as before):
+
+| Key | Default | Values |
+|---|---|---|
+| `metallic_texture_path`, `ao_texture_path`, `emission_texture_path` | `""` | res:// texture; set on the material only when non-empty (emission also needs `emission_energy` > 0) |
+| `ao_light_affect` | 0.0 | 0 to 1 |
+| `transparency` | `auto` | `auto` (blend when alpha < 1), `opaque`, `alpha`, `scissor`, `hash` |
+| `alpha_scissor_threshold` | 0.5 | 0 to 1 |
+| `cull_mode` | `auto` | `auto` (both sides of a quad), `back`, `front`, `disabled` |
+| `triplanar_sharpness` | 4.0 | 0.1 to 64 |
+
+Height/parallax maps are left out: Godot doesn't support them with triplanar mapping. Presets don't apply to tiles or imported glTF models.
+
 ## AI tools
 
 Editor-only tools for AI authoring: `StudioAI` (`editor/plugins/studio_ai*.{h,cpp}`). Every tool takes and returns a Dictionary; `ok: false` with `error` means the call failed. They never change project sources. The only writes are caches in `res://.godot/studio_ai`, `write_schemas` and `get_texture_catalog` with `write`.

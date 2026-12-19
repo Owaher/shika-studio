@@ -53,6 +53,16 @@ PackedStringArray get_faces(const String &p_shape);
 
 // Data.
 Dictionary default_material();
+// Every material key present and in range; "preset", "preset_overrides" and "face_presets" only when set.
+Dictionary normalize_material(const Variant &p_source);
+// What a part material (or one face of it) renders as, with linked presets applied (studio_material_presets.h).
+Dictionary effective_material(const Dictionary &p_material, const String &p_face = String());
+PackedStringArray get_transparency_modes(); // auto, opaque, alpha, scissor, hash.
+PackedStringArray get_cull_modes(); // auto, back, front, disabled.
+// Every texture a part renders with (face textures and linked presets included), without repeats.
+PackedStringArray part_texture_paths(const Dictionary &p_part);
+// Every preset ID the prop's parts and faces link to, without repeats.
+PackedStringArray material_preset_ids(const Dictionary &p_prop);
 Dictionary default_part(const String &p_shape, const String &p_name);
 Dictionary default_light(const String &p_type, const String &p_name); // "omni" or "spot".
 // A prop with every key present and in range (unknown keys are kept), or an empty Dictionary when

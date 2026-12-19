@@ -1,5 +1,7 @@
 #include "studio_assets_page.h"
 
+#include "editor/plugins/studio_material_presets.h"
+
 #include "core/config/project_settings.h"
 #include "core/input/input_event.h"
 #include "core/io/dir_access.h"
@@ -297,6 +299,12 @@ bool StudioAssetsPage::_save() {
 	prop["id"] = id;
 	String name = name_edit->get_text().strip_edges();
 	prop["name"] = name.is_empty() ? id : name;
+	// Linked parts save their preset's current values too, so the file still looks right without it.
+	const Array saved_parts = _parts();
+	for (int i = 0; i < saved_parts.size(); i++) {
+		Dictionary material = Dictionary(saved_parts[i])["material"];
+		StudioMaterialPresets::refresh_snapshot(material);
+	}
 	const Error err = StudioPropBuilder::write_prop(new_path, prop);
 	if (err != OK) {
 		EditorNode::get_singleton()->show_warning(vformat(TTR("Couldn't write %s (error %d)."), new_path, err));
@@ -1348,6 +1356,12 @@ void StudioAssetsPage::_notification(int p_what) {
 		}
 	} else if ((p_what == NOTIFICATION_ENTER_TREE || p_what == NOTIFICATION_VISIBILITY_CHANGED) && is_visible_in_tree()) {
 		_refresh_characters();
+		// A preset may have changed on disk while another tab was open.
+		_refresh_material_presets(true);
+		if (p_what == NOTIFICATION_VISIBILITY_CHANGED) {
+			_rebuild_preview();
+			_fill_part_fields();
+		}
 	}
 }
 
@@ -1392,7 +1406,7 @@ void StudioAssetsPage::_fill_part_fields() {
 
 		part_opacity_spin->set_value_no_signal(StudioPropBuilder::read_opacity(part));
 
-		const Dictionary part_mat = part["material"];
+		const Dictionary part_mat = StudioPropBuilder::effective_material(part["material"]);
 		texture_edit->set_text(part_mat["texture_path"]);
 		normal_edit->set_text(part_mat.get("normal_texture_path", ""));
 		normal_scale_spin->set_value_no_signal(double(part_mat.get("normal_scale", 1.0)));
@@ -1408,7 +1422,7 @@ void StudioAssetsPage::_fill_part_fields() {
 		for (int axis = 0; axis < 3; axis++) {
 			uv_offset_spins[axis]->set_value_no_signal(uv_offset[axis]);
 		}
-		preset_option->select(0);
+		_fill_preset_fields(part["material"], part_mat);
 		emission_picker->set_pick_color(Color::html(String(part_mat["emission_color"])));
 		emission_energy_spin->set_value_no_signal(part_mat["emission_energy"]);
 		filter_option->select(bool(part_mat["filter_nearest"]) ? 0 : 1);
@@ -1602,6 +1616,7 @@ void StudioAssetsPage::_set_material_value(const String &p_key, const Variant &p
 	Dictionary part = _part(selected);
 	Dictionary part_mat = part["material"];
 	part_mat[p_key] = p_value;
+	StudioMaterialPresets::mark_override(part_mat, p_key);
 	_sync_twins(edited, twins, false, true);
 	_set_dirty(true);
 	_rebuild_preview();
@@ -1687,6 +1702,8 @@ void StudioAssetsPage::_texture_clear(int p_face) {
 		_set_material_value("normal_texture_path", "", String());
 	} else if (p_face == -3) {
 		_set_material_value("roughness_texture_path", "", String());
+	} else if (!_map_key_for_code(p_face).is_empty()) {
+		_set_material_value(_map_key_for_code(p_face), "", String());
 	} else if (p_face < 0) {
 		_set_material_value("texture_path", "", String());
 	} else if (p_face < face_rows.size()) {
@@ -1701,6 +1718,8 @@ void StudioAssetsPage::_texture_selected(const String &p_path) {
 		_set_material_value("normal_texture_path", p_path, String());
 	} else if (texture_dialog_face == -3) {
 		_set_material_value("roughness_texture_path", p_path, String());
+	} else if (!_map_key_for_code(texture_dialog_face).is_empty()) {
+		_set_material_value(_map_key_for_code(texture_dialog_face), p_path, String());
 	} else if (texture_dialog_face < 0) {
 		_set_material_value("texture_path", p_path, String());
 	} else if (texture_dialog_face < face_rows.size()) {
@@ -2111,7 +2130,7 @@ StudioAssetsPage::StudioAssetsPage() {
 	faces_box = faces_content;
 	part_content->add_child(faces_content);
 	Label *faces_heading = memnew(Label);
-	faces_heading->set_text(TTRC("Face Textures (override the texture above)"));
+	faces_heading->set_text(TTRC("Face Textures and Presets (override the above)"));
 	faces_content->add_child(faces_heading);
 	const char *face_names[7] = { "top", "bottom", "front", "back", "left", "right", "slope" };
 	for (int i = 0; i < 7; i++) {
@@ -2134,7 +2153,14 @@ StudioAssetsPage::StudioAssetsPage() {
 		clear->set_text(TTRC("x"));
 		clear->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_texture_clear).bind(i));
 		row->add_child(clear);
+		OptionButton *face_preset = memnew(OptionButton);
+		face_preset->set_tooltip_text(TTRC("A material preset for this face only. A face texture still wins over its texture."));
+		face_preset->set_fit_to_longest_item(false);
+		face_preset->set_custom_minimum_size(Size2(100, 0) * EDSCALE);
+		face_preset->connect(SceneStringName(item_selected), callable_mp(this, &StudioAssetsPage::_face_preset_selected).bind(i));
+		row->add_child(face_preset);
 		faces_content->add_child(row);
+		face_row.preset = face_preset;
 		face_row.row = row;
 		face_row.edit = edit;
 		face_rows.push_back(face_row);

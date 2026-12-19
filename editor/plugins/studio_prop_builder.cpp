@@ -9,6 +9,7 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "editor/plugins/studio_god_rays.h"
+#include "editor/plugins/studio_material_presets.h"
 #include "scene/3d/light_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/physics/collision_shape_3d.h"
@@ -116,6 +117,95 @@ PackedStringArray StudioPropBuilder::get_faces(const String &p_shape) {
 	return faces;
 }
 
+PackedStringArray StudioPropBuilder::get_transparency_modes() {
+	PackedStringArray modes;
+	for (const char *mode : { "auto", "opaque", "alpha", "scissor", "hash" }) {
+		modes.push_back(mode);
+	}
+	return modes;
+}
+
+PackedStringArray StudioPropBuilder::get_cull_modes() {
+	PackedStringArray modes;
+	for (const char *mode : { "auto", "back", "front", "disabled" }) {
+		modes.push_back(mode);
+	}
+	return modes;
+}
+
+Dictionary StudioPropBuilder::effective_material(const Dictionary &p_material, const String &p_face) {
+	const bool face_linked = !p_face.is_empty() && p_material.get("face_presets", Variant()).get_type() == Variant::DICTIONARY && Dictionary(p_material["face_presets"]).has(p_face);
+	if (!p_material.has("preset") && !face_linked) {
+		return p_material; // Unlinked materials are used exactly as stored.
+	}
+	return normalize_material(StudioMaterialPresets::resolve(p_material, p_face));
+}
+
+PackedStringArray StudioPropBuilder::part_texture_paths(const Dictionary &p_part) {
+	PackedStringArray paths;
+	const Variant value = p_part.get("material", Variant());
+	if (value.get_type() != Variant::DICTIONARY) {
+		return paths;
+	}
+	const Dictionary stored = value;
+	const Variant face_textures = stored.get("face_textures", Variant());
+	Array values = face_textures.get_type() == Variant::DICTIONARY ? Dictionary(face_textures).values() : Array();
+	Array materials;
+	materials.push_back(effective_material(stored));
+	const Variant face_presets = stored.get("face_presets", Variant());
+	if (face_presets.get_type() == Variant::DICTIONARY) {
+		const Array faces = Dictionary(face_presets).keys();
+		for (const Variant &face : faces) {
+			materials.push_back(effective_material(stored, face));
+		}
+	}
+	for (const Variant &entry : materials) {
+		const Dictionary material = entry;
+		for (const char *key : { "texture_path", "normal_texture_path", "roughness_texture_path", "metallic_texture_path", "ao_texture_path", "emission_texture_path" }) {
+			values.push_back(material.get(key, Variant()));
+		}
+	}
+	for (const Variant &path : values) {
+		const String text = _str(path);
+		if (!text.is_empty() && !paths.has(text)) {
+			paths.push_back(text);
+		}
+	}
+	return paths;
+}
+
+PackedStringArray StudioPropBuilder::material_preset_ids(const Dictionary &p_prop) {
+	PackedStringArray ids;
+	const Variant parts = p_prop.get("parts", Variant());
+	if (parts.get_type() != Variant::ARRAY) {
+		return ids;
+	}
+	const Array part_array = parts;
+	for (const Variant &part : part_array) {
+		if (part.get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		const Variant value = Dictionary(part).get("material", Variant());
+		if (value.get_type() != Variant::DICTIONARY) {
+			continue;
+		}
+		const Dictionary material = value;
+		Array links;
+		links.push_back(material.get("preset", Variant()));
+		const Variant faces = material.get("face_presets", Variant());
+		if (faces.get_type() == Variant::DICTIONARY) {
+			links.append_array(Dictionary(faces).values());
+		}
+		for (const Variant &link : links) {
+			const String id = _str(link);
+			if (!id.is_empty() && !ids.has(id)) {
+				ids.push_back(id);
+			}
+		}
+	}
+	return ids;
+}
+
 Dictionary StudioPropBuilder::default_material() {
 	Dictionary material;
 	material["tint"] = "#ffffff";
@@ -137,6 +227,14 @@ Dictionary StudioPropBuilder::default_material() {
 	material["normal_texture_path"] = "";
 	material["normal_scale"] = 1.0;
 	material["roughness_texture_path"] = "";
+	material["metallic_texture_path"] = "";
+	material["ao_texture_path"] = "";
+	material["ao_light_affect"] = 0.0;
+	material["emission_texture_path"] = "";
+	material["transparency"] = "auto";
+	material["alpha_scissor_threshold"] = 0.5;
+	material["cull_mode"] = "auto";
+	material["triplanar_sharpness"] = 4.0;
 	return material;
 }
 
@@ -206,7 +304,7 @@ static Dictionary _normalize_light(const Variant &p_source) {
 	return light;
 }
 
-static Dictionary _normalize_material(const Variant &p_source) {
+Dictionary StudioPropBuilder::normalize_material(const Variant &p_source) {
 	const Dictionary source = p_source.get_type() == Variant::DICTIONARY ? Dictionary(p_source) : Dictionary();
 	Dictionary material;
 	material["tint"] = _color_text(source.get("tint", Variant()), "#ffffff");
@@ -253,6 +351,47 @@ static Dictionary _normalize_material(const Variant &p_source) {
 	material["normal_texture_path"] = _str(source.get("normal_texture_path", Variant()));
 	material["normal_scale"] = CLAMP(_num(source.get("normal_scale", Variant()), 1.0), -4.0, 4.0);
 	material["roughness_texture_path"] = _str(source.get("roughness_texture_path", Variant()));
+	material["metallic_texture_path"] = _str(source.get("metallic_texture_path", Variant()));
+	material["ao_texture_path"] = _str(source.get("ao_texture_path", Variant()));
+	material["ao_light_affect"] = CLAMP(_num(source.get("ao_light_affect", Variant()), 0.0), 0.0, 1.0);
+	material["emission_texture_path"] = _str(source.get("emission_texture_path", Variant()));
+	const String transparency = _str(source.get("transparency", Variant()));
+	material["transparency"] = get_transparency_modes().has(transparency) ? transparency : String("auto");
+	material["alpha_scissor_threshold"] = CLAMP(_num(source.get("alpha_scissor_threshold", Variant()), 0.5), 0.0, 1.0);
+	const String cull_mode = _str(source.get("cull_mode", Variant()));
+	material["cull_mode"] = get_cull_modes().has(cull_mode) ? cull_mode : String("auto");
+	material["triplanar_sharpness"] = CLAMP(_num(source.get("triplanar_sharpness", Variant()), 4.0), 0.1, 64.0);
+	// The preset link keys are stored only when set, so unlinked materials don't carry them.
+	const String preset = _str(source.get("preset", Variant()));
+	if (!preset.is_empty()) {
+		material["preset"] = preset;
+		Array overrides;
+		const Variant override_value = source.get("preset_overrides", Variant());
+		if (override_value.get_type() == Variant::ARRAY) {
+			const Array override_source = override_value;
+			for (const Variant &key : override_source) {
+				if (key.get_type() == Variant::STRING && !overrides.has(key)) {
+					overrides.push_back(key);
+				}
+			}
+		}
+		material["preset_overrides"] = overrides;
+	}
+	const Variant face_preset_value = source.get("face_presets", Variant());
+	if (face_preset_value.get_type() == Variant::DICTIONARY) {
+		const Dictionary face_source = face_preset_value;
+		Dictionary face_presets;
+		const Array face_keys = face_source.keys();
+		for (const Variant &key : face_keys) {
+			const String id = _str(face_source[key]);
+			if (key.get_type() == Variant::STRING && !id.is_empty()) {
+				face_presets[key] = id;
+			}
+		}
+		if (!face_presets.is_empty()) {
+			material["face_presets"] = face_presets;
+		}
+	}
 	return material;
 }
 
@@ -279,7 +418,7 @@ static Dictionary _normalize_part(const Variant &p_source) {
 	part["position"] = _vec3_array(_read_vec3(source.get("position", Variant()), Vector3()));
 	part["rotation_deg"] = _vec3_array(_read_vec3(source.get("rotation_deg", Variant()), Vector3()));
 	part["scale"] = _vec3_array(size);
-	part["material"] = _normalize_material(source.get("material", Variant()));
+	part["material"] = StudioPropBuilder::normalize_material(source.get("material", Variant()));
 	part["opacity"] = CLAMP(_num(source.get("opacity", Variant()), 1.0), 0.0, 1.0);
 	part["editor_locked"] = source.get("editor_locked", false).booleanize();
 	return part;
@@ -441,6 +580,7 @@ void StudioPropBuilder::clear_prop_cache() {
 	_prop_index.clear();
 	_prop_index_valid = false;
 	_prop_generation++;
+	StudioMaterialPresets::clear_cache(); // Also on shutdown, while the parsed Dictionaries can still be freed.
 }
 
 Dictionary StudioPropBuilder::read_prop(const String &p_path) {
@@ -844,14 +984,28 @@ Vector3 StudioPropBuilder::pivot_point(const Dictionary &p_prop) {
 // ---------------------------------------------------------------------------------------------
 // Meshes, materials and collision shapes.
 
+static Ref<Texture2D> _load_texture(const Dictionary &p_material, const char *p_key) {
+	const String path = _str(p_material.get(p_key, Variant()));
+	if (path.is_empty() || !ResourceLoader::exists(path)) {
+		return Ref<Texture2D>();
+	}
+	return ResourceLoader::load(path);
+}
+
 static Ref<StandardMaterial3D> _make_material(const Dictionary &p_material, const String &p_texture_override, bool p_double_sided) {
 	Ref<StandardMaterial3D> mat;
 	mat.instantiate();
 	Color tint = Color::html(_str(p_material.get("tint", Variant()), "#ffffff"));
 	tint.a = CLAMP(_num(p_material.get("alpha", Variant()), 1.0), 0.0, 1.0);
 	mat->set_albedo(tint);
-	if (tint.a < 0.999) {
+	const String transparency = _str(p_material.get("transparency", Variant()), "auto");
+	if (transparency == "alpha" || (transparency == "auto" && tint.a < 0.999)) {
 		mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+	} else if (transparency == "scissor") {
+		mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA_SCISSOR);
+		mat->set_alpha_scissor_threshold(CLAMP(_num(p_material.get("alpha_scissor_threshold", Variant()), 0.5), 0.0, 1.0));
+	} else if (transparency == "hash") {
+		mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA_HASH);
 	}
 	mat->set_metallic(_num(p_material.get("metallic", Variant()), 0.0));
 	mat->set_uv1_offset(_read_vec3(p_material.get("uv_offset", Variant()), Vector3()));
@@ -864,7 +1018,7 @@ static Ref<StandardMaterial3D> _make_material(const Dictionary &p_material, cons
 	}
 	if (p_material.get("triplanar", true).booleanize()) {
 		mat->set_flag(BaseMaterial3D::FLAG_UV1_USE_TRIPLANAR, true);
-		mat->set_uv1_triplanar_blend_sharpness(4.0);
+		mat->set_uv1_triplanar_blend_sharpness(CLAMP(_num(p_material.get("triplanar_sharpness", Variant()), 4.0), 0.1, 64.0));
 	}
 	mat->set_uv1_scale(_read_vec3(p_material.get("uv_scale", Variant()), Vector3(1, 1, 1)));
 	mat->set_roughness(_num(p_material.get("roughness", Variant()), 0.8));
@@ -884,15 +1038,33 @@ static Ref<StandardMaterial3D> _make_material(const Dictionary &p_material, cons
 			mat->set_texture(BaseMaterial3D::TEXTURE_ROUGHNESS, roughness_texture);
 		}
 	}
+	// Each map is set only when it has a path, so other materials keep their shader as it was.
+	const Ref<Texture2D> metallic_texture = _load_texture(p_material, "metallic_texture_path");
+	if (metallic_texture.is_valid()) {
+		mat->set_texture(BaseMaterial3D::TEXTURE_METALLIC, metallic_texture);
+	}
+	const Ref<Texture2D> ao_texture = _load_texture(p_material, "ao_texture_path");
+	if (ao_texture.is_valid()) {
+		mat->set_feature(BaseMaterial3D::FEATURE_AMBIENT_OCCLUSION, true);
+		mat->set_texture(BaseMaterial3D::TEXTURE_AMBIENT_OCCLUSION, ao_texture);
+		mat->set_ao_light_affect(CLAMP(_num(p_material.get("ao_light_affect", Variant()), 0.0), 0.0, 1.0));
+	}
 	const double energy = _num(p_material.get("emission_energy", Variant()), 0.0);
 	if (energy > 0.0) {
 		mat->set_feature(BaseMaterial3D::FEATURE_EMISSION, true);
 		mat->set_emission(Color::html(_str(p_material.get("emission_color", Variant()), "#000000")));
 		mat->set_emission_energy_multiplier(energy);
+		const Ref<Texture2D> emission_texture = _load_texture(p_material, "emission_texture_path");
+		if (emission_texture.is_valid()) {
+			mat->set_texture(BaseMaterial3D::TEXTURE_EMISSION, emission_texture);
+		}
 	}
 	mat->set_texture_filter(p_material.get("filter_nearest", true).booleanize() ? BaseMaterial3D::TEXTURE_FILTER_NEAREST_WITH_MIPMAPS : BaseMaterial3D::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS);
-	if (p_double_sided) {
+	const String cull_mode = _str(p_material.get("cull_mode", Variant()), "auto");
+	if (cull_mode == "disabled" || (cull_mode == "auto" && p_double_sided)) {
 		mat->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+	} else if (cull_mode == "front") {
+		mat->set_cull_mode(BaseMaterial3D::CULL_FRONT);
 	}
 	return mat;
 }
@@ -1396,13 +1568,16 @@ Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_opti
 		const String shape = part["shape"];
 		const Vector3 size = part_size(part);
 		const Transform3D xf = part_transform(part);
-		const Dictionary material = part["material"];
-		const Dictionary face_textures = material["face_textures"];
+		const Dictionary stored = part["material"];
+		const Dictionary material = effective_material(stored);
+		const Dictionary face_textures = stored["face_textures"]; // Per part, never from a preset.
+		const Variant face_preset_value = stored.get("face_presets", Variant());
+		const Dictionary face_presets = face_preset_value.get_type() == Variant::DICTIONARY ? Dictionary(face_preset_value) : Dictionary();
 		const PackedStringArray faces = get_faces(shape);
 
 		bool has_face_texture = false;
 		for (const String &face : faces) {
-			has_face_texture = has_face_texture || !_str(face_textures.get(face, Variant())).is_empty();
+			has_face_texture = has_face_texture || !_str(face_textures.get(face, Variant())).is_empty() || face_presets.has(face);
 		}
 		const bool faceted = shape == "wedge" || (shape == "box" && has_face_texture);
 		Ref<Mesh> mesh = faceted ? Ref<Mesh>(_make_faceted_mesh(shape, size)) : _make_simple_mesh(shape, size);
@@ -1417,7 +1592,10 @@ Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_opti
 		if (faceted) {
 			for (int s = 0; s < faces.size(); s++) {
 				const String override_path = _str(face_textures.get(faces[s], Variant()));
-				instance->set_surface_override_material(s, override_path.is_empty() ? base : _make_material(material, override_path, false));
+				// A face texture beats the face's preset, which beats the part's.
+				const bool linked = face_presets.has(faces[s]);
+				const Dictionary face_material = linked ? effective_material(stored, faces[s]) : material;
+				instance->set_surface_override_material(s, !linked && override_path.is_empty() ? base : _make_material(face_material, override_path, false));
 			}
 		} else {
 			instance->set_surface_override_material(0, base);

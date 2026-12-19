@@ -1357,3 +1357,14 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - Checked without compiling: the new GDScript parses; `preview_run.gd` played a fixture event twice with the same trace, captured it, and refused to run outside its sandbox.
 - Next: compile (scons), run `tools\studio_ai_test.ps1`, rerun `write_schemas`, try the save conflict prompt and the MCP tools in the editor.
 - After the first build: `get_job_status` reported `UNKNOWN_JOB` when a poll landed while the job process was replacing its status file; a job with a request file now reads as running (needs a rebuild). Check in `ai_preview_test.gd`.
+
+## Phase 2A: material presets and PBR channels (C++ not compiled yet)
+
+Branch `phase2a-materials-lighting` (game runtime on its `main`, uncommitted).
+
+- Linked material presets with a local snapshot, `preset_overrides` and per-face `face_presets`; six texture-free built-ins; project files in `res://data/materials`.
+- Metallic, AO and emission maps, AO light affect, transparency and cull modes, triplanar sharpness.
+- Prop Maker: preset picker, Reset Override, Detach, Save as Preset, Update Preset, per-face pickers. The old copy-once quick presets are replaced by the linked ones.
+- AI: schema, `get_asset_catalog` type `material_preset`, validation codes, inspect fields, cache clearing.
+- Tests: smoke checks, `ai_materials_test.gd`, and SHA-256 checks of authored files in `tools/studio_ai_test.ps1`.
+- Note for 2B: applying an old lighting preset must not silently reset newly enabled effects.

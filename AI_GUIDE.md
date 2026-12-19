@@ -56,6 +56,13 @@ reload_scene_live path=res://scenes/my_scene.json dry_run=true
 - `tile_3d` `size` is `[width, height]`; `trigger_3d` and crowd boxes are invisible volumes.
 - Give every tile and sprite a texture: an untextured one draws magenta.
 
+## Materials
+
+- List presets with `get_asset_catalog` `{"type": "material_preset"}`; read `get_schema` `{"name": "material"}` for every key.
+- Link a part with `"material": {"preset": "warm_wood"}`. To keep one value different, set it and add the key to `preset_overrides`. Per face: `face_presets: {"top": "brushed_metal"}`.
+- A new preset is `res://data/materials/<id>.json` (`{schema_version: 1, id, name, material}`), holding only the keys it decides. Call `reload_scene_live` with that path to refresh open views.
+- `validate_prop` reports unknown presets and override keys, bad `transparency` / `cull_mode` values and missing maps.
+
 ## Spatial rules
 
 - `support`: the highest surface under an object's box; `gap` > 0 means floating, < 0 sunken.
