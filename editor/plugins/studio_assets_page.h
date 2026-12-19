@@ -1,6 +1,8 @@
 
 #pragma once
 
+#include "core/templates/hash_map.h"
+
 #include "core/math/aabb.h"
 #include "core/math/basis.h"
 #include "core/math/vector2.h"
@@ -16,6 +18,7 @@ class ConfirmationDialog;
 class EditorFileDialog;
 class GridContainer;
 class HFlowContainer;
+class ImmediateMesh;
 class Label;
 class LineEdit;
 class MenuButton;
@@ -24,6 +27,7 @@ class Node3D;
 class OptionButton;
 class PopupMenu;
 class StudioDragNumber;
+class SpinBox;
 class Sprite3D;
 class StudioDockCanvas;
 class StudioPropViewport;
@@ -54,6 +58,13 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 		MENU_ADD_SPHERE,
 		MENU_ADD_CONE,
 		MENU_ADD_QUAD,
+		MENU_ADD_FRAME,
+		MENU_ADD_TUBE,
+		MENU_ADD_ELBOW,
+		MENU_ADD_ARCH,
+		MENU_ADD_STAIRS,
+		MENU_ADD_RAILING,
+		MENU_ADD_PATH,
 		MENU_MIRROR_X,
 		MENU_MIRROR_Y,
 		MENU_MIRROR_Z,
@@ -160,6 +171,19 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 	Control *part_box = nullptr;
 	LineEdit *part_name_edit = nullptr;
 	Label *shape_label = nullptr;
+	// The selected part's "shape_params" rows (studio_assets_page_shapes.cpp), rebuilt when the shape changes.
+	GridContainer *shape_grid = nullptr;
+	Control *shape_frame = nullptr;
+	String shape_fields_for;
+	HashMap<String, Control *> shape_controls;
+	// Path point editing (studio_assets_page_path.cpp). The handle: 0 the point, 1 its "in", 2 its "out".
+	bool path_edit = false;
+	int path_point = -1;
+	int path_handle = 0;
+	SpinBox *path_size_spins[2] = {};
+	LineEdit *path_outline = nullptr;
+	Button *path_edit_button = nullptr;
+	Button *path_buttons[4] = {};
 	StudioDragNumber *vec_spins[3][3] = {};
 	LineEdit *texture_edit = nullptr;
 	LineEdit *normal_edit = nullptr; // Triplanar normal map (texture_dialog_face -2).
@@ -177,8 +201,44 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 		String face;
 		Control *row = nullptr;
 		LineEdit *edit = nullptr;
+		OptionButton *preset = nullptr; // face_presets[face].
 	};
 	Vector<FaceRow> face_rows;
+
+	// Material presets and the extra channels (studio_assets_page_materials.cpp).
+	LineEdit *extra_map_edits[3] = {}; // Metallic, AO, emission (texture_dialog_face -4, -5, -6).
+	SpinBox *ao_affect_spin = nullptr;
+	SpinBox *cutoff_spin = nullptr;
+	SpinBox *sharpness_spin = nullptr;
+	OptionButton *transparency_option = nullptr;
+	OptionButton *cull_option = nullptr;
+	Label *override_label = nullptr;
+	MenuButton *reset_override_button = nullptr;
+	Button *detach_button = nullptr;
+	Button *update_preset_button = nullptr;
+	ConfirmationDialog *save_preset_dialog = nullptr;
+	LineEdit *save_preset_name = nullptr;
+	ConfirmationDialog *update_preset_dialog = nullptr;
+	uint64_t preset_list_generation = UINT64_MAX; // The prop cache generation the lists were filled at.
+
+	String _map_key_for_code(int p_code) const;
+	void _build_preset_controls(GridContainer *p_grid);
+	void _update_preset_buttons();
+	void _refresh_material_presets(bool p_force);
+	void _fill_preset_fields(const Dictionary &p_stored, const Dictionary &p_effective);
+	template <typename F>
+	void _edit_selected_materials(F p_apply); // Only used in that file.
+	void _face_preset_selected(int p_index, int p_row);
+	void _reset_override_pressed(int p_index);
+	void _detach_preset_pressed();
+	void _save_preset_pressed();
+	void _save_preset_confirmed();
+	void _update_preset_pressed();
+	void _update_preset_confirmed();
+	void _extra_map_text_changed(const String &p_text, int p_code);
+	void _extra_number_changed(double p_value, const String &p_key);
+	void _transparency_selected(int p_index);
+	void _cull_selected(int p_index);
 
 	EditorFileDialog *texture_dialog = nullptr;
 	int texture_dialog_face = -1; // -1: the part's texture; otherwise an index into face_rows.
@@ -391,6 +451,29 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 	// Inspector.
 	void _rebuild_tree();
 	void _fill_part_fields();
+	void _build_shape_fields(Control *p_parent);
+	void _fill_shape_fields(const Dictionary &p_part);
+	void _shape_number_changed(double p_value, const String &p_key);
+	void _shape_toggled(bool p_pressed, const String &p_key);
+	void _shape_option_selected(int p_index, const String &p_key);
+	void _set_shape_param(const String &p_key, const Variant &p_value);
+	bool _path_active() const;
+	Vector3 _path_marker(const Dictionary &p_part, const Dictionary &p_point, int p_handle) const;
+	bool _path_gizmo_state(StudioGizmo3D::State &r_state) const;
+	void _path_apply(const Array &p_points);
+	bool _path_drag(const Vector3 &p_position);
+	bool _path_press(const Point2 &p_pos);
+	void _path_overlay(const Ref<ImmediateMesh> &p_lines);
+	bool _path_delete_point();
+	void _path_edit_toggled(bool p_on);
+	void _path_insert_pressed();
+	void _path_delete_pressed();
+	void _path_handles_pressed(bool p_smooth);
+	void _path_profile_size_changed(double p_value, int p_axis);
+	void _path_outline_submitted(const String &p_text);
+	void _path_outline_left();
+	void _build_path_fields();
+	void _fill_path_fields(const Dictionary &p_part);
 	void _name_changed(const String &p_text);
 	void _id_changed(const String &p_text);
 	void _tags_changed(const String &p_text);

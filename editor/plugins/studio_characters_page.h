@@ -30,12 +30,15 @@
 
 #pragma once
 
+#include "core/templates/local_vector.h"
+
 #include "scene/gui/box_container.h"
 #include "scene/resources/atlas_texture.h"
 
 class AudioStreamPlayer;
 class Button;
 class CheckBox;
+class Control;
 class ConfirmationDialog;
 class EditorFileDialog;
 class GridContainer;
@@ -199,6 +202,16 @@ class StudioCharactersPage : public HBoxContainer {
 	void _id_changed(const String &p_text);
 	void _name_changed(const String &p_text);
 	void _tab_changed(int p_tab);
+
+	// The "3D Sprite" tab: the record's optional "sprite3d" block.
+	LocalVector<Control *> sprite3d_controls;
+	void _build_sprite3d_tab();
+	void _fill_sprite3d();
+	void _set_sprite3d(int p_row, const Variant &p_value);
+	void _sprite3d_toggled(bool p_pressed, int p_row);
+	void _sprite3d_number(double p_value, int p_row);
+	void _sprite3d_picked(int p_index, int p_row);
+	void _sprite3d_colored(const Color &p_color, int p_row);
 
 	// Sprite tabs (p_sheet is SHEET_STORY or SHEET_RPG).
 	void _fill_sheet(int p_sheet);

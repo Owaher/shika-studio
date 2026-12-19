@@ -10,6 +10,7 @@
 #include "editor/plugins/studio_drag_number.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/plugins/studio_prop_builder.h"
+#include "editor/plugins/studio_prop_shapes.h"
 #include "editor/plugins/studio_prop_tools.h"
 #include "editor/plugins/studio_prop_viewport.h"
 #include "editor/plugins/studio_scene3d_builder.h" // Characters and their sheets.
@@ -38,27 +39,6 @@
 static constexpr double SURFACE_PART_SIZE = 0.5;
 static constexpr double REFERENCE_PIXEL_SIZE = 0.01;
 static constexpr const char *FACING_VALUES[] = { "left", "right", "down", "up" };
-
-struct _MaterialPreset {
-	const char *label;
-	const char *tint;
-	double roughness;
-	double metallic;
-	double alpha;
-	const char *emission_color;
-	double emission_energy;
-};
-
-// Presets change the surface only: textures, mapping and UVs stay as they are.
-static const _MaterialPreset MATERIAL_PRESETS[] = {
-	{ TTRC("Matte Wood"), "#8a5a33", 0.9, 0.0, 1.0, "#000000", 0.0 },
-	{ TTRC("Polished Metal"), "#c8ccd4", 0.15, 1.0, 1.0, "#000000", 0.0 },
-	{ TTRC("Clear Glass"), "#dff2ff", 0.05, 0.0, 0.25, "#000000", 0.0 },
-	{ TTRC("Frosted Glass"), "#eef6fa", 0.65, 0.0, 0.55, "#000000", 0.0 },
-	{ TTRC("Neon Glow"), "#ff4fd8", 0.5, 0.0, 1.0, "#ff4fd8", 3.0 },
-	{ TTRC("Stone / Brick"), "#8d867c", 0.95, 0.0, 1.0, "#000000", 0.0 },
-	{ TTRC("Fabric"), "#7d6f9e", 1.0, 0.0, 1.0, "#000000", 0.0 },
-};
 
 static void _tool_line(const Ref<ImmediateMesh> &p_mesh, const Vector3 &p_from, const Vector3 &p_to, const Color &p_color) {
 	p_mesh->surface_set_color(p_color);
@@ -187,10 +167,11 @@ void StudioAssetsPage::_update_lock_state() {
 		return;
 	}
 	const String shape = _part(selected).get("shape", "box");
-	vec_spins[GROUP_SCALE][2]->set_editable(shape != "cylinder" && shape != "sphere" && shape != "cone");
+	vec_spins[GROUP_SCALE][2]->set_editable(shape != "cylinder" && shape != "sphere" && shape != "cone" && !StudioPropShapes::is_round(shape));
 	punch_button->set_disabled(shape != "box");
 	hollow_button->set_disabled(shape != "box");
 	flush_button->set_disabled(_unlocked_selection().size() < 2);
+	_update_preset_buttons();
 }
 
 void StudioAssetsPage::_tree_menu_requested(const Vector2 &p_position, int p_button, bool p_lights) {
@@ -247,6 +228,11 @@ void StudioAssetsPage::_sync_twins(const Vector<int> &p_parts, const Vector<int>
 			twin["position"] = mirrored["position"];
 			twin["rotation_deg"] = mirrored["rotation_deg"];
 			twin["scale"] = mirrored["scale"];
+			if (mirrored.has("shape_params")) {
+				twin["shape_params"] = Dictionary(mirrored["shape_params"]).duplicate(true);
+			} else {
+				twin.erase("shape_params");
+			}
 		}
 		if (p_material) {
 			twin["material"] = mirrored["material"];
@@ -864,34 +850,6 @@ void StudioAssetsPage::_pivot_snap_selected(int p_index) {
 // ---------------------------------------------------------------------------------------------
 // Materials.
 
-void StudioAssetsPage::_preset_selected(int p_index) {
-	const int count = int(std_size(MATERIAL_PRESETS));
-	if (updating || p_index <= 0 || p_index > count) {
-		return;
-	}
-	const Vector<int> targets = _unlocked_selection();
-	if (targets.is_empty()) {
-		return;
-	}
-	const _MaterialPreset &preset = MATERIAL_PRESETS[p_index - 1];
-	_push_undo();
-	const Vector<int> twins = _find_twins(targets);
-	for (const int index : targets) {
-		Dictionary part = _part(index);
-		Dictionary part_mat = part["material"];
-		part_mat["tint"] = preset.tint;
-		part_mat["roughness"] = preset.roughness;
-		part_mat["metallic"] = preset.metallic;
-		part_mat["alpha"] = preset.alpha;
-		part_mat["emission_color"] = preset.emission_color;
-		part_mat["emission_energy"] = preset.emission_energy;
-	}
-	_sync_twins(targets, twins, false, true);
-	_set_dirty(true);
-	_rebuild_preview();
-	_fill_part_fields();
-}
-
 void StudioAssetsPage::_metallic_changed(double p_value) {
 	_set_material_value("metallic", p_value, "metallic");
 }
@@ -904,7 +862,7 @@ void StudioAssetsPage::_uv_offset_changed(double p_value, int p_axis) {
 	if (updating || !_has_selection()) {
 		return;
 	}
-	Vector3 offset = StudioPropTools::get_vec3(_part(selected).get("material", Dictionary()), "uv_offset");
+	Vector3 offset = StudioPropTools::get_vec3(StudioPropBuilder::effective_material(_part(selected).get("material", Dictionary())), "uv_offset");
 	offset[p_axis] = p_value;
 	Array out;
 	out.push_back(offset.x);
@@ -1203,14 +1161,7 @@ void StudioAssetsPage::_build_material_extras(GridContainer *p_grid) {
 		uv_offset_spins[axis] = spin;
 	}
 	_grid_row(p_grid, TTRC("UV Offset"), offset_row);
-	preset_option = memnew(OptionButton);
-	preset_option->add_item(TTRC("Apply a Preset..."));
-	for (const _MaterialPreset &preset : MATERIAL_PRESETS) {
-		preset_option->add_item(TTRGET(preset.label));
-	}
-	preset_option->set_tooltip_text(TTRC("Sets tint, roughness, metallic, alpha and glow on every selected part. Textures stay."));
-	preset_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioAssetsPage::_preset_selected));
-	_grid_row(p_grid, TTRC("Preset"), preset_option);
+	_build_preset_controls(p_grid);
 }
 
 void StudioAssetsPage::_build_parametric_tools(Control *p_content) {

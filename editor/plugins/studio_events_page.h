@@ -51,6 +51,7 @@ class StudioDockCanvas;
 class StudioDockWindow;
 class StudioEventPreviewer;
 class StudioFolderTree;
+class StudioVideoRenderDialog;
 class Tree;
 class TreeItem;
 
@@ -202,6 +203,7 @@ private:
 	PackedStringArray preview_scene_ids; // 3D scenes and maps, parallel to preview_scene_option items 1..n.
 	OptionButton *preview_scene_option = nullptr;
 	Button *previewer_toggle = nullptr;
+	StudioVideoRenderDialog *video_dialog = nullptr; // Render Video...
 	Control *previewer_frame = nullptr;
 	StudioDockCanvas *dock_canvas = nullptr;
 	StudioDockWindow *previewer_window = nullptr;
@@ -363,6 +365,7 @@ private:
 	void _preview_scene_selected(int p_index);
 	void _preview_auto_pressed();
 	void _previewer_toggled(bool p_pressed);
+	void _render_video_pressed();
 	Array _preview_markers() const;
 	Array _preview_objects() const; // The Preview Scene's props, tiles and sprites (Transform Prop's picker).
 	void _param_use_preview_camera();
@@ -378,6 +381,9 @@ public:
 	// Milestone 3 QoL (StudioEventPicker's preview): a command's row label ("Camera Move", "Text", ...), or the
 	// command name when it isn't a known command.
 	static String command_label(const String &p_cmd);
+	// The command and parameter tables as data, for StudioAI: {cmd: {label, category, params: {key: {type,
+	// default, min, max, enum}}}}.
+	static Dictionary get_command_schema();
 	// Called with (title) when "Open in Dialogue Editor" is pressed.
 	void set_open_dialogue_callback(const Callable &p_callback);
 	// Opens res://events/<p_event_id>.json, or prepares a new unsaved event with that ID (a trigger's

@@ -382,7 +382,7 @@ static void _scan_area_3d(Array &r_problems, const Dictionary &p_data, const Str
 
 // ---------------------------------------------------------------------------
 
-static void _scan_areas(Array &r_problems, const PackedStringArray &p_switches, const PackedStringArray &p_library, const PackedStringArray &p_pools, const Array &p_characters) {
+static void _scan_areas(Array &r_problems, const PackedStringArray &p_switches, const PackedStringArray &p_library, const PackedStringArray &p_pools, const Array &p_characters, const String &p_only = String()) {
 	PackedStringArray doors_3d;
 	PackedStringArray all_markers;
 	_pc_collect_3d(doors_3d, all_markers);
@@ -398,6 +398,9 @@ static void _scan_areas(Array &r_problems, const PackedStringArray &p_switches, 
 	for (int k = 0; k < 2; k++) {
 		const String tab = k == 0 ? "story" : "maps";
 		for (const String &path : _pc_files(dirs[k], "json")) {
+			if (!p_only.is_empty() && path != p_only) {
+				continue;
+			}
 			Dictionary data;
 			String error;
 			if (!_pc_read(path, data, error)) {
@@ -905,6 +908,24 @@ static void _scan_data(Array &r_problems, const Array &p_characters) {
 			_pc_add(r_problems, true, vformat(TTR("%s can't be read (%s)."), path.get_file(), error), path.get_file() == "characters.json" ? "characters" : "database", path);
 		}
 	}
+}
+
+Array StudioProblemChecker::scan_area(const String &p_path) {
+	Array characters;
+	Dictionary data;
+	String error;
+	if (FileAccess::exists("res://data/characters.json") && _pc_read("res://data/characters.json", data, error)) {
+		characters = _pc_array(data, "characters");
+	}
+	Array found;
+	_scan_areas(found, StudioDatabasePage::list_ids(StudioDatabasePage::REG_FLAGS), StudioDatabasePage::list_ids(StudioDatabasePage::REG_PROPS), StudioNpc::list_pools(), characters, p_path);
+	Array result;
+	for (int i = 0; i < found.size(); i++) {
+		if (String(Dictionary(found[i])["path"]) == p_path) {
+			result.push_back(found[i]);
+		}
+	}
+	return result;
 }
 
 Array StudioProblemChecker::scan() {

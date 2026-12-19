@@ -44,6 +44,7 @@
 #include "editor/plugins/studio_dialogue_editor.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/plugins/studio_event_previewer.h"
+#include "editor/plugins/studio_video_render_dialog.h"
 #include "editor/plugins/studio_folder_tree.h"
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc::list_pools() for Set Ambience Crowd.
 #include "editor/plugins/studio_prop_motion.h"
@@ -329,6 +330,41 @@ static const ParamSpec PARAMS[] = {
 	{ "hide_image", "frames", TTRC("Fade Out Frames"), StudioEventsPage::PARAM_INT, "15", 0, 600, "" },
 	{ "hide_image", "wait", TTRC("Wait Until Done"), StudioEventsPage::PARAM_BOOL, "true", 0, 0, "" },
 };
+
+Dictionary StudioEventsPage::get_command_schema() {
+	// In ParamType order.
+	static const char *TYPE_NAMES[] = { "string", "text", "boolean", "integer", "number", "enum", "switch_id", "variable_id", "quest_id", "quest_step_id", "item_id", "mood_preset_id", "condition_key", "who", "event_id", "res_path", "string_list", "color", "npc_pool", "light_id", "music_path", "sfx_path", "vector3", "camera_marker_id", "character_id", "vector2", "screen_offset", "balloon_id", "object_id" };
+	static_assert(std::size(TYPE_NAMES) == PARAM_PROP + 1);
+	Dictionary commands;
+	for (const CommandSpec &command : COMMANDS) {
+		Dictionary entry;
+		entry["label"] = command.row_label;
+		entry["category"] = int(command.category);
+		entry["params"] = Dictionary();
+		commands[command.cmd] = entry;
+	}
+	for (const ParamSpec &param : PARAMS) {
+		Dictionary entry = commands.get(param.cmd, Dictionary());
+		if (entry.is_empty()) {
+			entry["params"] = Dictionary();
+			commands[param.cmd] = entry;
+		}
+		Dictionary field;
+		field["type"] = TYPE_NAMES[param.type];
+		field["label"] = param.label;
+		field["default"] = param.def_text;
+		if (param.min != 0 || param.max != 0) {
+			field["min"] = param.min;
+			field["max"] = param.max;
+		}
+		if (param.type == PARAM_ENUM) {
+			field["enum"] = String(param.choices).split("|");
+		}
+		Dictionary params = entry["params"];
+		params[param.key] = field;
+	}
+	return commands;
+}
 
 static String _get_string(const Dictionary &p_dict, const String &p_key) {
 	const Variant value = p_dict.get(p_key, String());
@@ -3027,6 +3063,14 @@ void StudioEventsPage::_preview_auto_pressed() {
 	_set_status(TTR("No 3D scene or map has a trigger that runs this event. Pick a Preview Scene by hand."));
 }
 
+void StudioEventsPage::_render_video_pressed() {
+	if (!event_open) {
+		_set_status(TTR("Open an event first."));
+		return;
+	}
+	video_dialog->open_for(_get_string(event, "id"));
+}
+
 void StudioEventsPage::_previewer_toggled(bool p_pressed) {
 	previewer_window->set_visible(p_pressed);
 	if (p_pressed) {
@@ -3292,6 +3336,13 @@ StudioEventsPage::StudioEventsPage() {
 	previewer_toggle->set_tooltip_text(TTRC("Show the Event Previewer: play this event in its Preview Scene with the 3D camera, movement and dialogue."));
 	previewer_toggle->connect(SceneStringName(toggled), callable_mp(this, &StudioEventsPage::_previewer_toggled));
 	preview_row->add_child(previewer_toggle);
+	Button *video_button = memnew(Button);
+	video_button->set_text(TTRC("Render Video..."));
+	video_button->set_tooltip_text(TTRC("Render this event in the game to PNG frames and an .ogv video."));
+	video_button->connect(SceneStringName(pressed), callable_mp(this, &StudioEventsPage::_render_video_pressed));
+	preview_row->add_child(video_button);
+	video_dialog = memnew(StudioVideoRenderDialog);
+	add_child(video_dialog);
 	// Auto-Save: on by default, remembered per project.
 	if (EditorSettings::get_singleton()) {
 		autosave_enabled = bool(EditorSettings::get_singleton()->get_project_metadata("studio_events", "auto_save", true));

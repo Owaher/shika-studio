@@ -67,6 +67,7 @@
 #include "editor/plugins/studio_play_page.h"
 #include "editor/plugins/studio_problem_checker.h"
 #include "editor/plugins/studio_prop_builder.h"
+#include "editor/plugins/studio_ai.h"
 #include "editor/plugins/studio_scene3d_editor.h"
 #include "editor/plugins/studio_search.h"
 #include "editor/plugins/studio_theme.h" // Kimya
@@ -1043,6 +1044,7 @@ void StudioEditorPlugin::_sfx_toggled(bool p_pressed) {
 }
 
 StudioEditorPlugin::~StudioEditorPlugin() {
+	singleton = nullptr;
 	StudioUiFx::shutdown(); // Frees the synthesised sounds before the engine shuts down.
 	// The same for the prop builder's caches, which hold scenes and dictionaries.
 	StudioPropBuilder::clear_prop_cache();
@@ -1815,6 +1817,7 @@ void StudioEditorPlugin::make_visible(bool p_visible) {
 }
 
 StudioEditorPlugin::StudioEditorPlugin() {
+	singleton = this;
 	main_vbox = memnew(VBoxContainer);
 	main_vbox->set_v_size_flags(Control::SIZE_EXPAND_FILL);
 	EditorNode::get_singleton()->get_editor_main_screen()->get_control()->add_child(main_vbox);
@@ -2154,4 +2157,63 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	_refresh_tab_titles();
 	// Show only page 0 (Nodes) at launch, matching the TabBar's initial current tab.
 	_nav_tab_changed(nav_tabs->get_current_tab());
+}
+
+Dictionary StudioEditorPlugin::ai_reload(const Dictionary &p_args) {
+	const String path = String(p_args.get("path", String())).simplify_path();
+	const String mode = p_args.get("mode", "safe");
+	const bool dry_run = p_args.get("dry_run", false);
+	StudioScene3DEditor *editor = nullptr;
+	if (path.is_empty()) {
+		const int page = nav_tabs->get_current_tab();
+		editor = page == PAGE_MAPS ? map_editor : (page == PAGE_STORY ? scene_editor : nullptr);
+	} else if (path.begins_with("res://scenes/")) {
+		editor = scene_editor;
+	} else if (path.begins_with("res://maps/")) {
+		editor = map_editor;
+	}
+
+	Dictionary result;
+	result["ok"] = true;
+	if (!path.is_empty() && !editor) {
+		// A prop or an asset: drop what is cached about it and rebuild the open views. Nothing is reloaded over
+		// unsaved work, since neither editor owns the file.
+		PackedStringArray changed;
+		changed.push_back(path);
+		StudioAI::invalidate_paths(changed);
+		scene_editor->refresh_world();
+		map_editor->refresh_world();
+		result["status"] = "refreshed";
+		result["note"] = "Caches and 3D views were refreshed. A prop already open in the Prop Maker is not reloaded.";
+		return result;
+	}
+	if (!editor) {
+		result["status"] = "not_open";
+		return result;
+	}
+
+	// Only for the editor tests, which can't click.
+	const bool testing = OS::get_singleton()->has_environment("STUDIO_AI_TEST");
+	if (!path.is_empty() && editor->get_loaded_path() != path) {
+		if (!bool(p_args.get("open", false))) {
+			result["status"] = "not_open";
+			return result;
+		}
+		if (editor->has_unsaved_changes()) {
+			return StudioAI::fail("CONFLICT", vformat("%s has unsaved edits; save or close it before opening %s.", editor->get_loaded_path(), path));
+		}
+		editor->open_scene(path);
+		result["status"] = editor->get_loaded_path() == path ? "opened" : "not_open";
+		return result;
+	}
+	if (testing && bool(p_args.get("test_edit", false))) {
+		editor->ai_test_edit();
+	}
+	if (testing && bool(p_args.get("test_save", false))) {
+		String summary;
+		result["saved"] = editor->save_if_dirty(summary);
+		result["status"] = "tested";
+		return result;
+	}
+	return editor->reload_live(mode, dry_run);
 }

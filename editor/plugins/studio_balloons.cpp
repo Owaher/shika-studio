@@ -30,6 +30,8 @@
 
 #include "studio_balloons.h"
 
+#include "editor/plugins/studio_scene3d_builder.h"
+
 #include "core/io/resource_loader.h"
 #include "editor/plugins/studio_database_page.h"
 #include "scene/3d/node_3d.h"
@@ -96,6 +98,7 @@ Sprite3D *StudioBalloons::make_sprite(const Dictionary &p_balloon) {
 	sprite->set_draw_flag(SpriteBase3D::FLAG_SHADED, false);
 	sprite->set_draw_flag(SpriteBase3D::FLAG_DISABLE_DEPTH_TEST, true); // Never hidden by walls or props.
 	sprite->set_render_priority(10);
+	sprite->set_layer_mask(StudioScene3D::SPRITE_LAYER);
 	return sprite;
 }
 
@@ -114,6 +117,7 @@ real_t StudioBalloons::character_height(const Node3D *p_character) {
 	if (!sprite || sprite->get_texture().is_null()) {
 		return DEFAULT_CHARACTER_HEIGHT;
 	}
-	const real_t pixels = sprite->is_region_enabled() ? sprite->get_region_rect().size.y : real_t(sprite->get_texture()->get_height());
+	real_t pixels = sprite->is_region_enabled() ? sprite->get_region_rect().size.y : real_t(sprite->get_texture()->get_height());
+	pixels -= real_t(sprite->get_meta("studio_ground_offset_px", 0.0));
 	return pixels * sprite->get_pixel_size() * p_character->get_scale().y;
 }

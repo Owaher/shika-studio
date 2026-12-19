@@ -68,6 +68,8 @@ public:
 	// "dialogue", "characters", "database" or "cutscenes"), path, and where there is one: kind_key +
 	// entity_id (Story / Maps), command (Events), line (Dialogue, 0-based), character_id (Characters)}.
 	static Array scan();
+	// The problems of one res://scenes or res://maps file, without scanning events, dialogue or data.
+	static Array scan_area(const String &p_path);
 	// Stage 4D Part 2: per chapter, every scene, map, event and dialogue, plus a notes index (dialogue
 	// "# Note:" lines, event notes and comments, Database notes). Rows: {chapter, kind, text, detail,
 	// target}, where target is a reveal Dictionary like a problem's. Chapter -1: no chapter found.
