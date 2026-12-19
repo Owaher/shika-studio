@@ -19,6 +19,7 @@
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc::list_pools().
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioAreas.
 #include "editor/plugins/studio_folder_tree.h"
+#include "editor/plugins/studio_interchange.h"
 #include "editor/plugins/studio_lighting_presets.h"
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_prop_viewport.h"
@@ -635,6 +636,8 @@ bool StudioScene3DEditor::_save() {
 		_show_conflict();
 		return false;
 	}
+	StudioInterchange::stamp_requires(scene);
+	StudioInterchange::stamp_requires(scene);
 	Error err = OK;
 	Ref<FileAccess> file = FileAccess::open(path, FileAccess::WRITE, &err);
 	if (file.is_null() || !file->store_string(JSON::stringify(scene, "\t", false) + "\n")) {

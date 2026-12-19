@@ -37,6 +37,7 @@
 #include "studio_editor_plugin.h"
 #include "studio_problem_checker.h"
 #include "studio_foliage.h"
+#include "studio_interchange.h"
 #include "studio_material_presets.h"
 #include "studio_prop_builder.h"
 #include "studio_prop_shapes.h"
@@ -144,6 +145,45 @@ void _unknown_fields(Report &r_report, const Dictionary &p_item, const Dictionar
 			r_report.add(false, "UNKNOWN_FIELD", vformat("%s has a field the Studio doesn't read: \"%s\".", p_where, key), p_object, true);
 		}
 	}
+}
+
+// Paths that only work on this computer, anywhere in a file.
+void _check_absolute_paths(Report &r_report, const Variant &p_value, const String &p_object) {
+	if (p_value.get_type() == Variant::DICTIONARY) {
+		const Dictionary dict = p_value;
+		const String object = String(dict.get("id", p_object));
+		const Array keys = dict.keys();
+		for (const Variant &key : keys) {
+			_check_absolute_paths(r_report, dict[key], object);
+		}
+	} else if (p_value.get_type() == Variant::ARRAY) {
+		const Array array = p_value;
+		for (const Variant &item : array) {
+			_check_absolute_paths(r_report, item, p_object);
+		}
+	} else if (p_value.get_type() == Variant::STRING && StudioInterchange::is_absolute_path(p_value)) {
+		r_report.add(false, "ABSOLUTE_PATH", vformat("\"%s\" only works on this computer; use a res:// path.", String(p_value)), p_object);
+	}
+}
+
+// "studio_requires" (names of features the file uses) and portable paths.
+void _check_interchange(Report &r_report, const Dictionary &p_data) {
+	if (p_data.has("studio_requires")) {
+		const Variant requires_value = p_data["studio_requires"];
+		bool valid = requires_value.get_type() == Variant::ARRAY;
+		const PackedStringArray known = StudioInterchange::get_known_features();
+		for (const Variant &name : _array(requires_value)) {
+			if (name.get_type() != Variant::STRING) {
+				valid = false;
+			} else if (!known.has(name)) {
+				r_report.add(false, "UNSUPPORTED_FEATURE", vformat("This file uses \"%s\", which this build doesn't know. Saving keeps the name, but may not keep how it behaves.", String(name)));
+			}
+		}
+		if (!valid) {
+			r_report.add(false, "INVALID_REQUIRES", "\"studio_requires\" must be a list of names.");
+		}
+	}
+	_check_absolute_paths(r_report, p_data, String());
 }
 
 // A string setting that must be one of p_choices ("a|b"), or absent / empty.
@@ -816,13 +856,14 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 	const real_t floor_height = scene["floor_height"];
 	const String renderer = GLOBAL_GET("rendering/renderer/rendering_method");
 
-	_unknown_fields(r_report, p_raw, defaults, "atmo_blur,atmo_grain,atmo_heat,created,floor_texture,folder,folders,god_rays,mood,start,ground_snap,walk_slide,camera_bounds", String(), "The area");
+	_unknown_fields(r_report, p_raw, defaults, "studio_requires,atmo_blur,atmo_grain,atmo_heat,created,floor_texture,folder,folders,god_rays,mood,start,ground_snap,walk_slide,camera_bounds", String(), "The area");
 	const Dictionary environment = _dict(p_raw.get("environment", Variant()));
 	Dictionary known_environment = Dictionary(defaults["environment"]).duplicate();
 	known_environment.merge(StudioScene3D::optional_environment());
 	known_environment["wind"] = StudioFoliage::effective_wind(Variant());
 	_unknown_fields(r_report, environment, known_environment, String(), String(), "Environment");
 	_check_optional_settings(r_report, p_raw, renderer);
+	_check_interchange(r_report, p_raw);
 	for (const char *effect : { "ssao", "ssil" }) {
 		if (renderer != "forward_plus" && bool(_dict(environment.get(effect, Variant())).get("enabled", false))) {
 			r_report.add(false, "RENDERER_UNSUPPORTED", vformat("environment.%s only renders with Forward+; the project uses %s.", effect, renderer));
@@ -1134,7 +1175,7 @@ Dictionary StudioAI::validate_prop(const Dictionary &p_args) {
 		report.add(true, "INVALID_PROP", "A prop needs a \"parts\" array or a \"model_path\".");
 		return report.result(path);
 	}
-	_unknown_fields(report, data, prop, "lights,model_path,node_path,base_scale,collision_mode,collision_size,collision_offset,tint,model_aabb,physics_mode,mass,friction,bounce,gravity_scale,push_impulse", String(), "The prop");
+	_unknown_fields(report, data, prop, "studio_requires,lights,model_path,node_path,base_scale,collision_mode,collision_size,collision_offset,tint,model_aabb,physics_mode,mass,friction,bounce,gravity_scale,push_impulse", String(), "The prop");
 	const Array parts = _array(data.get("parts", Variant()));
 	PackedStringArray names;
 	for (int i = 0; i < parts.size(); i++) {
@@ -1152,6 +1193,7 @@ Dictionary StudioAI::validate_prop(const Dictionary &p_args) {
 		_check_vector(report, part, "scale", name);
 	}
 	_check_material_enums(report, data, String());
+	_check_interchange(report, data);
 	HashMap<String, String> statuses;
 	_check_prop_assets(report, prop, String(), statuses);
 	const String node_path = prop.get("node_path", String());

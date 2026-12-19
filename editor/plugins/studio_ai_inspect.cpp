@@ -35,6 +35,7 @@
 #include "core/math/projection.h"
 #include "editor/plugins/studio_camera_director.h"
 #include "editor/plugins/studio_foliage.h"
+#include "editor/plugins/studio_interchange.h"
 #include "editor/plugins/studio_lighting_presets.h"
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_prop_shapes.h"
@@ -754,6 +755,7 @@ Dictionary StudioAI::inspect_scene_3d(const Dictionary &p_args) {
 	result["ok"] = true;
 	result["schema_version"] = SCHEMA_VERSION;
 	result["area"] = path;
+	result["studio_requires"] = StudioInterchange::compute_requires(data);
 	result["camera"] = camera;
 	result["total"] = total;
 	result["offset"] = offset;

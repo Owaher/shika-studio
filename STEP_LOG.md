@@ -1443,3 +1443,13 @@ Baseline on the pre-Phase-4 binary: everything passed except 4 checks in `ai_dec
 - New `studio_terrain.{h,cpp}` (+ `runtime/core/terrain_builder.gd`), `studio_scene3d_terrain_panel.{h,cpp}`.
 - Walking, scatter, blob shadows, god rays, floor holes, physics floor, editor picking, schema, validator, inspect.
 - Test: `runtime/tests/ai_terrain_test.gd`; parity, brush and validator checks are skipped on older editor builds.
+
+## Phase 7A: interchange safety (branch phase7-interchange-video; C++ not compiled yet)
+
+- New `studio_interchange.{h,cpp}` and `runtime/tools/interchange.gd`: `studio_requires`, packages with SHA-256 manifest and preview-first import.
+- One-call save hooks in `studio_scene3d_editor.cpp`, `studio_prop_builder.cpp` and `studio_area_io.cpp`.
+- Fixed: saving a prop dropped unknown keys inside parts, materials and foliage blocks (C++ and `prop_builder.gd`).
+- Validator codes `UNSUPPORTED_FEATURE`, `INVALID_REQUIRES`, `ABSOLUTE_PATH`; schema and inspect list `studio_requires`.
+- Test: `runtime/tests/ai_interchange_test.gd` (C++ parity and validator checks skipped on older builds). The runner's SHA-256 guard now covers `events` and `dialogue`.
+- Kimya (read-only check): keeps unknown top-level and object keys, so `studio_requires` passes through unchecked, but its prop save drops unknown part and material keys and `shape_params`, and rewrites unknown shapes (all Phase 3 shapes) to `box`. Its builder has none of the decal, scatter, terrain or probe kinds.
+- Not done: 7B (video).

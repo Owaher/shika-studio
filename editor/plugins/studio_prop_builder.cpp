@@ -11,6 +11,7 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "editor/plugins/studio_god_rays.h"
+#include "editor/plugins/studio_interchange.h"
 #include "editor/plugins/studio_material_presets.h"
 #include "editor/plugins/studio_prop_shapes.h"
 #include "scene/3d/light_3d.h"
@@ -388,7 +389,9 @@ Dictionary StudioPropBuilder::normalize_material(const Variant &p_source) {
 	}
 	// Stored only when set: a material without it stays a StandardMaterial3D.
 	if (source.get("foliage", Variant()).get_type() == Variant::DICTIONARY) {
-		material["foliage"] = StudioFoliage::normalize_block(source["foliage"]);
+		Dictionary foliage = StudioFoliage::normalize_block(source["foliage"]);
+		foliage.merge(Dictionary(source["foliage"])); // Adds only the keys Studio doesn't read.
+		material["foliage"] = foliage;
 	}
 	const Variant face_preset_value = source.get("face_presets", Variant());
 	if (face_preset_value.get_type() == Variant::DICTIONARY) {
@@ -403,6 +406,14 @@ Dictionary StudioPropBuilder::normalize_material(const Variant &p_source) {
 		}
 		if (!face_presets.is_empty()) {
 			material["face_presets"] = face_presets;
+		}
+	}
+	// Keys Studio doesn't read survive a load and save.
+	const Array source_keys = source.keys();
+	for (const Variant &key : source_keys) {
+		const String name = key;
+		if (!material.has(key) && name != "preset" && name != "preset_overrides" && name != "foliage" && name != "face_presets") {
+			material[key] = source[key];
 		}
 	}
 	return material;
@@ -438,6 +449,13 @@ static Dictionary _normalize_part(const Variant &p_source) {
 	const Dictionary shape_params = StudioPropShapes::normalize_params(shape, source.get("shape_params", Variant()));
 	if (!shape_params.is_empty()) {
 		part["shape_params"] = shape_params;
+	}
+	// Keys Studio doesn't read survive a load and save.
+	const Array source_keys = source.keys();
+	for (const Variant &key : source_keys) {
+		if (!part.has(key) && String(key) != "shape_params") {
+			part[key] = source[key];
+		}
 	}
 	return part;
 }
@@ -639,7 +657,9 @@ Error StudioPropBuilder::write_prop(const String &p_path, const Dictionary &p_pr
 	}
 	_prop_files.erase(p_path); // Two writes can share one modified time.
 	_prop_generation++;
-	if (!file->store_string(JSON::stringify(p_prop, "\t", false) + "\n")) {
+	Dictionary prop = p_prop.duplicate();
+	StudioInterchange::stamp_requires(prop);
+	if (!file->store_string(JSON::stringify(prop, "\t", false) + "\n")) {
 		return ERR_FILE_CANT_WRITE;
 	}
 	if (_prop_index_valid && p_path.begins_with(String(PROP_FOLDER)) && !_prop_index.has(p_path.get_file().get_basename())) {

@@ -37,6 +37,7 @@
 
 #include "studio_events_page.h"
 #include "studio_foliage.h"
+#include "studio_interchange.h"
 #include "studio_material_presets.h"
 #include "studio_prop_builder.h"
 #include "studio_prop_shapes.h"
@@ -351,6 +352,18 @@ void _add_bias_fields(Dictionary &r_fields) {
 	}
 }
 
+// Written on save only when the file uses a listed feature.
+void _add_requires_field(Dictionary &r_fields) {
+	Dictionary field;
+	field["type"] = "array";
+	field["items"] = StudioInterchange::get_known_features();
+	field["required"] = false;
+	field["optional"] = true;
+	field["scope"] = "editor";
+	field["description"] = "Features this file uses, sorted. Set by the Studio on save and left out when there are none; unknown names are kept.";
+	r_fields["studio_requires"] = field;
+}
+
 Dictionary _area_schema(const String &p_name, const Dictionary &p_defaults) {
 	Dictionary top = p_defaults.duplicate(true);
 	top.erase("lights");
@@ -358,6 +371,7 @@ Dictionary _area_schema(const String &p_name, const Dictionary &p_defaults) {
 	Dictionary fields;
 	_add_fields(fields, top, String(), String(), "runtime");
 	_add_optional_fields(fields, true);
+	_add_requires_field(fields);
 	Dictionary schema = _schema(p_name, fields);
 
 	Dictionary weather = fields["weather_preset"];
@@ -478,6 +492,7 @@ Dictionary _prop_schema() {
 	Dictionary fields;
 	_add_fields(fields, top, String(), String(), "runtime");
 	_set_range(fields, "opacity", 0.0, 1.0);
+	_add_requires_field(fields);
 	Dictionary schema = _schema("prop", fields);
 
 	Dictionary parts;
@@ -605,6 +620,7 @@ Dictionary StudioAI::get_engine_capabilities() {
 	const Dictionary events = get_schema("event_commands");
 	features["event_commands"] = Dictionary(events["commands"]).keys();
 	features["model_formats"] = String("glb,gltf").split(",");
+	features["studio_requires"] = StudioInterchange::get_known_features();
 	result["features"] = features;
 
 	Dictionary renderer_dependent;

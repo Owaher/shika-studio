@@ -26,7 +26,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $Project "project.godot"))) { Write-
 # SHA-256 of every authored file in the real project, taken again at the end: the tests only touch the copy.
 function Get-AuthoredHashes {
 	$hashes = @{}
-	foreach ($folder in "scenes", "maps", "props", "data\materials") {
+	foreach ($folder in "scenes", "maps", "props", "data\materials", "events", "dialogue") {
 		$root = Join-Path $Project $folder
 		if (Test-Path -LiteralPath $root) {
 			Get-ChildItem -LiteralPath $root -Recurse -File -Filter *.json | ForEach-Object { $hashes[$_.FullName] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
@@ -77,6 +77,9 @@ if (Test-Path -LiteralPath $WalkBaseline) { $mapsArgs += "--baseline=" + (Resolv
 if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI maps test FAILED" }
 & $Godot --headless --path $scratch -s res://runtime/tests/ai_terrain_test.gd -- @captureArgs
 if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI terrain test FAILED" }
+
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_interchange_test.gd -- --scratch
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI interchange test FAILED" }
 
 if (-not $Baseline) { $Baseline = Join-Path $Project ".tmp\phase3b_geometry_baseline.json" }
 $geometryArgs = @("--scratch")

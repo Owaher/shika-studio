@@ -140,3 +140,10 @@ A scene object `"kind": "decal_3d"` projects textures along its -Y inside its `s
 - Keep slopes under 50 degrees where the player should walk (rise per cell < 1.19 x cell width).
 - Don't rotate or scale it, and avoid overlapping patches.
 - Check a point with `inspect_scene_3d` query `{"type": "terrain_height", "position": [x, 0, z]}`; try a brush with `{"type": "terrain_brush", "id": "...", "mode": "raise", "at": [x, z], "radius": 2, "amount": 0.5}` (changes nothing).
+
+## Interchange (Phase 7A)
+
+- Never write `studio_requires` yourself: the Studio sets it on save. Keep any names already there.
+- Use `res://` paths only; `ABSOLUTE_PATH` means a path works on one computer.
+- `UNSUPPORTED_FEATURE`: a newer build made the file. Don't rewrite what you don't understand.
+- To move content between projects, use `runtime/tools/interchange.gd` (preview the import before `--apply`). See STUDIO_SPEC.md, "Interchange".

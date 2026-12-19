@@ -1310,3 +1310,72 @@ Known limits:
 - Sprite bases can sink slightly into steep slopes.
 - Crowd walkers and triggers don't follow terrain.
 - Do not save scenes containing `terrain_3d` in `rm-studio` or `kimya-studio` until Phase 6B is merged there.
+
+## Interchange (Phase 7A)
+
+Moving 3D areas and props between projects and builds. C++: `studio_interchange.{h,cpp}`; GDScript twin and package tool: `runtime/tools/interchange.gd`.
+
+### `studio_requires`
+
+An optional array on a 3D scene, map or prop file. It is written on save only when the file uses a listed feature, sorted and without duplicates, and removed when there is none. Names a build doesn't know are kept. The canonical list:
+
+| Name | Used when the file has |
+|---|---|
+| `decal_3d` | a `decal_3d` object |
+| `foliage` | a part or object material with `foliage.enabled` |
+| `geometry_shapes` | a `frame`, `tube`, `elbow`, `arch`, `stairs` or `railing` part, or a bevelled `box` |
+| `path_shape` | a `path` part |
+| `reflection_probe` | a `reflection_probe` object |
+| `scatter_3d` | a `scatter_3d` object |
+| `sprite3d` | a `sprite_2d`, `npc` or `player_spawn` object with a Phase 5 sprite key |
+| `terrain_3d` | a `terrain_3d` object |
+| `wind` | `environment.wind.enabled` |
+
+- A scene names only what is written in it, including inline props. A referenced prop file carries its own list.
+- Not counted: `sprite3d` blocks in `characters.json` and foliage that comes only from a linked material preset.
+- A prop file gets the list when the Studio writes it; a scene when the 3D editor saves it, or a rename, duplicate, folder or door change rewrites it.
+- Only builds from Phase 7A on check the list. Older builds keep the key but can't warn.
+
+### Unknown keys and values
+
+Unknown keys survive load and save at the top level of areas and props, on objects (including unknown `kind`s), in `environment` and its blocks, and on prop lights, parts, materials and foliage blocks. Not kept: unknown keys inside a part's `shape_params`.
+
+Unknown or out-of-range values are rewritten:
+
+| Where | Rewrite |
+|---|---|
+| area | `world` becomes `3d`; `schema_version` below 2 becomes 2 (higher is kept) |
+| area | unknown `movement` -> `side`, `sprite_sheet` -> `auto`, `weather_preset` -> `none`; non-numeric `walk_speed`, `floor_height`, `weather_intensity` -> defaults |
+| `environment` | unknown `tonemap_mode` -> `linear`; numbers clamped to their ranges; a non-dictionary `fog`, `sky`, `glow`, `ssao` or `ssil` is replaced |
+| lights | unknown `type` -> `omni`; shadow bias clamped to 0-10 |
+| objects | an empty `id` is assigned; an unknown `kind` gains the sprite defaults and draws as a sprite |
+| folders | entries that aren't dictionaries are dropped; a `folder_id` naming no folder is removed |
+| props | unknown `shape` -> `box`, `pivot_preset` -> `bottom_center`, `collision_mode` -> `auto`; numbers clamped; round shapes force `scale.z = scale.x` |
+| materials | unknown `transparency` or `cull_mode` -> `auto`; numbers clamped |
+
+### Packages
+
+`runtime/tools/interchange.gd` zips scenes, maps or props with what they use (`ZIPPacker`):
+
+```
+godot --headless --path <project> -s res://runtime/tools/interchange.gd -- export --out=<file.zip> res://scenes/a.json
+godot --headless --path <project> -s res://runtime/tools/interchange.gd -- import --zip=<file.zip> [--apply] [--force] [--allow-protected]
+```
+
+`manifest.json` (files are stored as `files/<path without res://>`):
+
+```json
+{"package_version": 1, "roots": ["res://scenes/a.json"], "studio_requires": [],
+ "files": [{"path": "res://...", "sha256": "...", "bytes": 0}], "missing": []}
+```
+
+- **Followed:** `res://` strings, `prop_id`, `event_id`, `dialogue_id`, dialogue titles, `character_id`, NPC `pool`, material presets, glTF buffers and images, Godot resource dependencies, `.import` sidecars.
+- **Not followed:** `target_scene` / `target_id` (other areas), and database files other than characters, NPC presets and material presets.
+- `data/characters.json` and `data/npc_presets.json` travel whole; an existing different file is kept, so add the records by hand.
+- **Import** checks every size and SHA-256 first and writes nothing if one is wrong. It only previews unless `--apply`; a different existing file needs `--force`. Paths with `..`, drive letters, backslashes, colons or Windows aliases are rejected. `project.godot`, `override.cfg`, `export_presets.cfg`, `runtime/`, `addons/`, `.godot/`, `.git/` and script files also need `--allow-protected`.
+- **Pixel art:** texture filtering comes from the JSON material, compression and mipmaps from the `.import` sidecar. The tool warns when an image has none, and never puts a sidecar on a different image that was kept.
+- Godot resources (`.tres`, `.tscn`) can carry scripts: import only packages you trust. After importing, open the editor so the new files are imported.
+
+### Validator codes
+
+`validate_scene`, `validate_map` and `validate_prop` add three warnings: `UNSUPPORTED_FEATURE`, `INVALID_REQUIRES`, `ABSOLUTE_PATH` (drive letter, UNC, `file://`, `/home/`, `/Users/`). 3D areas and props only.
