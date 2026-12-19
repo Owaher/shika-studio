@@ -133,3 +133,10 @@ A scene object `"kind": "decal_3d"` projects textures along its -Y inside its `s
 - Optional keys: area `ground_snap`, `walk_slide`, `camera_bounds` `{"min": [x, z], "max": [x, z]}`; `npc` / `crowd_zone_3d` `ground_snap`; `player_spawn.facing`; exit `arrival_facing` (`down|up|left|right`). Don't add them to an existing area unless asked.
 - After placing doors, exits or NPCs, run `validate` and read the `DOOR_*`, `*_UNREACHABLE`, `SPAWN_ENCLOSED` and `NPC_OFF_GROUND` diagnostics. Reachability results are heuristics.
 - `inspect_scene_3d` answers `walk_path` `{"from": [x, y, z], "moves": [[x, z], ...]}` with where the player ends each move.
+
+## Terrain (Phase 6B)
+
+- `terrain_3d`: `position` (centre), `size` [X,Z], `cells` [X,Z] up to 128, `heights` with `(X+1)*(Z+1)` metres, rows along +Z. Write every height; missing ones are 0.
+- Keep slopes under 50 degrees where the player should walk (rise per cell < 1.19 x cell width).
+- Don't rotate or scale it, and avoid overlapping patches.
+- Check a point with `inspect_scene_3d` query `{"type": "terrain_height", "position": [x, 0, z]}`; try a brush with `{"type": "terrain_brush", "id": "...", "mode": "raise", "at": [x, z], "radius": 2, "amount": 0.5}` (changes nothing).

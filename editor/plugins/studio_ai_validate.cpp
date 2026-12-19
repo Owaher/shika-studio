@@ -201,7 +201,7 @@ void _check_traversal(Report &r_report, const Dictionary &p_raw, const Dictionar
 		}
 		own_doors.insert(door);
 		const Vector3 size = StudioScene3D::get_vec3(object, "size", Vector3(1, 2, 1));
-		const Vector3 arrival = StudioScene3D::get_vec3(object, "position") - Vector3(0, size.y * 0.5, 0);
+		const Vector3 arrival = StudioScene3D::lift_to_terrain(p_solids, StudioScene3D::get_vec3(object, "position") - Vector3(0, size.y * 0.5, 0));
 		if (StudioScene3D::probe_walk(p_solids, arrival, floor_height).blocked) {
 			r_report.add(false, "DOOR_ARRIVAL_BLOCKED", vformat("Solid geometry is where the player arrives through door %s.", door), object.get("id", String()), true);
 		}
@@ -239,7 +239,10 @@ void _check_traversal(Report &r_report, const Dictionary &p_raw, const Dictionar
 		if (String(object.get("kind", "")) != "npc") {
 			continue;
 		}
-		const Vector3 feet = StudioScene3D::get_vec3(object, "position");
+		Vector3 feet = StudioScene3D::get_vec3(object, "position");
+		if (StudioScene3D::ground_snap_enabled(p_scene, object)) {
+			feet = StudioScene3D::lift_to_terrain(p_solids, feet);
+		}
 		const StudioScene3D::WalkProbe probe = StudioScene3D::probe_walk(p_solids, feet, floor_height);
 		const real_t gap = probe.has_ground ? feet.y - probe.ground : real_t(-1000);
 		const bool snapped = StudioScene3D::ground_snap_enabled(p_scene, object) && probe.has_ground && Math::abs(gap) <= StudioScene3D::WALK_STEP_HEIGHT;
@@ -644,7 +647,92 @@ bool _overlaps_xz(const AABB &p_a, const AABB &p_b) {
 }
 
 // Floating, sunken and coincident objects, through a coarse grid on X/Z so big areas stay fast.
-void _check_placement(Report &r_report, const Vector<Placed> &p_placed, real_t p_floor) {
+// A terrain_3d's own checks. Its "size" and "cells" are [X, Z].
+void _check_terrain(Report &r_report, const Dictionary &p_raw, const String &p_id) {
+	for (const char *key : { "size", "cells" }) {
+		if (!p_raw.has(key)) {
+			continue;
+		}
+		const Array pair = _array(p_raw[key]);
+		if (pair.size() != 2 || !_is_number(pair[0]) || !_is_number(pair[1])) {
+			r_report.add(true, "INVALID_TERRAIN", vformat("\"%s\" must be two finite numbers, [X, Z].", key), p_id);
+			return;
+		}
+	}
+	const StudioTerrain::Grid grid = StudioTerrain::read_grid(p_raw);
+	const Array cells = _array(p_raw.get("cells", Variant()));
+	const Array size = _array(p_raw.get("size", Variant()));
+	if ((cells.size() == 2 && (double(cells[0]) != grid.nx || double(cells[1]) != grid.nz)) || (size.size() == 2 && (Math::abs(double(size[0]) - grid.width) > 0.0001 || Math::abs(double(size[1]) - grid.depth) > 0.0001))) {
+		r_report.add(false, "TERRAIN_CLAMPED", vformat("Terrain is used as %d x %d cells over %.2f x %.2f m (1-%d cells, each at least %.2f m, up to %.0f m).", grid.nx, grid.nz, grid.width, grid.depth, StudioTerrain::MAX_CELLS, StudioTerrain::MIN_CELL, StudioTerrain::MAX_SIZE), p_id);
+	}
+	const Variant stored = p_raw.get("heights", Variant());
+	const Array heights = _array(stored);
+	const int count = (grid.nx + 1) * (grid.nz + 1);
+	if (stored.get_type() != Variant::ARRAY || heights.size() != count) {
+		r_report.add(true, "TERRAIN_HEIGHTS_LENGTH", vformat("\"heights\" must hold (cells X + 1) * (cells Z + 1) = %d numbers; it holds %d. Missing ones are 0.", count, heights.size()), p_id);
+	}
+	bool numbers = true;
+	bool in_range = true;
+	for (int i = 0; i < heights.size(); i++) {
+		numbers = numbers && _is_number(heights[i]);
+		in_range = in_range && (!_is_number(heights[i]) || Math::abs(double(heights[i])) <= StudioTerrain::MAX_HEIGHT);
+	}
+	if (!numbers) {
+		r_report.add(true, "TERRAIN_HEIGHTS_VALUE", "\"heights\" holds a value that isn't a finite number; it is read as 0.", p_id);
+	}
+	if (!in_range) {
+		r_report.add(false, "TERRAIN_HEIGHT_RANGE", vformat("Heights are clamped to %.0f m either way.", StudioTerrain::MAX_HEIGHT), p_id);
+	}
+	double steepest = 0;
+	double share = 0;
+	StudioTerrain::slope_stats(grid, StudioScene3D::WALK_MAX_SLOPE_DEGREES, steepest, share);
+	if (share > 0) {
+		r_report.add(false, "TERRAIN_STEEP", vformat("%.1f%% of the triangles are steeper than %.0f degrees (up to %.0f): they can't be walked up.", share * 100.0, double(StudioScene3D::WALK_MAX_SLOPE_DEGREES), steepest), p_id, true);
+	}
+	for (const char *key : { "rotation_deg", "scale" }) {
+		const Array value = _array(p_raw.get(key, Variant()));
+		const double neutral = String(key) == "scale" ? 1.0 : 0.0;
+		for (int i = 0; i < value.size(); i++) {
+			if (_is_number(value[i]) && !Math::is_equal_approx(double(value[i]), neutral)) {
+				r_report.add(false, "TERRAIN_TRANSFORM_IGNORED", vformat("Terrain is never rotated or scaled; \"%s\" is ignored.", key), p_id);
+				break;
+			}
+		}
+	}
+}
+
+// Collidable patches that overlap in XZ, and the total mesh density.
+void _check_terrain_area(Report &r_report, const Array &p_objects) {
+	Vector<Rect2> rects;
+	Vector<String> ids;
+	int triangles = 0;
+	for (int i = 0; i < p_objects.size(); i++) {
+		const Dictionary object = _dict(p_objects[i]);
+		if (String(object.get("kind", "")) != "terrain_3d") {
+			continue;
+		}
+		const StudioTerrain::Grid grid = StudioTerrain::read_grid(object);
+		triangles += grid.nx * grid.nz * 2;
+		if (!object.get("has_collision", true).booleanize()) {
+			continue;
+		}
+		const Rect2 rect(grid.origin.x - grid.width * 0.5, grid.origin.z - grid.depth * 0.5, grid.width, grid.depth);
+		const String id = object.get("id", String());
+		for (int k = 0; k < rects.size(); k++) {
+			const Rect2 both = rects[k].intersection(rect);
+			if (both.size.x > 0.001 && both.size.y > 0.001) {
+				r_report.add(false, "TERRAIN_OVERLAP", vformat("Terrain %s and %s overlap: where they do, the higher surface is the ground.", ids[k], id), id);
+			}
+		}
+		rects.push_back(rect);
+		ids.push_back(id);
+	}
+	if (triangles > 65536) {
+		r_report.add(false, "TERRAIN_DENSE", vformat("%d terrain triangles in this area (guideline: 65536).", triangles), String(), true);
+	}
+}
+
+void _check_placement(Report &r_report, const Vector<Placed> &p_placed, real_t p_floor_height, const Vector<StudioScene3D::WalkSolid> &p_solids) {
 	HashMap<Vector2i, Vector<int>> cells;
 	Vector<int> large;
 	Vector<Rect2i> spans;
@@ -686,6 +774,12 @@ void _check_placement(Report &r_report, const Vector<Placed> &p_placed, real_t p
 			}
 		}
 		const real_t bottom = item.box.position.y;
+		// Terrain under the box's centre stands in for the floor.
+		real_t p_floor = p_floor_height;
+		double terrain_y = 0;
+		if (StudioScene3D::terrain_height(p_solids, item.box.get_center().x, item.box.get_center().z, terrain_y)) {
+			p_floor = terrain_y;
+		}
 		bool supported = bottom <= p_floor + CONTACT;
 		for (int j : near) {
 			if (j == i) {
@@ -822,7 +916,9 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 		_check_vector(r_report, raw, "rotation_deg", id);
 		_check_vector(r_report, raw, "scale", id);
 		// A tile's size is [width, height]; a box object's is [x, y, z].
-		if (kind != "tile_3d") {
+		if (kind == "terrain_3d") {
+			// [X, Z]: _check_terrain().
+		} else if (kind != "tile_3d") {
 			_check_vector(r_report, raw, "size", id);
 		} else if (raw.has("size")) {
 			const Array size = _array(raw["size"]);
@@ -898,6 +994,12 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 				r_report.add(false, "RENDERER_UNSUPPORTED", "Decals don't render with the Compatibility renderer; use Forward+.", id);
 			}
 		}
+		if (kind == "terrain_3d") {
+			_check_terrain(r_report, raw, id);
+			_check_bool(r_report, raw, "has_collision", id);
+			_check_bool(r_report, raw, "cast_shadow", id);
+			StudioScene3D::append_walk_solids(object, solids);
+		}
 		if (kind == "scatter_3d") {
 			scattered += int(StudioFoliage::scatter_settings(object)["count"]);
 			_check_scatter(r_report, raw, id, renderer, statuses);
@@ -952,7 +1054,8 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 		r_report.add(false, "TOO_MANY_PROBES", vformat("%d reflection probes (guideline: 4).", probes), String(), true);
 	}
 
-	_check_placement(r_report, placed, floor_height);
+	_check_terrain_area(r_report, objects);
+	_check_placement(r_report, placed, floor_height, solids);
 
 	_check_traversal(r_report, p_raw, scene, p_map, solids);
 
@@ -960,7 +1063,7 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 	for (int index : spawns) {
 		const Dictionary object = objects[index];
 		const String id = object.get("id", String());
-		const Vector3 feet = StudioScene3D::get_vec3(object, "position");
+		const Vector3 feet = StudioScene3D::lift_to_terrain(solids, StudioScene3D::get_vec3(object, "position"));
 		if (StudioScene3D::probe_walk(solids, feet, floor_height).blocked) {
 			r_report.add(true, "SPAWN_BLOCKED", "Solid geometry intersects the Player Spawn.", id);
 		}

@@ -52,7 +52,7 @@
 
 namespace {
 
-const char *OBJECT_KINDS[] = { "prop_3d", "tile_3d", "sprite_2d", "npc", "player_spawn", "trigger_3d", "crowd_zone_3d", "reflection_probe", "decal_3d", "scatter_3d" };
+const char *OBJECT_KINDS[] = { "prop_3d", "tile_3d", "sprite_2d", "npc", "player_spawn", "trigger_3d", "crowd_zone_3d", "reflection_probe", "decal_3d", "scatter_3d", "terrain_3d" };
 const char *LIGHT_TYPES[] = { "directional", "omni", "spot" };
 const char *SCHEMA_NAMES[] = { "engine_capabilities", "scene", "map", "prop", "material", "environment", "event_commands" };
 
@@ -408,6 +408,16 @@ Dictionary _area_schema(const String &p_name, const Dictionary &p_defaults) {
 		}
 		if (String(kind) == "scatter_3d") {
 			_add_scatter_fields(object_fields);
+		}
+		if (String(kind) == "terrain_3d") {
+			_set_range(object_fields, "uv_scale", 0.001, 1000.0);
+			Dictionary heights = object_fields["heights"];
+			heights["default"] = Array(); // 1089 zeros otherwise.
+			heights["note"] = "(cells X + 1) * (cells Z + 1) metres above position.y, rounded to 0.001, row by row along +Z: heights[j * (cells X + 1) + i]. Each cell splits along (i, j) to (i+1, j+1). -500 to 500.";
+			Dictionary cells = object_fields["cells"];
+			cells["note"] = "[X, Z] cells, 1-128 each.";
+			Dictionary size = object_fields["size"];
+			size["note"] = "[X, Z] metres, 1-1000, each cell at least 0.25 m. The patch is centred on position and never rotated or scaled.";
 		}
 		if (String(kind) == "npc" || String(kind) == "crowd_zone_3d") {
 			walk_key(object_fields, "ground_snap", "boolean", "Overrides the area's ground_snap.");

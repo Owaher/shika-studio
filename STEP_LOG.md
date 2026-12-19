@@ -1437,3 +1437,9 @@ Baseline on the pre-Phase-4 binary: everything passed except 4 checks in `ai_dec
 - AI: schema keys, traversal validator codes, `walk_path` / `ground_walk` / `camera_point` inspect queries.
 - Tests: `runtime/tests/ai_maps_test.gd` and `ai_maps_baseline.gd`; 163 legacy walks recorded before the change replay identically.
 - Deferred to 6B: `terrain_3d` heightfield patches with basic raise / lower / smooth / flatten brushes. Not planned in Phase 6: moving platforms carrying the player.
+
+## Phase 6B: terrain_3d heightfield and sculpting (branch phase6b-terrain; C++ syntax-checked only)
+
+- New `studio_terrain.{h,cpp}` (+ `runtime/core/terrain_builder.gd`), `studio_scene3d_terrain_panel.{h,cpp}`.
+- Walking, scatter, blob shadows, god rays, floor holes, physics floor, editor picking, schema, validator, inspect.
+- Test: `runtime/tests/ai_terrain_test.gd`; parity, brush and validator checks are skipped on older editor builds.

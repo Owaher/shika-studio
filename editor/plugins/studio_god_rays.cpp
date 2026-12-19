@@ -118,17 +118,53 @@ static Ref<Shader> _ray_shader() {
 // ---------------------------------------------------------------------------------------------
 // Occlusion.
 
+// How far a segment gets before it passes under a terrain patch. A light already under it is not cut.
+static real_t _terrain_fraction(const StudioTerrain::Grid &p_grid, const Vector3 &p_from, const Vector3 &p_direction) {
+	const double cell = MIN(p_grid.cell_x(), p_grid.cell_z());
+	const int steps = CLAMP(int(Math::ceil(Vector2(p_direction.x, p_direction.z).length() / cell)), 8, 96);
+	const auto under = [&](double p_at) {
+		const Vector3 point = p_from + p_direction * real_t(p_at);
+		double y = 0;
+		Vector3 normal;
+		return p_grid.surface(point.x, point.z, y, normal) && point.y < y;
+	};
+	if (under(0)) {
+		return 1.0;
+	}
+	for (int i = 1; i <= steps; i++) {
+		if (under(double(i) / steps)) {
+			double clear = double(i - 1) / steps;
+			double blocked = double(i) / steps;
+			for (int k = 0; k < 8; k++) {
+				const double middle = (clear + blocked) * 0.5;
+				(under(middle) ? blocked : clear) = middle;
+			}
+			return real_t(clear);
+		}
+	}
+	return 1.0;
+}
+
 real_t StudioGodRays::clear_fraction(const Vector3 &p_from, const Vector3 &p_to, const Vector<StudioScene3D::WalkSolid> &p_solids, bool p_has_floor, real_t p_floor) {
 	real_t best = 1.0;
-	if (p_has_floor && p_from.y > p_floor && p_to.y < p_floor) {
-		best = (p_from.y - p_floor) / (p_from.y - p_to.y);
-	}
 	const Vector3 direction = p_to - p_from;
+	if (p_has_floor && p_from.y > p_floor && p_to.y < p_floor) {
+		const real_t at = (p_from.y - p_floor) / (p_from.y - p_to.y);
+		const Vector3 hit = p_from + direction * at;
+		double terrain_y = 0;
+		if (!StudioScene3D::terrain_height(p_solids, hit.x, hit.z, terrain_y)) { // No floor under terrain.
+			best = at;
+		}
+	}
 	AABB segment(p_from, Vector3());
 	segment.expand_to(p_to);
 	segment = segment.grow(0.001);
 	for (const StudioScene3D::WalkSolid &solid : p_solids) {
 		if (!solid.occludes || !solid.bounds.intersects(segment)) {
+			continue;
+		}
+		if (solid.terrain.is_valid()) {
+			best = MIN(best, _terrain_fraction(solid.terrain, p_from, direction));
 			continue;
 		}
 		real_t enter = 0;

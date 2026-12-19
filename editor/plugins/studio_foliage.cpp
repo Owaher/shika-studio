@@ -348,7 +348,16 @@ bool _over(const Vector<Vector3> &p_points, double p_x, double p_z) {
 // The highest upward surface at (x, z) between p_bottom and p_top.
 bool _ground_below(const Vector<StudioScene3D::WalkSolid> &p_solids, double p_floor, double p_x, double p_z, double p_bottom, double p_top, double &r_y, Vector3 &r_normal) {
 	bool found = false;
-	if (p_floor >= p_bottom - 0.001 && p_floor <= p_top + 0.001) {
+	double terrain_y = 0;
+	Vector3 terrain_normal;
+	const bool over_terrain = StudioScene3D::terrain_height(p_solids, p_x, p_z, terrain_y, &terrain_normal);
+	if (over_terrain) { // Terrain stands in for the floor.
+		if (terrain_y >= p_bottom - 0.001 && terrain_y <= p_top + 0.001) {
+			found = true;
+			r_y = terrain_y;
+			r_normal = terrain_normal;
+		}
+	} else if (p_floor >= p_bottom - 0.001 && p_floor <= p_top + 0.001) {
 		found = true;
 		r_y = p_floor;
 		r_normal = Vector3(0, 1, 0);

@@ -4625,7 +4625,7 @@ bool StudioPlayPage::_enter_area_3d(const String &p_kind, const String &p_id, co
 			}
 			npcs_3d.push_back(npc);
 			object_character_3d[npc.object_id] = npc.handle;
-		} else if (kind == "prop_3d" || kind == "tile_3d") {
+		} else if (kind == "prop_3d" || kind == "tile_3d" || kind == "terrain_3d") {
 			StudioScene3D::append_walk_solids(object, walk_solids_3d); // Nothing when has_collision is off, or when it moves.
 		}
 	}
@@ -4686,6 +4686,7 @@ bool StudioPlayPage::_enter_area_3d(const String &p_kind, const String &p_id, co
 	}
 	has_pending_position_3d = false;
 	// Settle onto a surface within a step of the arrival point; a bigger drop waits for the first step.
+	arrival = StudioScene3D::lift_to_terrain(walk_solids_3d, arrival);
 	const StudioScene3D::WalkProbe landing = StudioScene3D::probe_walk(walk_solids_3d, arrival, floor_height_3d);
 	if (landing.has_ground && landing.ground >= arrival.y - StudioScene3D::WALK_STEP_HEIGHT) {
 		arrival.y = landing.ground;

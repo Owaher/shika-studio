@@ -308,6 +308,30 @@ Dictionary _scatter_digest(const Dictionary &p_object, const Vector<StudioScene3
 	return out;
 }
 
+// A terrain_3d as the builder reads it: enough to compare with the runtime.
+Dictionary _terrain_digest(const Dictionary &p_object) {
+	const StudioTerrain::Grid grid = StudioTerrain::read_grid(p_object);
+	Array cells;
+	cells.push_back(grid.nx);
+	cells.push_back(grid.nz);
+	Array size;
+	size.push_back(grid.width);
+	size.push_back(grid.depth);
+	double steepest = 0;
+	double share = 0;
+	StudioTerrain::slope_stats(grid, StudioScene3D::WALK_MAX_SLOPE_DEGREES, steepest, share);
+	Dictionary out;
+	out["cells"] = cells;
+	out["size"] = size;
+	out["min_height"] = grid.low;
+	out["max_height"] = grid.high;
+	out["triangles"] = grid.nx * grid.nz * 2;
+	out["mesh_digest"] = StudioTerrain::mesh_digest(grid);
+	out["max_slope_deg"] = steepest;
+	out["steep_share"] = share;
+	return out;
+}
+
 Dictionary _describe(const Item &p_item, const PackedStringArray &p_include, const Vector<Plane> &p_frustum) {
 	Dictionary result;
 	result["id"] = p_item.id;
@@ -541,6 +565,57 @@ Dictionary _answer(const Dictionary &p_query, const Vector<Item> &p_items, const
 		result["position"] = _xyz(StudioScene3D::ground_walk(p_solids, from, to, floor));
 		return result;
 	}
+	if (type == "terrain_height") {
+		Vector3 point;
+		if (!_read_point(p_query.get("position", Variant()), point)) {
+			return refuse("\"position\" is [x, y, z].");
+		}
+		double y = 0;
+		Vector3 normal(0, 1, 0);
+		const bool found = StudioScene3D::terrain_height(p_solids, point.x, point.z, y, &normal);
+		result["on_terrain"] = found;
+		result["height"] = y;
+		result["normal"] = _xyz(normal);
+		return result;
+	}
+	if (type == "terrain_brush") {
+		// A dry run of one sculpting dab on a copy of the heights; nothing is changed.
+		const Item *item = _find(p_items, p_query.get("id", String()));
+		if (!item || item->kind != "terrain_3d") {
+			return refuse("\"id\" must name a terrain_3d.");
+		}
+		const PackedStringArray modes = String("raise,lower,smooth,flatten").split(",");
+		const int mode = modes.find(String(p_query.get("mode", "")));
+		const Array at = p_query.get("at", Array());
+		if (mode < 0 || at.size() != 2) {
+			return refuse("\"mode\" is raise, lower, smooth or flatten, and \"at\" is [x, z].");
+		}
+		StudioTerrain::Grid grid = StudioTerrain::read_grid(item->object);
+		const Rect2i rect = StudioTerrain::apply_brush(grid, StudioTerrain::BrushMode(mode), double(at[0]), double(at[1]), double(p_query.get("radius", 2.0)), double(p_query.get("amount", 0.5)), double(p_query.get("target", 0.0)));
+		Array changed;
+		changed.push_back(rect.position.x);
+		changed.push_back(rect.position.y);
+		changed.push_back(rect.size.x);
+		changed.push_back(rect.size.y);
+		double sum = 0;
+		for (const double height : grid.heights) {
+			sum += height;
+		}
+		Array samples;
+		for (const Variant &value : Array(p_query.get("vertices", Array()))) {
+			const Array vertex = value;
+			if (vertex.size() == 2) {
+				samples.push_back(grid.height(CLAMP(int(vertex[0]), 0, grid.nx), CLAMP(int(vertex[1]), 0, grid.nz)));
+			}
+		}
+		result["changed"] = changed;
+		result["height_sum"] = sum;
+		result["min_height"] = grid.low;
+		result["max_height"] = grid.high;
+		result["samples"] = samples;
+		result["mesh_digest"] = StudioTerrain::mesh_digest(grid);
+		return result;
+	}
 	if (type == "camera_point") {
 		Vector3 point;
 		if (!_read_point(p_query.get("position", Variant()), point)) {
@@ -640,6 +715,9 @@ Dictionary StudioAI::inspect_scene_3d(const Dictionary &p_args) {
 				item.node = StudioScene3D::editable_object_node(root, item.object); // A batched tile has no mesh of its own.
 			}
 			Dictionary described = _describe(item, include, frustum);
+			if (item.kind == "terrain_3d") {
+				described["terrain"] = _terrain_digest(item.object);
+			}
 			if (item.kind == "scatter_3d") {
 				described["scatter"] = _scatter_digest(item.object, solids, double(scene.get("floor_height", 0.0)));
 			}

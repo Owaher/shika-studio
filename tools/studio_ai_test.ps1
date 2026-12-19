@@ -75,6 +75,8 @@ $mapsArgs = @() + $captureArgs
 if (Test-Path -LiteralPath $WalkBaseline) { $mapsArgs += "--baseline=" + (Resolve-Path -LiteralPath $WalkBaseline).Path.Replace("\", "/") }
 & $Godot --headless --path $scratch -s res://runtime/tests/ai_maps_test.gd -- @mapsArgs
 if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI maps test FAILED" }
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_terrain_test.gd -- @captureArgs
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI terrain test FAILED" }
 
 if (-not $Baseline) { $Baseline = Join-Path $Project ".tmp\phase3b_geometry_baseline.json" }
 $geometryArgs = @("--scratch")

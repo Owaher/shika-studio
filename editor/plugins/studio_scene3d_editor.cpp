@@ -25,6 +25,7 @@
 #include "editor/plugins/studio_foliage.h"
 #include "editor/plugins/studio_scene3d_env_panel.h"
 #include "editor/plugins/studio_scene3d_foliage_panel.h"
+#include "editor/plugins/studio_scene3d_terrain_panel.h"
 #include "scene/3d/camera_3d.h"
 #include "editor/plugins/studio_scene3d_builder.h"
 #include "editor/plugins/studio_snap_choice.h"
@@ -86,10 +87,11 @@ enum ItemClass {
 	CLS_PROBE, // A reflection probe.
 	CLS_DECAL,
 	CLS_SCATTER,
+	CLS_TERRAIN,
 };
 #define CLS_BIT(c) (1 << (c))
 static constexpr int MASK_SPRITES = CLS_BIT(CLS_SPRITE) | CLS_BIT(CLS_NPC) | CLS_BIT(CLS_SPAWN);
-static constexpr int MASK_OBJECTS = CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_CROWD) | CLS_BIT(CLS_TILE) | CLS_BIT(CLS_PROBE) | CLS_BIT(CLS_DECAL) | CLS_BIT(CLS_SCATTER);
+static constexpr int MASK_OBJECTS = CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_CROWD) | CLS_BIT(CLS_TILE) | CLS_BIT(CLS_PROBE) | CLS_BIT(CLS_DECAL) | CLS_BIT(CLS_SCATTER) | CLS_BIT(CLS_TERRAIN);
 static constexpr int MASK_CONDITION = CLS_BIT(CLS_NPC) | CLS_BIT(CLS_TRIGGER);
 static constexpr int MASK_LIGHTS = CLS_BIT(CLS_LIGHT_DIR) | CLS_BIT(CLS_LIGHT_OMNI) | CLS_BIT(CLS_LIGHT_SPOT);
 static constexpr int MASK_NAMED = MASK_OBJECTS | MASK_LIGHTS | CLS_BIT(CLS_MARKER);
@@ -229,7 +231,7 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 3, "gravity_scale", TTRC("Gravity Scale"), 1, -10, 10, 0.05, "", CLS_BIT(CLS_PROP) },
 	{ 3, "push_impulse", TTRC("Push Impulse"), 1, 0, 100, 0.1, "", CLS_BIT(CLS_PROP) },
 	{ 3, "position", TTRC("Position"), 6, -1000, 1000, 0.01, "", MASK_TRANSFORM },
-	{ 3, "rotation_deg", TTRC("Rotation"), 6, -360, 360, 0.1, "", MASK_TRANSFORM },
+	{ 3, "rotation_deg", TTRC("Rotation"), 6, -360, 360, 0.1, "", MASK_TRANSFORM & ~CLS_BIT(CLS_TERRAIN) },
 	{ 3, "scale", TTRC("Scale"), 6, 0.01, 100, 0.01, "", CLS_BIT(CLS_PROP) | MASK_SPRITES | CLS_BIT(CLS_TILE) },
 	{ 3, "size", TTRC("Size (m)"), 6, 0.05, 500, 0.01, "", CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_CROWD) | CLS_BIT(CLS_PROBE) | CLS_BIT(CLS_DECAL) | CLS_BIT(CLS_SCATTER) },
 	{ 3, "color", TTRC("Light Color"), 4, 0, 0, 0, "", MASK_LIGHTS },
@@ -327,6 +329,9 @@ int StudioScene3DEditor::_selected_class() const {
 	if (kind == "scatter_3d") {
 		return CLS_SCATTER;
 	}
+	if (kind == "terrain_3d") {
+		return CLS_TERRAIN;
+	}
 	if (kind == "decal_3d") {
 		return CLS_DECAL;
 	}
@@ -418,6 +423,7 @@ void StudioScene3DEditor::_push_undo(const String &p_key) {
 }
 
 void StudioScene3DEditor::_restore(const Dictionary &p_scene) {
+	terrain_panel->cancel_stroke();
 	scene = p_scene;
 	last_undo_key = String();
 	_set_dirty(true);
@@ -606,6 +612,8 @@ void StudioScene3DEditor::_close_scene() {
 	item_panel->show_target(Dictionary());
 	wind_panel->show_target(Dictionary());
 	scatter_panel->show_target(Dictionary());
+	terrain_panel->cancel_stroke();
+	terrain_panel->show_target(Dictionary());
 	_rebuild_tree();
 	_set_dirty(false);
 }
@@ -780,7 +788,8 @@ AABB StudioScene3DEditor::_pick_bounds(const Dictionary &p_object) const {
 }
 
 AABB StudioScene3DEditor::_object_bounds(const Dictionary &p_object) const {
-	if (is_box_kind(String(p_object.get("kind", "")))) {
+	// Uncached for terrain: its box follows its heights.
+	if (is_box_kind(String(p_object.get("kind", ""))) || String(p_object.get("kind", "")) == "terrain_3d") {
 		return object_local_bounds(p_object);
 	}
 	if (bounds_generation != StudioPropBuilder::get_cache_generation()) {
@@ -1149,6 +1158,9 @@ void StudioScene3DEditor::_box_select() {
 	};
 	const Array objects = _array("objects");
 	for (int i = 0; i < objects.size(); i++) {
+		if (String(Dictionary(objects[i]).get("kind", "")) == "terrain_3d") {
+			continue; // A patch lies under most marquees; click it to select it.
+		}
 		consider(SEL_OBJECT, i);
 	}
 	const Array lights = _array("lights");
@@ -1196,7 +1208,16 @@ bool StudioScene3DEditor::_pick(const Point2 &p_pos, SelectionType &r_type, int 
 	const Array objects = _array("objects");
 	for (int i = 0; i < objects.size(); i++) {
 		const Dictionary object = objects[i];
-		if (String(object.get("kind", "")) == "scatter_3d") {
+		if (String(object.get("kind", "")) == "terrain_3d") {
+			// The surface itself: its box would take clicks on everything standing on it.
+			real_t distance = 0;
+			if (!_is_locked(SEL_OBJECT, i) && !_viewport_skips(SEL_OBJECT, i) && StudioTerrain::raycast(StudioTerrain::read_grid(object), origin, dir, distance) && distance < best) {
+				best = distance;
+				r_type = SEL_OBJECT;
+				r_index = i;
+				found = true;
+			}
+		} else if (String(object.get("kind", "")) == "scatter_3d") {
 			test_box(object_transform(object), AABB(Vector3(-0.2, -0.2, -0.2), Vector3(0.4, 0.4, 0.4)), SEL_OBJECT, i);
 		} else if (String(object.get("kind", "")) != "crowd_zone_3d" && String(object.get("kind", "")) != "reflection_probe") {
 			test_box(object_transform(object), _pick_bounds(object), SEL_OBJECT, i);
@@ -1246,6 +1267,15 @@ void StudioScene3DEditor::_viewport_input(const Ref<InputEvent> &p_event) {
 	if (tile_stamp_button->is_pressed() && _stamp_input(p_event)) {
 		viewport->accept_event();
 		return;
+	}
+	const Ref<InputEventMouse> pointer = p_event;
+	if (pointer.is_valid() && terrain_panel->is_sculpting()) {
+		Node3D *world = Object::cast_to<Node3D>(ObjectDB::get_instance(walk_overlay_world));
+		Node3D *holder = world ? find_object_node(world, _selected().get("id", "")) : nullptr;
+		if (terrain_panel->sculpt_input(p_event, viewport->get_ray_origin(pointer->get_position()), viewport->get_ray_direction(pointer->get_position()), holder)) {
+			viewport->accept_event();
+			return;
+		}
 	}
 	Ref<InputEventMouseButton> button = p_event;
 	if (button.is_valid()) {
@@ -1458,6 +1488,9 @@ void StudioScene3DEditor::gizmo_set_state(const StudioGizmo3D::State &p_state) {
 			continue;
 		}
 		const Vector3 start_position = get_vec3(start_item, "position");
+		if (mode != StudioGizmo3D::MODE_MOVE && String(item.get("kind", "")) == "terrain_3d") {
+			continue; // Terrain only moves.
+		}
 		if (mode == StudioGizmo3D::MODE_MOVE) {
 			set_vec3(item, "position", start_position + offset);
 		} else if (mode == StudioGizmo3D::MODE_ROTATE) {
@@ -1753,6 +1786,7 @@ void StudioScene3DEditor::_fill_add_items(PopupMenu *p_menu) {
 	p_menu->add_item(TTR("Add Reflection Probe"), MENU_ADD_PROBE);
 	p_menu->add_item(TTR("Add Decal"), MENU_ADD_DECAL);
 	p_menu->add_item(TTR("Add Vegetation Scatter"), MENU_ADD_SCATTER);
+	p_menu->add_item(TTR("Add Terrain"), MENU_ADD_TERRAIN);
 	p_menu->add_item(TTR("Add Camera Angle Marker"), MENU_ADD_MARKER);
 }
 
@@ -1861,6 +1895,9 @@ void StudioScene3DEditor::_menu_id_pressed(int p_id) {
 			break;
 		case MENU_ADD_SCATTER:
 			_add_object("scatter_3d");
+			break;
+		case MENU_ADD_TERRAIN:
+			_add_object("terrain_3d");
 			break;
 		case MENU_ADD_MARKER:
 			_marker_from_view();
@@ -2930,6 +2967,7 @@ void StudioScene3DEditor::_fill_fields() {
 	item_panel->show_target(_selected(), locked);
 	wind_panel->show_target(scene_open ? scene : Dictionary());
 	scatter_panel->show_target(_selected(), locked);
+	terrain_panel->show_target(_selected(), locked);
 	updating = false;
 }
 
@@ -3605,6 +3643,9 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	scatter_panel = memnew(StudioScene3DFoliagePanel(StudioScene3DFoliagePanel::ITEM));
 	scatter_panel->set_callbacks(callable_mp(this, &StudioScene3DEditor::_push_undo), callable_mp(this, &StudioScene3DEditor::_panel_changed));
 	inspector_box->add_child(scatter_panel);
+	terrain_panel = memnew(StudioScene3DTerrainPanel);
+	terrain_panel->set_callbacks(callable_mp(this, &StudioScene3DEditor::_push_undo), callable_mp(this, &StudioScene3DEditor::_panel_changed));
+	inspector_box->add_child(terrain_panel);
 
 	// Phase 2: under a selected prop.
 	VBoxContainer *tools = memnew(VBoxContainer);

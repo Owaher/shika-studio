@@ -12,6 +12,7 @@
 #include "editor/plugins/studio_prop_shapes.h"
 #include "editor/plugins/studio_sprite_media.h"
 #include "editor/plugins/studio_sprite_outline.h"
+#include "editor/plugins/studio_terrain.h"
 #include "editor/plugins/studio_tiles_3d.h"
 #include "editor/plugins/studio_weather_3d.h"
 #include "scene/3d/camera_3d.h"
@@ -143,6 +144,9 @@ static bool _is_sprite_kind(const String &p_kind) {
 }
 
 Transform3D StudioScene3D::object_transform(const Dictionary &p_object) {
+	if (String(p_object.get("kind", "")) == "terrain_3d") { // A heightfield is never rotated or scaled.
+		return Transform3D(Basis(), get_vec3(p_object, "position"));
+	}
 	Transform3D xf = item_transform(p_object);
 	if (!is_box_kind(String(p_object.get("kind", "")))) {
 		xf.basis = xf.basis * Basis::from_scale(get_vec3(p_object, "scale", Vector3(1, 1, 1)));
@@ -243,6 +247,24 @@ Dictionary StudioScene3D::default_object(const String &p_kind) {
 		object["color_a"] = "#6ca14c";
 		object["color_b"] = "#8fbe58";
 		object["material"] = Dictionary();
+	} else if (p_kind == "terrain_3d") {
+		object["name"] = "Terrain";
+		Array cells;
+		cells.push_back(32);
+		cells.push_back(32);
+		object["cells"] = cells;
+		Array heights;
+		heights.resize(33 * 33);
+		heights.fill(0.0);
+		object["heights"] = heights;
+		Dictionary material;
+		material["tint"] = "#6f8a55";
+		material["roughness"] = 0.95;
+		material["triplanar"] = true;
+		object["material"] = material;
+		object["uv_scale"] = 1.0;
+		object["cast_shadow"] = true;
+		object["has_collision"] = true;
 	} else {
 		object["name"] = p_kind == "npc" ? "NPC" : (p_kind == "player_spawn" ? "Player" : "Sprite");
 		if (p_kind == "npc") {
@@ -269,7 +291,7 @@ Dictionary StudioScene3D::default_object(const String &p_kind) {
 	if (p_kind != "trigger_3d") {
 		// Crowd zones fade their walkers with it. A probe has nothing to fade: its 0 keeps a build from before
 		// probes, which draws unknown kinds as sprites, from showing a placeholder there.
-		object["opacity"] = (p_kind == "reflection_probe" || p_kind == "decal_3d" || p_kind == "scatter_3d") ? 0.0 : 1.0; // As a probe: hidden in older builds.
+		object["opacity"] = (p_kind == "reflection_probe" || p_kind == "decal_3d" || p_kind == "scatter_3d" || p_kind == "terrain_3d") ? 0.0 : 1.0; // As a probe: hidden in older builds.
 	}
 	if (p_kind == "trigger_3d") {
 		object["size"] = _vec_array(Vector3(1, 2, 1));
@@ -281,6 +303,11 @@ Dictionary StudioScene3D::default_object(const String &p_kind) {
 		object["size"] = _vec_array(Vector3(1, 1, 1));
 	} else if (p_kind == "scatter_3d") {
 		object["size"] = _vec_array(Vector3(6, 2, 6));
+	} else if (p_kind == "terrain_3d") {
+		Array size; // [X, Z] in metres.
+		size.push_back(16);
+		size.push_back(16);
+		object["size"] = size;
 	} else {
 		object["scale"] = _vec_array(Vector3(1, 1, 1));
 	}
@@ -1149,6 +1176,10 @@ AABB StudioScene3D::object_local_bounds(const Dictionary &p_object, const Dictio
 	if (kind == "tile_3d") {
 		return StudioTiles::local_bounds(p_object);
 	}
+	if (kind == "terrain_3d") {
+		const StudioTerrain::Grid grid = StudioTerrain::read_grid(p_object);
+		return AABB(Vector3(-grid.width * 0.5, grid.low, -grid.depth * 0.5), Vector3(grid.width, MAX(grid.high - grid.low, 0.05), grid.depth));
+	}
 	if (_is_sprite_kind(kind)) {
 		const double pixel = sprite_pixel_size(p_object);
 		const real_t sink = real_t(sprite_settings(p_object, character_record(p_object))["ground_offset_px"]) * pixel;
@@ -1378,6 +1409,16 @@ void StudioScene3D::append_walk_solids(const Dictionary &p_object, Vector<WalkSo
 		}
 		return;
 	}
+	if (String(p_object.get("kind", "")) == "terrain_3d") {
+		if (forced || p_object.get("has_collision", true).booleanize()) {
+			WalkSolid solid;
+			solid.terrain = StudioTerrain::read_grid(p_object);
+			const StudioTerrain::Grid &grid = solid.terrain;
+			solid.bounds = AABB(grid.origin + Vector3(-grid.width * 0.5, grid.low, -grid.depth * 0.5), Vector3(grid.width, grid.high - grid.low, grid.depth));
+			r_solids.push_back(solid);
+		}
+		return;
+	}
 	if (String(p_object.get("kind", "")) != "prop_3d") {
 		return;
 	}
@@ -1491,13 +1532,21 @@ StudioScene3D::WalkProbe StudioScene3D::probe_walk(const Vector<WalkSolid> &p_so
 	const real_t step_limit = p_feet.y + WALK_STEP_HEIGHT + real_t(0.001);
 	const real_t walkable = Math::cos(Math::deg_to_rad(WALK_MAX_SLOPE_DEGREES)) - real_t(0.0001);
 	WalkProbe probe;
-	const auto add_ground = [&](real_t p_surface) {
+	const auto add_ground = [&](real_t p_surface, const Vector3 &p_normal = Vector3(0, 1, 0), bool p_terrain = false) {
 		if (p_surface <= step_limit && (!probe.has_ground || p_surface > probe.ground)) {
 			probe.has_ground = true;
 			probe.ground = p_surface;
+			probe.normal = p_normal;
+			probe.on_terrain = p_terrain;
 		}
 	};
-	add_ground(p_floor);
+	// Terrain: the highest collidable patch under the feet's centre stands in for the floor.
+	double terrain_y = 0;
+	Vector3 terrain_normal;
+	const bool over_terrain = terrain_height(p_solids, p_feet.x, p_feet.z, terrain_y, &terrain_normal);
+	if (!over_terrain) {
+		add_ground(p_floor);
+	}
 	bool has_edge = false;
 	real_t edge = 0; // The highest walkable surface anywhere under the footprint.
 	Vector<StudioWalkTouch> touches;
@@ -1505,6 +1554,43 @@ StudioScene3D::WalkProbe StudioScene3D::probe_walk(const Vector<WalkSolid> &p_so
 		const Vector3 low = solid.bounds.position;
 		const Vector3 high = solid.bounds.get_end();
 		if (low.x >= p_feet.x + reach || high.x <= p_feet.x - reach || low.z >= p_feet.z + reach || high.z <= p_feet.z - reach) {
+			continue;
+		}
+		if (solid.terrain.is_valid()) {
+			// Each triangle on its own: gentle ones are ground, steep ones are walls.
+			Vector<StudioTerrain::Triangle> triangles;
+			StudioTerrain::triangles_in(solid.terrain, p_feet.x - reach, p_feet.x + reach, p_feet.z - reach, p_feet.z + reach, triangles);
+			for (const StudioTerrain::Triangle &triangle : triangles) {
+				Vector<Vector3> clipped;
+				clipped.push_back(triangle.a);
+				clipped.push_back(triangle.b);
+				clipped.push_back(triangle.c);
+				clipped = _clip_polygon(clipped, 0, p_feet.x - reach, true);
+				clipped = _clip_polygon(clipped, 0, p_feet.x + reach, false);
+				clipped = _clip_polygon(clipped, 2, p_feet.z - reach, true);
+				clipped = _clip_polygon(clipped, 2, p_feet.z + reach, false);
+				if (clipped.size() < 3) {
+					continue;
+				}
+				StudioWalkTouch touch;
+				touch.bottom = clipped[0].y;
+				touch.top = clipped[0].y;
+				for (const Vector3 &point : clipped) {
+					touch.bottom = MIN(touch.bottom, point.y);
+					touch.top = MAX(touch.top, point.y);
+				}
+				if (triangle.normal.y < walkable) {
+					touches.push_back(touch);
+				} else if (touch.top <= step_limit) {
+					if (!has_edge || touch.top > edge) {
+						has_edge = true;
+						edge = touch.top;
+					}
+					if (triangle.normal.y >= real_t(0.999) && !over_terrain) {
+						add_ground(touch.top, triangle.normal, true);
+					}
+				}
+			}
 			continue;
 		}
 		StudioWalkTouch touch;
@@ -1546,6 +1632,14 @@ StudioScene3D::WalkProbe StudioScene3D::probe_walk(const Vector<WalkSolid> &p_so
 			touches.push_back(touch);
 		}
 	}
+	if (over_terrain) {
+		// Nothing walks under terrain or up a steep face of it; down one is fine.
+		const bool steep = terrain_normal.y < walkable;
+		if (terrain_y > (steep ? double(p_feet.y) + 0.001 : double(step_limit))) {
+			probe.blocked = true;
+		}
+		add_ground(real_t(terrain_y), terrain_normal, true);
+	}
 	// Stepping off the side of a slope: no fall until the whole footprint has cleared it.
 	const real_t drop = p_feet.y - WALK_STEP_HEIGHT - real_t(0.001);
 	if (has_edge && edge >= drop && (!probe.has_ground || probe.ground < drop)) {
@@ -1561,6 +1655,30 @@ StudioScene3D::WalkProbe StudioScene3D::probe_walk(const Vector<WalkSolid> &p_so
 		}
 	}
 	return probe;
+}
+
+bool StudioScene3D::terrain_height(const Vector<WalkSolid> &p_solids, double p_x, double p_z, double &r_y, Vector3 *r_normal) {
+	bool found = false;
+	for (const WalkSolid &solid : p_solids) {
+		double y = 0;
+		Vector3 normal;
+		if (solid.terrain.is_valid() && solid.terrain.surface(p_x, p_z, y, normal) && (!found || y > r_y)) {
+			found = true;
+			r_y = y;
+			if (r_normal) {
+				*r_normal = normal;
+			}
+		}
+	}
+	return found;
+}
+
+Vector3 StudioScene3D::lift_to_terrain(const Vector<WalkSolid> &p_solids, const Vector3 &p_point) {
+	double y = 0;
+	if (terrain_height(p_solids, p_point.x, p_point.z, y) && y > p_point.y) {
+		return Vector3(p_point.x, real_t(y), p_point.z);
+	}
+	return p_point;
 }
 
 bool StudioScene3D::ground_snap_enabled(const Dictionary &p_scene, const Dictionary &p_object) {
@@ -1592,7 +1710,20 @@ Vector3 StudioScene3D::walk_slide_motion(const Vector<WalkSolid> &p_solids, cons
 		if (!probe_walk(one, to, real_t(-1e6)).blocked) {
 			continue;
 		}
-		for (const WalkFace &face : solid.faces) {
+		Vector<WalkFace> faces = solid.faces;
+		if (solid.terrain.is_valid()) {
+			Vector<StudioTerrain::Triangle> triangles;
+			StudioTerrain::triangles_in(solid.terrain, to.x - reach, to.x + reach, to.z - reach, to.z + reach, triangles);
+			for (const StudioTerrain::Triangle &triangle : triangles) {
+				WalkFace face;
+				face.points.push_back(triangle.a);
+				face.points.push_back(triangle.b);
+				face.points.push_back(triangle.c);
+				face.normal = triangle.normal;
+				faces.push_back(face);
+			}
+		}
+		for (const WalkFace &face : faces) {
 			if (Math::abs(face.normal.y) >= walkable) {
 				continue;
 			}
@@ -1631,7 +1762,8 @@ Vector3 StudioScene3D::ground_walk(const Vector<WalkSolid> &p_solids, const Vect
 	real_t height = p_from.y;
 	for (int i = 1; i <= count; i++) {
 		const real_t at = real_t(i) / real_t(count);
-		const Vector3 point(p_from.x + flat.x * at, height, p_from.z + flat.y * at);
+		const Vector3 point = lift_to_terrain(p_solids, Vector3(p_from.x + flat.x * at, height, p_from.z + flat.y * at));
+		height = point.y;
 		const WalkProbe probe = probe_walk(p_solids, point, p_floor);
 		height = probe.has_ground && probe.ground >= height - WALK_STEP_HEIGHT - real_t(0.001) ? probe.ground : p_to.y;
 	}
@@ -2119,9 +2251,37 @@ void StudioScene3D::place_character_shadow(Node3D *p_character, const Vector<Wal
 		return;
 	}
 	const Vector3 feet = p_character->get_position();
+	const WalkProbe probe = probe_walk(p_solids, feet, p_floor);
+	if (probe.has_ground && probe.on_terrain && probe.normal.y < real_t(0.9999)) {
+		// On a slope the shadow lies along the surface, lifted along its normal, and further where the ground
+		// bends up under one of its corners.
+		const Vector3 normal = probe.normal;
+		const Vector3 centre(feet.x, probe.ground, feet.z);
+		const Basis tilt = Basis(Quaternion(Vector3(0, 1, 0), normal));
+		real_t lift = SHADOW_LIFT;
+		for (int corner = 0; corner < 4; corner++) {
+			const Vector3 at = centre + tilt.xform(Vector3(corner & 1 ? 0.5 : -0.5, 0, corner & 2 ? 0.5 : -0.5) * SHADOW_SIZE);
+			double y = 0;
+			if (terrain_height(p_solids, at.x, at.z, y)) {
+				lift = MAX(lift, real_t((y - at.y) * normal.y) + SHADOW_LIFT);
+			}
+		}
+		lift = MIN(lift, real_t(0.3));
+		const Basis parent = p_character->get_transform().basis;
+		if (Math::abs(parent.determinant()) > real_t(0.000001)) {
+			const Basis inverse = parent.inverse();
+			shadow->set_transform(Transform3D(inverse * tilt, inverse.xform(centre + normal * lift - feet)));
+			shadow->set_meta(SNAME("studio_tilted"), true);
+			return;
+		}
+	}
+	if (shadow->has_meta(SNAME("studio_tilted"))) {
+		shadow->set_transform(Transform3D());
+		shadow->remove_meta(SNAME("studio_tilted"));
+	}
 	const real_t scale = p_character->get_scale().y;
 	Vector3 local = shadow->get_position();
-	local.y = (shadow_height(p_solids, feet, p_floor) - feet.y) / (Math::is_zero_approx(scale) ? real_t(1) : scale);
+	local.y = ((probe.has_ground ? probe.ground : p_floor) + SHADOW_LIFT - feet.y) / (Math::is_zero_approx(scale) ? real_t(1) : scale);
 	shadow->set_position(local);
 }
 
@@ -2262,6 +2422,8 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 			lines->surface_end();
 			holder->add_child(_make_lines(Transform3D(), lines));
 		}
+	} else if (kind == "terrain_3d") {
+		StudioTerrain::build(holder, p_object, p_static_bodies);
 	} else if (kind == "tile_3d") {
 		if (!p_batched) {
 			holder->add_child(StudioTiles::make_tile(p_object));
@@ -2302,7 +2464,7 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 			holder->add_child(StudioScene3D::make_character_shadow());
 		}
 	}
-	if (kind != "trigger_3d" && kind != "crowd_zone_3d" && kind != "reflection_probe" && kind != "decal_3d" && kind != "scatter_3d") {
+	if (kind != "trigger_3d" && kind != "crowd_zone_3d" && kind != "reflection_probe" && kind != "decal_3d" && kind != "scatter_3d" && kind != "terrain_3d") {
 		const real_t opacity = StudioPropBuilder::read_opacity(p_object);
 		StudioPropBuilder::apply_opacity(holder, opacity);
 		if (GeometryInstance3D *shadow = Object::cast_to<GeometryInstance3D>(holder->get_node_or_null(NodePath("Shadow")))) {
@@ -2512,7 +2674,9 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 	}
 
 	const real_t floor_height = double(scene.get("floor_height", 0.0));
+	const Vector<Rect2> holes = StudioTerrain::floor_holes(scene);
 	if (MeshInstance3D *ground = StudioTiles::make_ground(scene.get("floor_texture", Dictionary()), floor_height)) {
+		StudioTerrain::cut_ground_holes(ground, holes);
 		root->add_child(ground);
 	}
 
@@ -2536,7 +2700,7 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 	// Moving props in a simulated scene: a floor at floor_height, and bodies for the solid props they land on.
 	const bool static_bodies = p_options.physics == StudioPropBuilder::PHYSICS_ACTIVE && has_moving_props(scene);
 	if (static_bodies) {
-		root->add_child(StudioPropBuilder::make_physics_floor(floor_height));
+		root->add_child(holes.is_empty() ? StudioPropBuilder::make_physics_floor(floor_height) : StudioTerrain::make_holed_physics_floor(floor_height, holes));
 	}
 	Vector<Node3D *> holders;
 	for (int i = 0; i < objects.size(); i++) {

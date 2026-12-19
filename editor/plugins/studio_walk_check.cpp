@@ -153,11 +153,20 @@ bool StudioWalkCheck::raycast(const Vector<WalkSolid> &p_solids, const Vector3 &
 		}
 	};
 	if (Math::abs(p_direction.y) > 0.00001) {
-		consider((p_floor - p_origin.y) / p_direction.y);
+		const real_t distance = (p_floor - p_origin.y) / p_direction.y;
+		const Vector3 at = p_origin + p_direction * distance;
+		double terrain_y = 0;
+		if (!terrain_height(p_solids, at.x, at.z, terrain_y)) { // No floor under terrain.
+			consider(distance);
+		}
 	}
 	for (const WalkSolid &solid : p_solids) {
 		if (!solid.standable) {
 			continue;
+		}
+		real_t terrain_distance = 0;
+		if (solid.terrain.is_valid() && StudioTerrain::raycast(solid.terrain, p_origin, p_direction, terrain_distance)) {
+			consider(terrain_distance);
 		}
 		for (const WalkFace &face : solid.faces) {
 			const real_t facing = face.normal.dot(p_direction);

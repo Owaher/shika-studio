@@ -6,6 +6,7 @@
 #include "core/math/vector2.h"
 #include "core/string/ustring.h"
 #include "core/templates/vector.h"
+#include "editor/plugins/studio_terrain.h"
 #include "scene/3d/sprite_3d.h"
 #include "core/variant/dictionary.h"
 #include "scene/resources/camera_attributes.h"
@@ -198,13 +199,20 @@ struct WalkSolid {
 	AABB bounds;
 	bool standable = true; // Spheres and cones block, but can't be stood on.
 	bool occludes = true; // Stops god rays. See-through parts (alpha under 0.5) don't.
+	StudioTerrain::Grid terrain; // A terrain_3d: no faces, its triangles are made where asked for.
 };
 
 struct WalkProbe {
 	bool blocked = false; // Something rises more than a step above the feet, within the body's height.
 	bool has_ground = false;
 	real_t ground = 0; // The surface to stand on, at most a step above the feet (any distance below).
+	Vector3 normal = Vector3(0, 1, 0); // Of that surface, set for terrain.
+	bool on_terrain = false;
 };
+// The highest collidable terrain at (p_x, p_z). False where there is none.
+bool terrain_height(const Vector<WalkSolid> &p_solids, double p_x, double p_z, double &r_y, Vector3 *r_normal = nullptr);
+// p_point, raised onto the terrain when it lies under it.
+Vector3 lift_to_terrain(const Vector<WalkSolid> &p_solids, const Vector3 &p_point);
 
 // The solids of a prop_3d (nothing for other objects, or for a prop whose has_collision is off) or of a
 // tile_3d with has_collision. Boxes, wedges, quads and cylinders (12 sides) are exact; spheres and cones

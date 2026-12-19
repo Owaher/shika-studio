@@ -1279,3 +1279,34 @@ Every key is optional and absent means off. Loading, normalizing and saving neve
 - **Reachability** (`studio_walk_check.cpp`, editor only): a flood fill from the Player Spawn on a 0.25 to 0.5 m grid, at most 62,500 columns and 90,000 nodes, over a window of 125 x 125 m around the spawn; levels closer than 0.2 m in one column are one. NPCs, locked doors, conditions and moving props are ignored, and narrow gaps can be missed, so results are warnings. A partial check reports nothing as unreachable.
 - **Validator codes:** `DOOR_TARGET_MISSING` (error), `INVALID_CAMERA_BOUNDS` (error), `DOOR_DUPLICATE_ID`, `DOOR_ARRIVAL_BLOCKED`, `EXIT_UNREACHABLE`, `NPC_UNREACHABLE` (NPCs with an event), `SPAWN_ENCLOSED` (under 2 m2, or 1.5 m in side movement), `NPC_OFF_GROUND`, `WALK_BOUNDS_SUSPECT`, `CAMERA_BOUNDS_DEGENERATE`, `INVALID_FACING`, `INVALID_TYPE`.
 - **inspect_scene_3d queries:** `walk_path` (`from`, `moves`, optional `slide`), `ground_walk` (`from`, `to`), `camera_point` (`position`).
+
+## Terrain: `terrain_3d` (Phase 6B)
+
+Heightfield patches, built by `studio_terrain.{h,cpp}` and its twin `runtime/core/terrain_builder.gd`.
+
+| Key | Default | Limits |
+|---|---|---|
+| `position` | `[0,0,0]` | centre of the patch; heights are added to `position.y` |
+| `size` | `[16,16]` | `[X, Z]` m, up to 1000, each cell at least 0.25 m |
+| `cells` | `[32,32]` | `[X, Z]`, 1-128 each |
+| `heights` | 1089 zeros | `(X+1)*(Z+1)` numbers, rounded to 0.001, -500 to 500; `heights[j*(X+1)+i]`, rows along +Z |
+| `material` | grass green, roughness 0.95, triplanar | same as props |
+| `uv_scale` | `1.0` | 0.001-1000, multiplies the material's UV scale |
+| `has_collision` | `true` | |
+| `cast_shadow` | `true` | |
+
+- Never rotated or scaled.
+- Each cell splits from (i, j) to (i+1, j+1) into (p00,p10,p11) and (p00,p11,p01), clockwise seen from above (Godot front face), normals +Y. Meshes are 32x32-cell chunks.
+- Where a collidable patch is, it is the ground: the area floor (`floor_height`) is cut away under it, so valleys can go below the floor. Patches with `has_collision: false` cut nothing.
+- Overlapping collidable patches: the higher surface is the ground (`TERRAIN_OVERLAP` warns).
+- Faces up to 50 degrees are walkable; steeper ones block.
+- Sculpting (3D Scene editor, terrain selected): Raise, Lower, Smooth, Flatten; radius and strength; Shift swaps Raise/Lower; Ctrl+click samples the flatten height. One drag is one undo. Chunks update during the drag; collision, scatter, shadows and god rays rebuild on release and on undo/redo.
+- Validator codes: `INVALID_TERRAIN`, `TERRAIN_HEIGHTS_LENGTH`, `TERRAIN_HEIGHTS_VALUE` (errors); `TERRAIN_CLAMPED`, `TERRAIN_HEIGHT_RANGE`, `TERRAIN_STEEP`, `TERRAIN_DENSE`, `TERRAIN_OVERLAP`, `TERRAIN_TRANSFORM_IGNORED` (warnings).
+- `inspect_scene_3d`: a `terrain` digest per patch; queries `terrain_height` and `terrain_brush` (a dry run, nothing is changed).
+
+Known limits:
+
+- The camera can clip into hills.
+- Sprite bases can sink slightly into steep slopes.
+- Crowd walkers and triggers don't follow terrain.
+- Do not save scenes containing `terrain_3d` in `rm-studio` or `kimya-studio` until Phase 6B is merged there.
