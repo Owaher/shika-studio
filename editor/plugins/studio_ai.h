@@ -34,8 +34,9 @@
 
 // Editor-only tools for AI authoring (see STUDIO_SPEC.md, "AI tools"). Every tool takes a Dictionary of
 // arguments and returns a Dictionary; "ok" is false with "error" when the call itself failed. None of them
-// changes project sources: the only writes are caches under res://.godot/studio_ai and the generated files
-// a caller asks for (write_schemas, get_texture_catalog with "write").
+// changes authored project sources: the writes are caches under res://.godot (imports included), jobs and
+// captures under res://.tmp/review, and the generated files a caller asks for (write_schemas,
+// get_texture_catalog with "write").
 //
 // The MCP adapter and the command line both go through run_tool(), so they behave the same.
 class StudioAI : public RefCounted {
@@ -61,8 +62,24 @@ public:
 	// studio_ai_catalog.cpp
 	static Dictionary get_asset_catalog(const Dictionary &p_args);
 	static Dictionary get_texture_catalog(const Dictionary &p_args);
-	// "ok", "missing", "unimported", "stale" or "error" for a source file.
-	static String import_status(const String &p_path);
+	// "ok", "missing", "unimported", "stale" or "error" for a source file. p_verify always compares the source's
+	// checksum with the one the importer recorded, instead of trusting an import newer than its source.
+	static String import_status(const String &p_path, bool p_verify = false);
+	// The files a .glb / .gltf points to (textures, buffers), as res:// paths that exist.
+	static PackedStringArray gltf_dependencies(const String &p_path);
+	// Drops what is cached about these source files only.
+	static void invalidate_paths(const PackedStringArray &p_paths);
+
+	// studio_ai_import.cpp. In the editor the job runs one file per tick; elsewhere it is done on return.
+	static Dictionary import_assets(const Dictionary &p_args);
+	static Dictionary get_import_job(const String &p_job_id);
+	static Dictionary cancel_import_job(const String &p_job_id);
+	static void clear_import_jobs();
+
+	// studio_ai_render.cpp. The render runs in a separate windowed process (runtime/tools/ai/render_area.gd).
+	static Dictionary render(const Dictionary &p_args, bool p_single);
+	static Dictionary get_job_status(const Dictionary &p_args); // Import and render jobs.
+	static Dictionary cancel_job(const Dictionary &p_args);
 
 	// studio_ai_validate.cpp
 	static Dictionary validate_area(const Dictionary &p_args, const String &p_folder); // p_folder "" accepts scenes and maps.

@@ -1342,3 +1342,10 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - Checked without compiling: the new GDScript parses; smoke test 232 checks, 0 failed; runtime clamps match the range table; the glTF bounds method matches all 11 model blueprints (checked in a Python port).
 - Fixes after the first build: scripts call `StudioAI`'s static methods (`ClassDB.class_call_static`), since a `-s` run can't instantiate an editor class; the test script finds the editor under PowerShell 5.1; tile sizes are checked as two numbers (needs a rebuild).
 - Next: compile (scons), run `tools\studio_ai_test.ps1`, then `studio_cli.gd -- write_schemas` to create `data/ai/`.
+
+## Phase 1B: targeted asset refresh and visual capture
+
+- New: `studio_ai_import.cpp` (import jobs), `studio_ai_render.cpp` (render jobs); game side `runtime/tools/ai/capture.gd`, `render_area.gd`, `runtime/tests/ai_capture_test.gd`; `render_snapshot.gd` is now a wrapper that fails loudly.
+- `import_status` can verify checksums; validation reports `asset_problems` and checks the floor texture; material limits in the schema are read from the builder.
+- Exports leave out the AI addon, tools, tests and `data/ai`.
+- Next: compile (scons), run `tools\studio_ai_test.ps1`, rerun `write_schemas`, check the import job and MCP tools in the editor.

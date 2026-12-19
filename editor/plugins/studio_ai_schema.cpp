@@ -182,12 +182,24 @@ Dictionary _schema(const String &p_name, const Dictionary &p_fields) {
 	return schema;
 }
 
-// The ranges normalize() applies to a material (StudioPropBuilder).
+// The ranges normalize() applies to a material, read by running values far outside them through it.
 void _add_material_ranges(Dictionary &r_fields, const String &p_prefix) {
-	_set_range(r_fields, p_prefix + "roughness", 0.0, 1.0);
-	_set_range(r_fields, p_prefix + "metallic", 0.0, 1.0);
-	_set_range(r_fields, p_prefix + "alpha", 0.0, 1.0);
-	_set_range(r_fields, p_prefix + "normal_scale", -4.0, 4.0);
+	for (const String &key : String("roughness,metallic,alpha,normal_scale").split(",")) {
+		double limits[2];
+		for (int side = 0; side < 2; side++) {
+			Dictionary material;
+			material[key] = side == 0 ? -1e9 : 1e9;
+			Dictionary part = StudioPropBuilder::default_part("box", "Box");
+			part["material"] = material;
+			Array parts;
+			parts.push_back(part);
+			Dictionary prop;
+			prop["parts"] = parts;
+			const Array normalized = StudioPropBuilder::normalize(prop)["parts"];
+			limits[side] = Dictionary(Dictionary(normalized[0])["material"])[key];
+		}
+		_set_range(r_fields, p_prefix + key, limits[0], limits[1]);
+	}
 }
 
 Dictionary _area_schema(const String &p_name, const Dictionary &p_defaults) {
@@ -347,7 +359,7 @@ Dictionary StudioAI::get_engine_capabilities() {
 	result["renderer_dependent"] = renderer_dependent;
 
 	result["tools"] = list_tools();
-	result["planned_tools"] = String("import_assets,refresh_assets,render_camera_marker,render_all_camera_angles,inspect_scene_3d,preview_event,reload_scene_live").split(",");
+	result["planned_tools"] = String("inspect_scene_3d,preview_event,reload_scene_live").split(",");
 	result["editor_only"] = true;
 	return result;
 }

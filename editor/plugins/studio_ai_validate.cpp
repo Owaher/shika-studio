@@ -58,6 +58,8 @@ struct Report {
 	String path;
 	int errors = 0;
 	int warnings = 0;
+	bool verify_checksums = false;
+	PackedStringArray asset_problems; // Kept apart from diagnostics, which are capped.
 
 	void add(bool p_error, const String &p_code, const String &p_message, const String &p_object = String(), bool p_heuristic = false, const String &p_path = String()) {
 		(p_error ? errors : warnings)++;
@@ -84,6 +86,7 @@ struct Report {
 		out["warnings"] = warnings;
 		out["truncated"] = errors + warnings > diagnostics.size();
 		out["diagnostics"] = diagnostics;
+		out["asset_problems"] = asset_problems;
 		out["renderer"] = GLOBAL_GET("rendering/renderer/rendering_method");
 		return out;
 	}
@@ -152,7 +155,10 @@ void _check_asset(Report &r_report, const String &p_asset, const String &p_objec
 		return;
 	}
 	if (!r_statuses.has(p_asset)) {
-		r_statuses[p_asset] = StudioAI::import_status(p_asset);
+		r_statuses[p_asset] = StudioAI::import_status(p_asset, r_report.verify_checksums);
+		if (r_statuses[p_asset] != "ok") {
+			r_report.asset_problems.push_back(r_statuses[p_asset] + ": " + p_asset);
+		}
 	}
 	const String status = r_statuses[p_asset];
 	if (status == "missing") {
@@ -322,6 +328,10 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 	Vector<Placed> placed;
 	Vector<StudioScene3D::WalkSolid> solids;
 	HashMap<String, String> statuses;
+	const Dictionary floor_texture = _dict(p_raw.get("floor_texture", Variant()));
+	if (bool(floor_texture.get("enabled", false))) {
+		_check_asset(r_report, floor_texture.get("texture_path", String()), String(), "Floor texture", statuses);
+	}
 	HashSet<String> checked_props;
 	Vector<int> spawns;
 	Vector<int> exits;
@@ -434,6 +444,7 @@ Dictionary StudioAI::validate_area(const Dictionary &p_args, const String &p_fol
 	}
 	Report report;
 	report.path = path;
+	report.verify_checksums = p_args.get("verify_checksums", false);
 	Dictionary data;
 	if (_read(report, path, data)) {
 		const bool three_d = StudioScene3D::is_3d(data);

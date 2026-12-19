@@ -484,7 +484,17 @@ void _save_cache(const String &p_name, const Dictionary &p_entries) {
 }
 
 // Every prop and unwrapped model, from the cache where the files haven't changed.
-Array _index_assets(int &r_rebuilt) {
+Array _index_assets(int &r_rebuilt, bool p_verify) {
+	HashMap<String, String> md5s; // Props often share one model: hash it once.
+	const auto md5 = [&md5s](const String &p_file) -> String {
+		if (p_file.is_empty() || !FileAccess::exists(p_file)) {
+			return String();
+		}
+		if (!md5s.has(p_file)) {
+			md5s[p_file] = FileAccess::get_md5(p_file);
+		}
+		return md5s[p_file];
+	};
 	const Dictionary cache = _load_cache("asset_cache.json");
 	Dictionary next;
 	Array entries;
@@ -502,7 +512,8 @@ Array _index_assets(int &r_rebuilt) {
 		const String stamp = _stamp(path);
 		const Dictionary old = _dict(cache.get(path, Variant()));
 		Dictionary record;
-		if (!old.is_empty() && String(old.get("stamp", "")) == stamp && String(old.get("model_stamp", "")) == _stamp(old.get("model", String()))) {
+		if (!old.is_empty() && String(old.get("stamp", "")) == stamp && String(old.get("model_stamp", "")) == _stamp(old.get("model", String())) &&
+				(!p_verify || (String(old.get("md5", "")) == md5(path) && String(old.get("model_md5", "")) == md5(old.get("model", String()))))) {
 			record = old;
 		} else {
 			record["stamp"] = stamp;
@@ -510,6 +521,8 @@ Array _index_assets(int &r_rebuilt) {
 			const String model = _dict(entry.get("source", Variant())).get("glb", String());
 			record["model"] = model;
 			record["model_stamp"] = _stamp(model);
+			record["md5"] = md5(path);
+			record["model_md5"] = md5(model);
 			record["entry"] = entry;
 			r_rebuilt++;
 			changed = true;
@@ -522,10 +535,12 @@ Array _index_assets(int &r_rebuilt) {
 		const String stamp = _stamp(path);
 		const Dictionary old = _dict(cache.get(path, Variant()));
 		Dictionary record;
-		if (!old.is_empty() && String(old.get("stamp", "")) == stamp) {
+		if (!old.is_empty() && String(old.get("stamp", "")) == stamp && (!p_verify || String(old.get("md5", "")) == md5(path))) {
 			record = old;
 		} else {
+			gltf_cache.erase(path); // Its stamp can match while the content differs.
 			record["stamp"] = stamp;
+			record["md5"] = md5(path);
 			const String stem = path.get_file().get_basename();
 			Dictionary entry = _new_entry(StudioPropBuilder::slugify(stem), stem, path, "model");
 			entry["collision"] = "auto";
@@ -710,12 +725,56 @@ Dictionary _texture_entry(const String &p_path) {
 } // namespace
 
 void StudioAI::clear_caches() {
+	clear_import_jobs();
 	gltf_cache.clear();
 	StudioPropBuilder::clear_prop_cache();
 	StudioPropBuilder::clear_model_cache();
 }
 
-String StudioAI::import_status(const String &p_path) {
+PackedStringArray StudioAI::gltf_dependencies(const String &p_path) {
+	PackedStringArray result;
+	String error;
+	const Dictionary json = _read_gltf_json(p_path, error);
+	for (const String &key : String("images,buffers").split(",")) {
+		const Array items = _array(json.get(key, Variant()));
+		for (int i = 0; i < items.size(); i++) {
+			const String uri = _dict(items[i]).get("uri", String());
+			if (uri.is_empty() || uri.begins_with("data:")) {
+				continue;
+			}
+			const String path = p_path.get_base_dir().path_join(uri.uri_decode()).simplify_path();
+			if (path.begins_with("res://") && FileAccess::exists(path) && !result.has(path)) {
+				result.push_back(path);
+			}
+		}
+	}
+	return result;
+}
+
+void StudioAI::invalidate_paths(const PackedStringArray &p_paths) {
+	for (const String &path : p_paths) {
+		gltf_cache.erase(path);
+	}
+	// The model bounds cache keys on the source time, so a replacement with the same time would keep the old mesh.
+	StudioPropBuilder::clear_model_cache();
+	StudioPropBuilder::clear_prop_cache();
+	for (const String &name : String("asset_cache.json,texture_cache.json").split(",")) {
+		Dictionary entries = _load_cache(name);
+		bool changed = false;
+		const Array keys = entries.keys();
+		for (const Variant &key : keys) {
+			if (p_paths.has(key) || p_paths.has(_dict(entries[key]).get("model", String()))) {
+				entries.erase(key);
+				changed = true;
+			}
+		}
+		if (changed) {
+			_save_cache(name, entries);
+		}
+	}
+}
+
+String StudioAI::import_status(const String &p_path, bool p_verify) {
 	const bool exists = FileAccess::exists(p_path);
 	if (!exists) {
 		return ResourceLoader::exists(p_path) ? "ok" : "missing";
@@ -750,10 +809,10 @@ String StudioAI::import_status(const String &p_path) {
 		}
 	}
 	const String output = outputs[0];
-	if (FileAccess::get_modified_time(p_path) <= FileAccess::get_modified_time(output)) {
+	if (!p_verify && FileAccess::get_modified_time(p_path) <= FileAccess::get_modified_time(output)) {
 		return "ok";
 	}
-	// Newer than its import: compare the checksum the importer recorded ("<name>-<32 hex>.md5").
+	// Newer than its import, or verifying: compare the checksum the importer recorded ("<name>-<32 hex>.md5").
 	const int name_length = p_path.get_file().length() + 1 + 32;
 	const String record = output.get_base_dir().path_join(output.get_file().substr(0, name_length) + ".md5");
 	const String actual = FileAccess::get_md5(p_path);
@@ -762,7 +821,8 @@ String StudioAI::import_status(const String &p_path) {
 
 Dictionary StudioAI::get_asset_catalog(const Dictionary &p_args) {
 	int rebuilt = 0;
-	Array entries = _index_assets(rebuilt);
+	const bool verify = p_args.get("verify_checksums", false);
+	Array entries = _index_assets(rebuilt, verify);
 	const bool nodes = bool(p_args.get("include_nodes", false)) || String(p_args.get("type", String())) == "glb_node";
 	if (nodes) {
 		_append_nodes(entries, p_args.get("source", String()));
@@ -783,7 +843,7 @@ Dictionary StudioAI::get_asset_catalog(const Dictionary &p_args) {
 		const String model = _dict(item.get("source", Variant())).get("glb", String());
 		const String file = model.is_empty() ? String(item["path"]) : model;
 		if (!statuses.has(file)) {
-			statuses[file] = import_status(file);
+			statuses[file] = import_status(file, verify);
 		}
 		item["import"] = statuses[file];
 	}

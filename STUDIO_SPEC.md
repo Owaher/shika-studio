@@ -1091,3 +1091,9 @@ Editor-only tools for AI authoring: `StudioAI` (`editor/plugins/studio_ai*.{h,cp
 - Validation: the Problem Checker's findings for that file, plus (3D areas) unknown fields, transforms, markers, asset import state, spawn and exit placement, floating, sunken and coincident objects, and light counts. Heuristic findings are warnings. Path reachability isn't checked. 2D areas get the Problem Checker's checks only.
 - Tests: `.\tools\studio_ai_test.ps1 -Project "<game project>"` runs the smoke test and `runtime/tests/ai_test.gd` on a scratch copy.
 - Exporting a game: exclude `addons/studio_ai/*` and `runtime/tools/ai/*` in the export preset.
+
+Import and capture (1B):
+- `import_assets` / `refresh_assets {paths, force}` import only the listed files (and a glTF's own textures and buffers), verify each against the importer's checksum, and drop only their catalog entries. In the editor it is a job that reimports one file per tick (each file still blocks while it imports). Without the editor it runs Godot's `--import`, which rescans the project; don't do that while the editor has the project open.
+- `render_camera_marker` / `render_all_camera_angles` start `runtime/tools/ai/render_area.gd` in a windowed off-screen process and write images, `contact_sheet.png` and `diagnostics.json` under `res://.tmp/review/<area>/`. A missing, unimported or stale referenced asset refuses the render (`STALE_ASSETS`). Headless, blank and unreadable images fail. UI and the screen overlay are not captured.
+- `get_job_status` / `cancel_job {job_id}` follow a job. `runtime/tools/render_snapshot.gd` is a wrapper over `runtime/tools/ai/capture.gd`.
+- `get_asset_catalog` re-hashes unchanged files only with `verify_checksums: true`.

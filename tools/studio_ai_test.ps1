@@ -1,13 +1,15 @@
 <#
 .SYNOPSIS
 Runs the runtime smoke test and the AI tool tests on a scratch copy of a game project.
+The capture tests open off-screen windows; -SkipRender leaves them out and reports them as skipped.
 
 .EXAMPLE
 .\tools\studio_ai_test.ps1 -Project "C:\path\to\game"
 #>
 param(
 	[Parameter(Mandatory = $true)][string]$Project,
-	[string]$Godot
+	[string]$Godot,
+	[switch]$SkipRender
 )
 
 # Not a param default: Windows PowerShell 5.1 leaves $PSScriptRoot empty there.
@@ -27,6 +29,10 @@ Write-Host "Scratch copy: $scratch"
 if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "smoke test FAILED" }
 & $Godot --headless --path $scratch -s res://runtime/tests/ai_test.gd -- --scratch
 if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI tool test FAILED" }
+$captureArgs = @("--scratch")
+if ($SkipRender) { $captureArgs += "--skip-render"; Write-Host "Render tests SKIPPED (-SkipRender)" }
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_capture_test.gd -- @captureArgs
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI capture test FAILED" }
 
 if ($failed -eq 0) {
 	Remove-Item -LiteralPath $scratch -Recurse -Force
