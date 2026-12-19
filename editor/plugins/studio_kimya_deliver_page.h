@@ -32,6 +32,7 @@
 
 #include "core/templates/hash_map.h"
 #include "editor/plugins/studio_kimya_graph.h"
+#include "editor/plugins/studio_kimya_compositor.h"
 #include "editor/plugins/studio_kimya_video.h"
 #include "scene/gui/box_container.h"
 #include "scene/resources/environment.h"
@@ -46,7 +47,7 @@ class DirectionalLight3D;
 class Label;
 class OptionButton;
 class ProgressBar;
-class SpinBox;
+class StudioDragNumber;
 class SubViewport;
 class Tree;
 class WorldEnvironment;
@@ -87,30 +88,18 @@ class StudioKimyaDeliverPage : public VBoxContainer {
 	uint64_t started_msec = 0;
 	String output_name; // The file name without extension.
 	HashMap<String, Dictionary> shots; // Read once when the render starts.
-	String live_path;
-	Dictionary live_shot;
-	StudioKimyaGraph::Build live;
 	StudioKimyaFFmpeg ffmpeg;
 
-	SubViewport *render_view = nullptr;
-	Camera3D *render_camera = nullptr;
-	ColorRect *render_backdrop = nullptr; // Black over the 3D view: gaps and behind videos.
-	TextureRect *render_video = nullptr; // A video clip's frame.
-	StudioKimyaVideoDecoder video;
-	String video_path; // What the decoder has open.
-	HashMap<String, String> video_files; // Video clip path -> the .ogv to play, found when the render starts.
-	WorldEnvironment *render_environment = nullptr;
-	DirectionalLight3D *render_sun = nullptr;
-	Ref<Environment> default_environment;
+	StudioKimyaCompositor *compositor = nullptr; // Draws each frame; the Timeline preview uses the same class.
 
 	OptionButton *source_option = nullptr;
 	OptionButton *shot_option = nullptr;
 	OptionButton *format_option = nullptr;
-	SpinBox *fps_spin = nullptr;
+	StudioDragNumber *fps_spin = nullptr;
 	OptionButton *quality_option = nullptr;
 	Label *quality_value_label = nullptr;
-	SpinBox *quality_spin = nullptr;
-	SpinBox *bitrate_spin = nullptr;
+	StudioDragNumber *quality_spin = nullptr;
+	StudioDragNumber *bitrate_spin = nullptr;
 	OptionButton *audio_option = nullptr;
 	CheckBox *yuv_check = nullptr;
 	Label *estimate_time_label = nullptr;
@@ -151,8 +140,6 @@ class StudioKimyaDeliverPage : public VBoxContainer {
 	void _encode_step();
 	void _start_encode();
 	bool _show_frame(double p_time, String &r_problem);
-	void _set_live(const String &p_path);
-	void _clear_live();
 	void _finish(const String &p_message, bool p_ok);
 	void _record(const String &p_file);
 

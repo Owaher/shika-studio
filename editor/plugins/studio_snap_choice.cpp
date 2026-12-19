@@ -31,9 +31,9 @@
 #include "studio_snap_choice.h"
 
 #include "core/object/callable_mp.h"
+#include "editor/plugins/studio_drag_number.h"
 #include "editor/settings/editor_settings.h"
 #include "scene/gui/option_button.h"
-#include "scene/gui/spin_box.h"
 #include "scene/scene_string_names.h"
 
 static constexpr const char *SNAP_SECTION = "studio_snaps";
@@ -90,7 +90,7 @@ StudioSnapChoice::StudioSnapChoice() {
 	option = memnew(OptionButton);
 	option->connect(SceneStringName(item_selected), callable_mp(this, &StudioSnapChoice::_option_selected));
 	add_child(option);
-	custom = memnew(SpinBox);
+	custom = memnew(StudioDragNumber);
 	custom->connect(SceneStringName(value_changed), callable_mp(this, &StudioSnapChoice::_custom_changed));
 	custom->hide();
 	add_child(custom);

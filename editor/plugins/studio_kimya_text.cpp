@@ -275,45 +275,6 @@ void StudioKimyaText::add_typewriter_keys(Dictionary &r_node, const Array &p_cue
 }
 
 // ---------------------------------------------------------------------------------------------
-// Follower.
-
-Vector<double> StudioKimyaText::follower_ranks(int p_count, const String &p_order, int p_seed) {
-	Vector<double> ranks;
-	ranks.resize(MAX(p_count, 0));
-	if (p_order == "random") {
-		Vector<int> order;
-		for (int i = 0; i < p_count; i++) {
-			order.push_back(i);
-		}
-		uint32_t state = uint32_t(p_seed) * 2654435761u + 1u;
-		for (int i = p_count - 1; i > 0; i--) {
-			state ^= state << 13;
-			state ^= state >> 17;
-			state ^= state << 5;
-			const int j = int(state % uint32_t(i + 1));
-			const int swap = order[i];
-			order.write[i] = order[j];
-			order.write[j] = swap;
-		}
-		for (int i = 0; i < p_count; i++) {
-			ranks.write[order[i]] = i;
-		}
-		return ranks;
-	}
-	const double center = (p_count - 1) * 0.5;
-	for (int i = 0; i < p_count; i++) {
-		if (p_order == "right_to_left") {
-			ranks.write[i] = p_count - 1 - i;
-		} else if (p_order == "center_out") {
-			ranks.write[i] = Math::floor(Math::abs(i - center)); // The middle one (or two) first.
-		} else {
-			ranks.write[i] = i;
-		}
-	}
-	return ranks;
-}
-
-// ---------------------------------------------------------------------------------------------
 // Text3D.
 
 static String _shown_text(const Dictionary &p_params, double p_time) {
@@ -418,19 +379,6 @@ void StudioKimyaText::apply_text3d(Node3D *p_holder, const Dictionary &p_shot, c
 	const Color emission_color = _color(_eval(p_shot, p_node, "emission_color", p_time, p_fps), color);
 	const double emission = MAX(0.0, _num(_eval(p_shot, p_node, "emission", p_time, p_fps), 0.0));
 
-	// Follower: the first enabled one delays each glyph's glyph_* channels by its rank.
-	Vector<double> ranks;
-	double delay = 0;
-	const Array modifiers = p_node.get("modifiers", Array());
-	for (int m = 0; m < modifiers.size(); m++) {
-		const Dictionary modifier = modifiers[m];
-		if (String(modifier.get("type", "")) == "follower" && bool(modifier.get("enabled", true))) {
-			ranks = follower_ranks(count, modifier.get("order", "left_to_right"), int(_num(modifier.get("seed", 1), 1)));
-			delay = _num(modifier.get("delay_sec", 0.05), 0.05);
-			break;
-		}
-	}
-
 	// Text on a path: glyphs ride a Curve3D through path_points, path_offset metres along it.
 	Ref<Curve3D> curve;
 	double path_offset = 0;
@@ -449,14 +397,13 @@ void StudioKimyaText::apply_text3d(Node3D *p_holder, const Dictionary &p_shot, c
 		if (!glyph) {
 			continue;
 		}
-		const double glyph_time = p_time - (ranks.is_empty() ? 0.0 : ranks[i] * delay);
-		const Vector3 offset = _vec3(_eval(p_shot, p_node, "glyph_offset", glyph_time, p_fps), Vector3());
-		const Vector3 rotation = _vec3(_eval(p_shot, p_node, "glyph_rotation_deg", glyph_time, p_fps), Vector3());
-		Vector3 scale = _vec3(_eval(p_shot, p_node, "glyph_scale", glyph_time, p_fps), Vector3(1, 1, 1));
+		const Vector3 offset = _vec3(_eval(p_shot, p_node, "glyph_offset", p_time, p_fps), Vector3());
+		const Vector3 rotation = _vec3(_eval(p_shot, p_node, "glyph_rotation_deg", p_time, p_fps), Vector3());
+		Vector3 scale = _vec3(_eval(p_shot, p_node, "glyph_scale", p_time, p_fps), Vector3(1, 1, 1));
 		for (int c = 0; c < 3; c++) {
 			scale[c] = Math::abs(scale[c]) < 0.0001 ? 0.0001 : scale[c];
 		}
-		const double opacity = CLAMP(_num(_eval(p_shot, p_node, "glyph_opacity", glyph_time, p_fps), 1.0), 0.0, 1.0);
+		const double opacity = CLAMP(_num(_eval(p_shot, p_node, "glyph_opacity", p_time, p_fps), 1.0), 0.0, 1.0);
 
 		const double x = glyph->get_meta("kimya_x", 0.0);
 		const double y = glyph->get_meta("kimya_y", 0.0);
@@ -741,20 +688,5 @@ String StudioKimyaText::self_test() {
 	check(keys.size() == 8, "typewriter: two keys per cue");
 	check(close_to(StudioKimyaGraph::sample_curve(keys, 1.0), 0.0) && close_to(StudioKimyaGraph::sample_curve(keys, 2.0), 1.0) && close_to(StudioKimyaGraph::sample_curve(keys, 3.4), 1.0), "typewriter: rises and holds");
 
-	const Vector<double> center = follower_ranks(5, "center_out", 1);
-	check(center.size() == 5 && close_to(center[0], 2) && close_to(center[2], 0) && close_to(center[4], 2), "follower: center_out");
-	const Vector<double> even = follower_ranks(4, "center_out", 1);
-	check(close_to(even[1], 0) && close_to(even[2], 0) && close_to(even[0], 1), "follower: center_out, even count");
-	const Vector<double> rtl = follower_ranks(3, "right_to_left", 1);
-	check(close_to(rtl[0], 2) && close_to(rtl[2], 0), "follower: right_to_left");
-	const Vector<double> random_a = follower_ranks(6, "random", 7);
-	const Vector<double> random_b = follower_ranks(6, "random", 7);
-	double sum = 0;
-	bool same = true;
-	for (int i = 0; i < 6; i++) {
-		sum += random_a[i];
-		same = same && close_to(random_a[i], random_b[i]);
-	}
-	check(close_to(sum, 15) && same, "follower: random is a repeatable permutation");
 	return String("; ").join(failures);
 }

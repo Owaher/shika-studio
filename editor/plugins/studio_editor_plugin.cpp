@@ -48,6 +48,7 @@
 #include "editor/plugins/studio_dock_window.h"
 #include "editor/plugins/studio_assets_page.h"
 #include "editor/plugins/studio_characters_page.h"
+#include "editor/plugins/studio_drag_number.h"
 #include "editor/plugins/studio_npc_generator.h"
 #include "editor/plugins/studio_database_page.h"
 #include "editor/plugins/studio_dialogue_editor.h"
@@ -68,12 +69,18 @@
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_scene3d_editor.h"
 #include "editor/plugins/studio_search.h"
+#include "editor/plugins/studio_theme.h" // Kimya
 #include "editor/plugins/studio_ui_fx.h"
 #include "editor/run/editor_run_bar.h"
 #include "editor/settings/project_settings_editor.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/box_container.h"
 #include "scene/gui/menu_button.h"
+#include "scene/gui/item_list.h" // Kimya
+#include "scene/gui/scroll_bar.h" // Kimya
+#include "scene/gui/slider.h" // Kimya
+#include "scene/gui/tree.h" // Kimya
+#include "scene/resources/style_box.h" // Kimya
 #include "scene/gui/popup_menu.h"
 #include "scene/gui/separator.h"
 #include "scene/gui/check_box.h"
@@ -90,7 +97,6 @@
 #include "scene/gui/option_button.h"
 #include "scene/gui/panel_container.h"
 #include "scene/gui/scroll_container.h" // Kimya
-#include "scene/gui/spin_box.h" // Kimya
 #include "scene/gui/split_container.h"
 #include "scene/gui/tab_bar.h"
 #include "scene/gui/tab_container.h"
@@ -157,13 +163,34 @@ bool StudioUI::space_plays(const Control *p_page) {
 	if (!focus) {
 		return true;
 	}
-	// A SpinBox's focus is its LineEdit; a CodeEdit is a TextEdit.
-	if (Object::cast_to<LineEdit>(focus) || Object::cast_to<TextEdit>(focus) || Object::cast_to<SpinBox>(focus)) {
+	// A StudioDragNumber's focus is its LineEdit; a CodeEdit is a TextEdit.
+	if (Object::cast_to<LineEdit>(focus) || Object::cast_to<TextEdit>(focus)) {
 		return false;
 	}
 	// The Studio's own bar (a tab just clicked) counts as the page.
 	const Control *root = Object::cast_to<Control>(ObjectDB::get_instance(studio_root_id));
 	return focus == p_page || p_page->is_ancestor_of(focus) || (root && (focus == root || root->is_ancestor_of(focus)));
+}
+
+bool StudioUI::arrow_steps(const Control *p_page) {
+	if (!space_plays(p_page)) {
+		return false;
+	}
+	const Control *focus = p_page->get_viewport()->gui_get_focus_owner();
+	return !(focus && (Object::cast_to<ItemList>(focus) || Object::cast_to<Tree>(focus) || Object::cast_to<Slider>(focus) || Object::cast_to<ScrollBar>(focus) || Object::cast_to<OptionButton>(focus) || Object::cast_to<MenuButton>(focus) || Object::cast_to<TabBar>(focus)));
+}
+
+void StudioUI::strip_focus_rings(Control *p_root) {
+	if (!p_root) {
+		return;
+	}
+	// The empty focus styles come from StudioTheme; a theme can't say who takes the keyboard.
+	if (Object::cast_to<BaseButton>(p_root) || Object::cast_to<Slider>(p_root)) {
+		p_root->set_focus_mode(Control::FOCUS_NONE); // A click leaves the keyboard where it was.
+	}
+	for (int i = 0; i < p_root->get_child_count(); i++) {
+		strip_focus_rings(Object::cast_to<Control>(p_root->get_child(i)));
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1113,9 +1140,14 @@ bool StudioEditorPlugin::_kimya_has_unsaved() const {
 }
 
 // Kimya: a clip double-clicked on the Timeline opens its shot in Nodes.
-void StudioEditorPlugin::_open_shot_from_timeline(const String &p_path, const String &p_clip_id) {
+void StudioEditorPlugin::_open_shot_from_timeline(const String &p_path, const String &p_clip_id, double p_time) {
 	nav_tabs->set_current_tab(PAGE_NODES);
-	nodes_page->open_shot(p_path, p_clip_id);
+	nodes_page->open_shot(p_path, p_clip_id, p_time);
+}
+
+void StudioEditorPlugin::_send_media_to_nodes(const String &p_path) {
+	nav_tabs->set_current_tab(PAGE_NODES);
+	nodes_page->new_shot_with_media(p_path);
 }
 
 // Kimya: safe to call again; EditorNode may connect its handler after Studio is first shown.
@@ -1558,6 +1590,8 @@ void StudioEditorPlugin::_refresh_installment_view() {
 		kimya_width_spin->set_value_no_signal(output["width"]);
 		kimya_height_spin->set_value_no_signal(output["height"]);
 		kimya_fps_spin->set_value_no_signal(output["fps"]);
+		// A double-click returns to the preset's own rate.
+		kimya_fps_spin->set_default_value(StudioKimyaProject::apply_preset(StudioKimyaProject::get_default_output(), output["preset"])["fps"]);
 		if (!error.is_empty()) {
 			installment_label->set_text(installment_label->get_text() + " | " + error);
 		}
@@ -1943,10 +1977,11 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	Label *output_label = memnew(Label);
 	output_label->set_text(TTRC("Playback FPS:"));
 	kimya_output_box->add_child(output_label);
-	kimya_fps_spin = memnew(SpinBox);
+	kimya_fps_spin = memnew(StudioDragNumber);
 	kimya_fps_spin->set_min(1);
 	kimya_fps_spin->set_max(120);
 	kimya_fps_spin->set_step(1);
+	kimya_fps_spin->set_custom_minimum_size(Size2(56, 0) * EDSCALE);
 	kimya_fps_spin->set_tooltip_text(TTRC("The frame rate of the viewer and timelines, 1 to 120. Saved to res://data/kimya_project.json at once."));
 	kimya_fps_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioEditorPlugin::_kimya_size_changed));
 	kimya_output_box->add_child(kimya_fps_spin);
@@ -1957,15 +1992,18 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	kimya_preset_option->set_tooltip_text(TTRC("The output preset: its format and frame rate. Saved to res://data/kimya_project.json at once."));
 	kimya_preset_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioEditorPlugin::_kimya_preset_selected));
 	kimya_output_box->add_child(kimya_preset_option);
-	for (SpinBox **spin : { &kimya_width_spin, &kimya_height_spin }) {
-		*spin = memnew(SpinBox);
+	for (StudioDragNumber **spin : { &kimya_width_spin, &kimya_height_spin }) {
+		*spin = memnew(StudioDragNumber);
 		(*spin)->set_min(16);
 		(*spin)->set_max(7680);
 		(*spin)->set_step(2); // Steps from 16, so every value is even (H.264 yuv420p).
 		(*spin)->set_suffix("px");
+		(*spin)->set_custom_minimum_size(Size2(80, 0) * EDSCALE);
 		(*spin)->connect(SceneStringName(value_changed), callable_mp(this, &StudioEditorPlugin::_kimya_size_changed));
 		kimya_output_box->add_child(*spin);
 	}
+	kimya_width_spin->set_default_value(1920);
+	kimya_height_spin->set_default_value(1080);
 	kimya_width_spin->set_tooltip_text(TTRC("Output width: even, 16 to 7680."));
 	kimya_height_spin->set_tooltip_text(TTRC("Output height: even, 16 to 7680."));
 
@@ -1975,8 +2013,8 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	main_vbox->add_child(page_host);
 
 	const char *page_names[PAGE_MAX] = {
-		TTRC("Nodes"), // Kimya: placeholder until Phase 2.
 		TTRC("Timeline"), // Kimya
+		TTRC("Nodes"), // Kimya
 		TTRC("Sets"), // Kimya: was "Side Scroll".
 		TTRC("Maps"),
 		TTRC("Events"),
@@ -2055,7 +2093,7 @@ StudioEditorPlugin::StudioEditorPlugin() {
 			page = placeholder;
 		}
 		// Kimya: each page scrolls when the window is smaller than it, and keeps its split layout.
-		static const char *layout_keys[PAGE_MAX] = { "nodes", "timeline", "sets", "maps", "events", "dialogue", "database", "characters", "assets", "play", "deliver" };
+		static const char *layout_keys[PAGE_MAX] = { "timeline", "nodes", "sets", "maps", "events", "dialogue", "database", "characters", "assets", "play", "deliver" };
 		page->set_h_size_flags(Control::SIZE_EXPAND_FILL);
 		page->set_v_size_flags(Control::SIZE_EXPAND_FILL);
 		ScrollContainer *scroll = memnew(ScrollContainer);
@@ -2071,6 +2109,11 @@ StudioEditorPlugin::StudioEditorPlugin() {
 		nav_tabs->set_tab_hidden(page, true);
 	}
 	nav_tabs->connect("tab_changed", callable_mp(this, &StudioEditorPlugin::_nav_tab_changed));
+	StudioTheme::apply(main_vbox); // Kimya: no blue focus outlines, and the four text tiers.
+	StudioUI::strip_focus_rings(main_vbox); // Kimya: buttons and sliders never take the keyboard.
+	StudioFocusRelease *focus_release = memnew(StudioFocusRelease);
+	focus_release->set_root(main_vbox);
+	main_vbox->add_child(focus_release);
 	// Unsaved markers: every saving page reports changes to its unsaved state.
 	const Callable refresh_titles = callable_mp(this, &StudioEditorPlugin::_refresh_tab_titles);
 	scene_editor->set_dirty_callback(refresh_titles);
@@ -2086,6 +2129,7 @@ StudioEditorPlugin::StudioEditorPlugin() {
 	nodes_page->set_dirty_callback(refresh_titles); // Kimya
 	timeline_page->set_dirty_callback(refresh_titles); // Kimya
 	timeline_page->set_open_shot_callback(callable_mp(this, &StudioEditorPlugin::_open_shot_from_timeline)); // Kimya
+	timeline_page->set_send_callback(callable_mp(this, &StudioEditorPlugin::_send_media_to_nodes)); // Kimya
 	timeline_page->set_shot_callbacks(callable_mp(nodes_page, &StudioKimyaNodesPage::create_shot), callable_mp(nodes_page, &StudioKimyaNodesPage::get_shot_duration), callable_mp(nodes_page, &StudioKimyaNodesPage::set_shot_duration)); // Kimya
 	// Kimya: autosave and the recovery question.
 	autosave_timer = memnew(Timer);

@@ -41,7 +41,7 @@ class ItemList;
 class Label;
 class LineEdit;
 class OptionButton;
-class SpinBox;
+class StudioDragNumber;
 class StudioFolderTree;
 class TabContainer;
 class TextureRect;
@@ -115,18 +115,18 @@ class StudioNpcGenerator : public HBoxContainer {
 	// One sheet tab's widgets and state (as on the Cast sub-tab).
 	struct SheetEditor {
 		LineEdit *sheet_edit = nullptr;
-		SpinBox *columns_spin = nullptr; // Labeled "Rows" (frames across).
-		SpinBox *rows_spin = nullptr; // Labeled "Columns" (strips down).
+		StudioDragNumber *columns_spin = nullptr; // Labeled "Rows" (frames across).
+		StudioDragNumber *rows_spin = nullptr; // Labeled "Columns" (strips down).
 		Label *frame_size_label = nullptr;
 		ItemList *animation_list = nullptr;
 		Button *remove_animation_button = nullptr;
 		Control *animation_fields = nullptr;
 		LineEdit *anim_name_edit = nullptr;
-		SpinBox *anim_fps_spin = nullptr;
+		StudioDragNumber *anim_fps_spin = nullptr;
 		CheckBox *anim_loop_check = nullptr;
-		SpinBox *anim_row_spin = nullptr;
-		SpinBox *anim_start_spin = nullptr;
-		SpinBox *anim_count_spin = nullptr;
+		StudioDragNumber *anim_row_spin = nullptr;
+		StudioDragNumber *anim_start_spin = nullptr;
+		StudioDragNumber *anim_count_spin = nullptr;
 		CheckBox *manual_pick_check = nullptr;
 		Button *clear_frames_button = nullptr;
 		Label *frames_label = nullptr;
@@ -167,8 +167,8 @@ class StudioNpcGenerator : public HBoxContainer {
 	TabContainer *tabs = nullptr;
 	SheetEditor sheets[SHEET_MAX];
 	OptionButton *character_option = nullptr; // Phase 2: the preset's optional character_id.
-	SpinBox *scale_min_spin = nullptr;
-	SpinBox *scale_max_spin = nullptr;
+	StudioDragNumber *scale_min_spin = nullptr;
+	StudioDragNumber *scale_max_spin = nullptr;
 	VBoxContainer *tint_box = nullptr;
 
 	// Right column: preview over the sheet.
@@ -188,10 +188,10 @@ class StudioNpcGenerator : public HBoxContainer {
 	Label *batch_files_label = nullptr;
 	LineEdit *batch_pool_edit = nullptr;
 	OptionButton *batch_mode_option = nullptr;
-	SpinBox *batch_story_columns_spin = nullptr;
-	SpinBox *batch_story_rows_spin = nullptr;
-	SpinBox *batch_rpg_columns_spin = nullptr;
-	SpinBox *batch_rpg_rows_spin = nullptr;
+	StudioDragNumber *batch_story_columns_spin = nullptr;
+	StudioDragNumber *batch_story_rows_spin = nullptr;
+	StudioDragNumber *batch_rpg_columns_spin = nullptr;
+	StudioDragNumber *batch_rpg_rows_spin = nullptr;
 	ConfirmationDialog *delete_dialog = nullptr;
 
 	// Helpers.

@@ -40,6 +40,7 @@
 #include "core/object/callable_mp.h"
 #include "core/templates/hash_set.h"
 #include "editor/file_system/editor_file_system.h"
+#include "editor/plugins/studio_drag_number.h"
 #include "editor/plugins/studio_kimya_graph.h"
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_scene3d_builder.h"
@@ -53,7 +54,6 @@
 #include "scene/gui/label.h"
 #include "scene/gui/line_edit.h"
 #include "scene/gui/option_button.h"
-#include "scene/gui/spin_box.h"
 #include "scene/gui/split_container.h"
 #include "scene/resources/image_texture.h"
 
@@ -735,7 +735,7 @@ void StudioKimyaRigEditor::_refresh_fields() {
 	}
 	const bool has = !part.is_empty();
 	parent_option->set_disabled(!has);
-	for (SpinBox *spin : { pivot_spins[0], pivot_spins[1], offset_spins[0], offset_spins[1], scale_spins[0], scale_spins[1], z_spin, rot_spin }) {
+	for (StudioDragNumber *spin : { pivot_spins[0], pivot_spins[1], offset_spins[0], offset_spins[1], scale_spins[0], scale_spins[1], z_spin, rot_spin }) {
 		spin->set_editable(has);
 	}
 	if (has) {
@@ -908,13 +908,14 @@ void StudioKimyaRigEditor::open(const String &p_puppet_id) {
 	popup_centered_clamped(Size2(1100, 700) * EDSCALE, 0.9);
 }
 
-static SpinBox *_rig_spin(Control *p_parent, double p_min, double p_max, double p_step) {
-	SpinBox *spin = memnew(SpinBox);
+static StudioDragNumber *_rig_spin(Control *p_parent, double p_min, double p_max, double p_step) {
+	StudioDragNumber *spin = memnew(StudioDragNumber);
 	spin->set_min(p_min);
 	spin->set_max(p_max);
 	spin->set_step(p_step);
 	spin->set_h_size_flags(Control::SIZE_EXPAND_FILL);
 	p_parent->add_child(spin);
+	spin->set_default_value(0.0);
 	return spin;
 }
 
@@ -965,6 +966,7 @@ StudioKimyaRigEditor::StudioKimyaRigEditor() {
 	pixel_label->set_text(TTR("Metres per px:"));
 	top->add_child(pixel_label);
 	pixel_size_spin = _rig_spin(top, 0.0001, 1.0, 0.0001);
+	pixel_size_spin->set_default_value(0.01);
 	Label *origin_label = memnew(Label);
 	origin_label->set_text(TTR("Feet (px):"));
 	origin_label->set_tooltip_text(TTR("The canvas point that sits at the Puppet node's origin (the green dot)."));
@@ -1024,7 +1026,9 @@ StudioKimyaRigEditor::StudioKimyaRigEditor() {
 	HBoxContainer *scale_row = _rig_row(grid, TTR("Default scale"));
 	scale_spins[0] = _rig_spin(scale_row, -100, 100, 0.01);
 	scale_spins[1] = _rig_spin(scale_row, -100, 100, 0.01);
-	for (SpinBox *spin : { pixel_size_spin, origin_spins[0], origin_spins[1], pivot_spins[0], pivot_spins[1], offset_spins[0], offset_spins[1], z_spin, rot_spin, scale_spins[0], scale_spins[1] }) {
+	scale_spins[0]->set_default_value(1.0);
+	scale_spins[1]->set_default_value(1.0);
+	for (StudioDragNumber *spin : { pixel_size_spin, origin_spins[0], origin_spins[1], pivot_spins[0], pivot_spins[1], offset_spins[0], offset_spins[1], z_spin, rot_spin, scale_spins[0], scale_spins[1] }) {
 		spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioKimyaRigEditor::_field_changed));
 	}
 	swaps_label = memnew(Label);

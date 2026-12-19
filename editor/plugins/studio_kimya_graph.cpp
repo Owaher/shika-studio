@@ -63,7 +63,6 @@
 
 static constexpr const char *NODE_TYPES[] = { "asset", "character", "puppet", "text3d", "transform", "merge", "light", "camera", "dialogue_box", "balloon", "subtitle", "video_plane", "image_plane", "image_overlay", "render" };
 static constexpr const char *NODE_LABELS[] = { TTRC("Asset"), TTRC("Character"), TTRC("Puppet"), TTRC("Text3D"), TTRC("Transform"), TTRC("Merge"), TTRC("Light"), TTRC("Camera"), TTRC("Dialogue Box"), TTRC("Balloon"), TTRC("Subtitle"), TTRC("Video Plane"), TTRC("Image Plane"), TTRC("Image Overlay"), TTRC("Render") };
-static constexpr const char *MODIFIER_TYPES[] = { "shake", "follow", "look_at", "path", "expression", "follower" };
 static constexpr const char *INTERPOLATIONS[] = { "linear", "smooth", "stepped" };
 // Numbers that pick what is built, so they rebuild the scene instead of being keyed.
 static constexpr const char *STRUCTURAL_NUMBERS[] = { "tile_column", "tile_row", "pixel_size" };
@@ -177,14 +176,6 @@ bool StudioKimyaGraph::has_output(const String &p_type) {
 	return p_type != "render";
 }
 
-PackedStringArray StudioKimyaGraph::get_modifier_types() {
-	PackedStringArray types;
-	for (const char *type : MODIFIER_TYPES) {
-		types.push_back(type);
-	}
-	return types;
-}
-
 PackedStringArray StudioKimyaGraph::get_interpolations() {
 	PackedStringArray list;
 	for (const char *interp : INTERPOLATIONS) {
@@ -212,8 +203,6 @@ PackedStringArray StudioKimyaGraph::get_param_choices(const String &p_key) {
 		return PackedStringArray({ "extruded", "flat" });
 	} else if (p_key == "alignment") {
 		return PackedStringArray({ "left", "center", "right" });
-	} else if (p_key == "order") {
-		return PackedStringArray({ "left_to_right", "right_to_left", "center_out", "random" });
 	} else if (p_key == "balloon_mode") {
 		return PackedStringArray({ "screen", "target" });
 	} else if (p_key == "box_position") {
@@ -248,6 +237,7 @@ Dictionary StudioKimyaGraph::default_node(const String &p_type, const String &p_
 	node["name"] = p_type.capitalize();
 	node["position"] = _pair(0, 0); // On the graph canvas, in pixels.
 	node["animate_on_n"] = 1;
+	node["hidden"] = false; // Double-click the node card to hide it from the viewer and renders.
 	Dictionary params;
 	if (p_type == "asset") {
 		params["asset_kind"] = "prop";
@@ -297,7 +287,7 @@ Dictionary StudioKimyaGraph::default_node(const String &p_type, const String &p_
 		params["emission_color"] = white.duplicate();
 		params["emission"] = 0.0;
 		params["typewriter"] = 1.0; // 0..1 of the glyphs shown.
-		params["glyph_offset"] = _vec(0, 0, 0); // Per glyph, delayed by a Follower modifier.
+		params["glyph_offset"] = _vec(0, 0, 0); // Per glyph.
 		params["glyph_rotation_deg"] = _vec(0, 0, 0);
 		params["glyph_scale"] = _vec(1, 1, 1);
 		params["glyph_opacity"] = 1.0;
@@ -356,11 +346,6 @@ Dictionary StudioKimyaGraph::default_node(const String &p_type, const String &p_
 		params["opacity"] = 1.0;
 		params["billboard"] = "disabled";
 		params["shaded"] = true; // Lit by the scene and casting shadows; older shots keep their saved false.
-		params["chroma_key"] = false;
-		Array green = _vec(0, 1, 0);
-		green.push_back(1.0);
-		params["chroma_color"] = green;
-		params["chroma_threshold"] = 0.4;
 	} else if (p_type == "image_plane") {
 		params["texture_path"] = ""; // A res:// image (png, jpg, webp).
 		params["width_m"] = 4.0; // Match Image Resolution sets both from the image's pixels (1000 px = 1 m).
@@ -407,44 +392,7 @@ Dictionary StudioKimyaGraph::default_node(const String &p_type, const String &p_
 	}
 	node["params"] = params;
 	node["keyframes"] = Dictionary();
-	node["modifiers"] = Array();
 	return node;
-}
-
-Dictionary StudioKimyaGraph::default_modifier(const String &p_type, const String &p_param) {
-	Dictionary modifier;
-	modifier["type"] = p_type;
-	modifier["param"] = p_param;
-	modifier["enabled"] = true;
-	if (p_type == "shake") {
-		modifier["amplitude"] = 0.05;
-		modifier["frequency"] = 8.0; // Noise cells per second.
-		modifier["seed"] = 1;
-	} else if (p_type == "follow") {
-		modifier["target"] = "";
-		modifier["offset"] = _vec(0, 0, 0);
-	} else if (p_type == "look_at") {
-		modifier["target"] = "";
-	} else if (p_type == "path") {
-		Array points;
-		points.push_back(_vec(0, 0, 0));
-		points.push_back(_vec(2, 0, 0));
-		modifier["points"] = points;
-		modifier["start"] = 0.0;
-		modifier["duration"] = 2.0;
-		modifier["smooth"] = true;
-		modifier["loop"] = false;
-		modifier["relative"] = false; // Adds the path to the value instead of replacing it.
-	} else if (p_type == "follower") {
-		// Text3D: each glyph's glyph_* channels run delay_sec * its rank late (param is ignored).
-		modifier["delay_sec"] = 0.05;
-		modifier["order"] = "left_to_right";
-		modifier["seed"] = 1;
-	} else if (p_type == "expression") {
-		modifier["expression"] = "value";
-		modifier["component"] = -1; // -1: every component; 0, 1, 2: x, y, z only.
-	}
-	return modifier;
 }
 
 Dictionary StudioKimyaGraph::default_camera_move(double p_start) {
@@ -581,6 +529,7 @@ Dictionary StudioKimyaGraph::normalize(const Dictionary &p_shot) {
 			node["position"] = _pair(0, 0);
 		}
 		node["animate_on_n"] = _is_number(node["animate_on_n"]) ? CLAMP(int(node["animate_on_n"]), 1, MAX_ANIMATE_ON_N) : 1;
+		node["hidden"] = (node.get("hidden", false).get_type() == Variant::BOOL && String(node.get("type", String())) != "render") ? bool(node["hidden"]) : false;
 		if (node["name"].get_type() != Variant::STRING) {
 			node["name"] = type.capitalize();
 		}
@@ -596,27 +545,14 @@ Dictionary StudioKimyaGraph::normalize(const Dictionary &p_shot) {
 			}
 		}
 		node["keyframes"] = keyframes;
-		Array modifiers;
-		if (node["modifiers"].get_type() == Variant::ARRAY) {
-			const Array list = node["modifiers"];
-			for (int m = 0; m < list.size(); m++) {
-				if (list[m].get_type() != Variant::DICTIONARY) {
-					continue;
-				}
-				const Dictionary modifier = list[m];
-				const String modifier_type = modifier.get("type", String());
-				if (!get_modifier_types().has(modifier_type)) {
-					continue;
-				}
-				Dictionary clean = default_modifier(modifier_type, modifier.get("param", "position"));
-				const Array modifier_keys = modifier.keys();
-				for (int k = 0; k < modifier_keys.size(); k++) {
-					clean[modifier_keys[k]] = modifier[modifier_keys[k]];
-				}
-				modifiers.push_back(clean);
+		// Modifiers and chroma keying were removed: older shots load without them, and the next save drops them.
+		node.erase("modifiers");
+		if (type == "video_plane") {
+			for (const char *gone : { "chroma_key", "chroma_color", "chroma_threshold" }) {
+				params.erase(gone);
+				keyframes.erase(gone);
 			}
 		}
-		node["modifiers"] = modifiers;
 		nodes.push_back(node);
 	}
 	shot["nodes"] = nodes;
@@ -693,6 +629,20 @@ String StudioKimyaGraph::write_shot(const String &p_path, const Dictionary &p_sh
 		return vformat(TTR("Couldn't write %s (error %d)."), p_path, ERR_FILE_CANT_WRITE);
 	}
 	return String();
+}
+
+bool StudioKimyaGraph::is_hidden(const Dictionary &p_node) {
+	return p_node.get("hidden", false).get_type() == Variant::BOOL && bool(p_node["hidden"]) && String(p_node.get("type", String())) != "render";
+}
+
+bool StudioKimyaGraph::rename_node(Dictionary &r_shot, const String &p_id, const String &p_name) {
+	Dictionary node = find_node(r_shot, p_id);
+	const String name = p_name.strip_edges();
+	if (node.is_empty() || name.is_empty() || name == String(node.get("name", String()))) {
+		return false;
+	}
+	node["name"] = name;
+	return true;
 }
 
 String StudioKimyaGraph::make_node_id(const Dictionary &p_shot, const String &p_type) {
@@ -1146,312 +1096,10 @@ Variant StudioKimyaGraph::sample_curve(const Array &p_keys, double p_time) {
 	return _from_comps(result, v0);
 }
 
-static uint32_t _hash(uint32_t p_seed, int64_t p_cell, int p_component) {
-	uint32_t x = p_seed * 0x9E3779B1u ^ uint32_t(p_cell) * 0x85EBCA6Bu ^ uint32_t(p_cell >> 32) * 0x27D4EB2Fu ^ uint32_t(p_component + 1) * 0xC2B2AE35u;
-	x ^= x >> 16;
-	x *= 0x7FEB352Du;
-	x ^= x >> 15;
-	x *= 0x846CA68Bu;
-	x ^= x >> 16;
-	return x;
-}
-
-double StudioKimyaGraph::noise(int p_seed, double p_x, int p_component) {
-	const double cell = Math::floor(p_x);
-	const double f = p_x - cell;
-	const double s = f * f * (3.0 - 2.0 * f);
-	const double a = _hash(uint32_t(p_seed), int64_t(cell), p_component) / 4294967295.0 * 2.0 - 1.0;
-	const double b = _hash(uint32_t(p_seed), int64_t(cell) + 1, p_component) / 4294967295.0 * 2.0 - 1.0;
-	return a + (b - a) * s;
-}
-
-// A recursive-descent parser for evaluate_expression(). It only computes numbers; it can't reach objects,
-// files or engine functions.
-struct KimyaExpressionParser {
-	String text;
-	int pos = 0;
-	int depth = 0;
-	const HashMap<String, double> *vars = nullptr;
-	String error;
-
-	bool fail(const String &p_message) {
-		if (error.is_empty()) {
-			error = p_message;
-		}
-		return false;
-	}
-	char32_t peek() {
-		while (pos < text.length() && (text[pos] == ' ' || text[pos] == '\t')) {
-			pos++;
-		}
-		return pos < text.length() ? text[pos] : 0;
-	}
-	bool parse_expression(double &r_value) {
-		if (++depth > 64) {
-			return fail(TTR("The expression is nested too deeply."));
-		}
-		double value = 0;
-		if (!parse_term(value)) {
-			return false;
-		}
-		for (char32_t c = peek(); c == '+' || c == '-'; c = peek()) {
-			pos++;
-			double rhs = 0;
-			if (!parse_term(rhs)) {
-				return false;
-			}
-			value = c == '+' ? value + rhs : value - rhs;
-		}
-		depth--;
-		r_value = value;
-		return true;
-	}
-	bool parse_term(double &r_value) {
-		double value = 0;
-		if (!parse_unary(value)) {
-			return false;
-		}
-		for (char32_t c = peek(); c == '*' || c == '/' || c == '%'; c = peek()) {
-			pos++;
-			double rhs = 0;
-			if (!parse_unary(rhs)) {
-				return false;
-			}
-			value = c == '*' ? value * rhs : (c == '/' ? value / rhs : Math::fmod(value, rhs));
-		}
-		r_value = value;
-		return true;
-	}
-	bool parse_unary(double &r_value) {
-		const char32_t c = peek();
-		if (c == '-' || c == '+') {
-			pos++;
-			if (++depth > 64) {
-				return fail(TTR("The expression is nested too deeply."));
-			}
-			const bool ok = parse_unary(r_value);
-			depth--;
-			r_value = c == '-' ? -r_value : r_value;
-			return ok;
-		}
-		if (!parse_primary(r_value)) {
-			return false;
-		}
-		if (peek() == '^') { // Right-associative, and binds tighter than a leading minus: -2^2 is -4.
-			pos++;
-			double exponent = 0;
-			if (!parse_unary(exponent)) {
-				return false;
-			}
-			r_value = Math::pow(r_value, exponent);
-		}
-		return true;
-	}
-	bool parse_primary(double &r_value) {
-		const char32_t c = peek();
-		if (c == '(') {
-			pos++;
-			if (!parse_expression(r_value)) {
-				return false;
-			}
-			if (peek() != ')') {
-				return fail(TTR("A ) is missing."));
-			}
-			pos++;
-			return true;
-		}
-		if (is_digit(c) || c == '.') {
-			const int start = pos;
-			while (pos < text.length() && (is_digit(text[pos]) || text[pos] == '.')) {
-				pos++;
-			}
-			if (pos < text.length() && (text[pos] == 'e' || text[pos] == 'E')) {
-				int p = pos + 1;
-				if (p < text.length() && (text[p] == '+' || text[p] == '-')) {
-					p++;
-				}
-				if (p < text.length() && is_digit(text[p])) {
-					pos = p;
-					while (pos < text.length() && is_digit(text[pos])) {
-						pos++;
-					}
-				}
-			}
-			const String number = text.substr(start, pos - start);
-			if (!number.is_valid_float()) {
-				return fail(vformat(TTR("\"%s\" isn't a number."), number));
-			}
-			r_value = number.to_float();
-			return true;
-		}
-		if (is_ascii_alphabet_char(c) || c == '_') {
-			const int start = pos;
-			while (pos < text.length() && (is_ascii_alphanumeric_char(text[pos]) || text[pos] == '_')) {
-				pos++;
-			}
-			const String name = text.substr(start, pos - start);
-			if (peek() == '(') {
-				pos++;
-				Vector<double> args;
-				if (peek() != ')') {
-					while (true) {
-						double arg = 0;
-						if (!parse_expression(arg)) {
-							return false;
-						}
-						args.push_back(arg);
-						if (peek() == ',') {
-							pos++;
-							continue;
-						}
-						break;
-					}
-				}
-				if (peek() != ')') {
-					return fail(TTR("A ) is missing."));
-				}
-				pos++;
-				return call(name, args, r_value);
-			}
-			if (vars && vars->has(name)) {
-				r_value = (*vars)[name];
-				return true;
-			}
-			if (name == "pi") {
-				r_value = Math::PI;
-				return true;
-			}
-			if (name == "tau") {
-				r_value = Math::TAU;
-				return true;
-			}
-			return fail(vformat(TTR("Unknown name \"%s\"."), name));
-		}
-		return c == 0 ? fail(TTR("The expression ends too soon.")) : fail(vformat(TTR("Unexpected \"%s\"."), String::chr(c)));
-	}
-	bool call(const String &p_name, const Vector<double> &p_args, double &r_value) {
-		const int n = p_args.size();
-		const double a = n > 0 ? p_args[0] : 0.0;
-		const double b = n > 1 ? p_args[1] : 0.0;
-		const double c = n > 2 ? p_args[2] : 0.0;
-		struct Unary {
-			const char *name;
-			double (*fn)(double);
-		};
-		static const Unary unary[] = {
-			{ "sin", [](double x) { return Math::sin(x); } },
-			{ "cos", [](double x) { return Math::cos(x); } },
-			{ "tan", [](double x) { return Math::tan(x); } },
-			{ "asin", [](double x) { return Math::asin(x); } },
-			{ "acos", [](double x) { return Math::acos(x); } },
-			{ "atan", [](double x) { return Math::atan(x); } },
-			{ "abs", [](double x) { return Math::abs(x); } },
-			{ "floor", [](double x) { return Math::floor(x); } },
-			{ "ceil", [](double x) { return Math::ceil(x); } },
-			{ "round", [](double x) { return Math::round(x); } },
-			{ "sqrt", [](double x) { return Math::sqrt(x); } },
-			{ "exp", [](double x) { return Math::exp(x); } },
-			{ "log", [](double x) { return Math::log(x); } },
-			{ "sign", [](double x) { return double(SIGN(x)); } },
-			{ "frac", [](double x) { return x - Math::floor(x); } },
-		};
-		for (const Unary &u : unary) {
-			if (p_name == u.name) {
-				if (n != 1) {
-					return fail(vformat(TTR("%s() takes 1 value."), p_name));
-				}
-				r_value = u.fn(a);
-				return true;
-			}
-		}
-		if (p_name == "noise") {
-			if (n < 1 || n > 2) {
-				return fail(TTR("noise() takes 1 or 2 values (x, seed)."));
-			}
-			r_value = StudioKimyaGraph::noise(n > 1 ? int(b) : 0, a);
-			return true;
-		}
-		const bool two = p_name == "atan2" || p_name == "pow" || p_name == "min" || p_name == "max" || p_name == "fmod" || p_name == "step";
-		const bool three = p_name == "clamp" || p_name == "lerp" || p_name == "smoothstep";
-		if (!two && !three) {
-			return fail(vformat(TTR("Unknown function \"%s\"."), p_name));
-		}
-		if (n != (two ? 2 : 3)) {
-			return fail(vformat(TTR("%s() takes %d values."), p_name, two ? 2 : 3));
-		}
-		if (p_name == "atan2") {
-			r_value = Math::atan2(a, b);
-		} else if (p_name == "pow") {
-			r_value = Math::pow(a, b);
-		} else if (p_name == "min") {
-			r_value = MIN(a, b);
-		} else if (p_name == "max") {
-			r_value = MAX(a, b);
-		} else if (p_name == "fmod") {
-			r_value = Math::fmod(a, b);
-		} else if (p_name == "step") {
-			r_value = b < a ? 0.0 : 1.0; // step(edge, x).
-		} else if (p_name == "clamp") {
-			r_value = CLAMP(a, b, c);
-		} else if (p_name == "lerp") {
-			r_value = a + (b - a) * c;
-		} else {
-			const double t = CLAMP((c - a) / (b - a), 0.0, 1.0); // smoothstep(from, to, x).
-			r_value = t * t * (3.0 - 2.0 * t);
-		}
-		return true;
-	}
-};
-
-bool StudioKimyaGraph::evaluate_expression(const String &p_expression, const HashMap<String, double> &p_vars, double &r_value, String &r_error) {
-	if (p_expression.length() > 1024) {
-		r_error = TTR("The expression is too long.");
-		return false;
-	}
-	KimyaExpressionParser parser;
-	parser.text = p_expression;
-	parser.vars = &p_vars;
-	double value = 0;
-	if (!parser.parse_expression(value)) {
-		r_error = parser.error;
-		return false;
-	}
-	if (parser.peek() != 0) {
-		r_error = vformat(TTR("Unexpected \"%s\"."), p_expression.substr(parser.pos));
-		return false;
-	}
-	if (Math::is_nan(value) || Math::is_inf(value)) {
-		r_error = TTR("The expression isn't a finite number here.");
-		return false;
-	}
-	r_value = value;
-	r_error = String();
-	return true;
-}
-
-static Variant _evaluate(const Dictionary &p_shot, const Dictionary &p_node, const String &p_param, double p_time, double p_fps, int p_depth);
+static Variant _evaluate(const Dictionary &p_node, const String &p_param, double p_time, double p_fps);
 
 static Vector3 _eval_vec3(const Dictionary &p_shot, const Dictionary &p_node, const String &p_param, double p_time, double p_fps, int p_depth, const Vector3 &p_default) {
-	return _to_vec3(_evaluate(p_shot, p_node, p_param, p_time, p_fps, p_depth), p_default);
-}
-
-static Vector3 _path_point(const Array &p_points, double p_u, bool p_smooth) {
-	Vector<Vector3> points;
-	for (int i = 0; i < p_points.size(); i++) {
-		points.push_back(_to_vec3(p_points[i], Vector3()));
-	}
-	if (points.size() == 1) {
-		return points[0];
-	}
-	const double segment = p_u * (points.size() - 1);
-	const int i = CLAMP(int(Math::floor(segment)), 0, points.size() - 2);
-	const real_t f = real_t(segment - i);
-	if (!p_smooth) {
-		return points[i].lerp(points[i + 1], f);
-	}
-	const Vector3 before = i > 0 ? points[i - 1] : points[i];
-	const Vector3 after = i + 2 < points.size() ? points[i + 2] : points[i + 1];
-	return points[i].cubic_interpolate(points[i + 1], before, after, f);
+	return _to_vec3(_evaluate(p_node, p_param, p_time, p_fps), p_default);
 }
 
 String StudioKimyaGraph::animation_at(const Dictionary &p_node, double p_time, double p_fps, double &r_elapsed) {
@@ -1474,7 +1122,7 @@ String StudioKimyaGraph::animation_at(const Dictionary &p_node, double p_time, d
 	return name;
 }
 
-static Variant _evaluate(const Dictionary &p_shot, const Dictionary &p_node, const String &p_param, double p_time, double p_fps, int p_depth) {
+static Variant _evaluate(const Dictionary &p_node, const String &p_param, double p_time, double p_fps) {
 	if (p_param == StudioKimyaGraph::ANIMATION_PARAM && String(p_node.get("type", String())) == "character") {
 		double elapsed = 0.0;
 		return StudioKimyaGraph::animation_at(p_node, p_time, p_fps, elapsed); // Before its first key the parameter, not that key.
@@ -1494,88 +1142,11 @@ static Variant _evaluate(const Dictionary &p_shot, const Dictionary &p_node, con
 	if (!_comps(value, v)) {
 		return value;
 	}
-	const Variant modifiers_value = p_node.get("modifiers", Variant());
-	const Array modifiers = modifiers_value.get_type() == Variant::ARRAY ? Array(modifiers_value) : Array();
-	for (int m = 0; m < modifiers.size(); m++) {
-		if (modifiers[m].get_type() != Variant::DICTIONARY) {
-			continue;
-		}
-		const Dictionary modifier = modifiers[m];
-		if (String(modifier.get("param", String())) != p_param || !bool(modifier.get("enabled", true))) {
-			continue;
-		}
-		const String type = modifier.get("type", String());
-		if (type == "shake") {
-			const double amplitude = modifier.get("amplitude", 0.05);
-			const double frequency = MAX(0.0, double(modifier.get("frequency", 8.0)));
-			const int seed = modifier.get("seed", 1);
-			for (int c = 0; c < v.size(); c++) {
-				v.write[c] += amplitude * StudioKimyaGraph::noise(seed, t * frequency, c);
-			}
-		} else if (type == "expression") {
-			HashMap<String, double> vars;
-			vars["t"] = t;
-			vars["fps"] = p_fps;
-			vars["frame"] = Math::floor(t * p_fps + 1e-6);
-			vars["duration"] = double(p_shot.get("duration", 5.0));
-			const int component = modifier.get("component", -1);
-			for (int c = 0; c < v.size(); c++) {
-				if (component >= 0 && c != component) {
-					continue;
-				}
-				vars["value"] = v[c];
-				vars["i"] = c;
-				double result = 0;
-				String error;
-				if (StudioKimyaGraph::evaluate_expression(modifier.get("expression", "value"), vars, result, error)) {
-					v.write[c] = result;
-				}
-			}
-		} else if (type == "path" && v.size() >= 3) {
-			const Variant points = modifier.get("points", Variant());
-			if (points.get_type() != Variant::ARRAY || Array(points).is_empty()) {
-				continue;
-			}
-			const double duration = MAX(double(modifier.get("duration", 2.0)), 1e-6);
-			double u = (t - double(modifier.get("start", 0.0))) / duration;
-			u = bool(modifier.get("loop", false)) ? u - Math::floor(u) : CLAMP(u, 0.0, 1.0);
-			const Vector3 point = _path_point(points, u, modifier.get("smooth", true));
-			const bool relative = modifier.get("relative", false);
-			for (int c = 0; c < 3; c++) {
-				v.write[c] = relative ? v[c] + point[c] : point[c];
-			}
-		} else if ((type == "follow" || type == "look_at") && v.size() >= 3 && p_depth < MAX_EVAL_DEPTH) {
-			// shortcut: targets are read from their own position parameter, not their world position under
-			// upstream Transforms; good while followed nodes sit at the top of their branch.
-			const Dictionary target = StudioKimyaGraph::find_node(p_shot, modifier.get("target", String()));
-			if (target.is_empty() || String(target.get("id", String())) == String(p_node.get("id", String()))) {
-				continue;
-			}
-			const Vector3 target_position = _eval_vec3(p_shot, target, "position", p_time, p_fps, p_depth + 1, Vector3());
-			if (type == "follow") {
-				const Vector3 position = target_position + _to_vec3(modifier.get("offset", Variant()), Vector3());
-				for (int c = 0; c < 3; c++) {
-					v.write[c] = position[c];
-				}
-				continue;
-			}
-			const Vector3 own = _eval_vec3(p_shot, p_node, "position", p_time, p_fps, p_depth + 1, Vector3());
-			const Vector3 direction = target_position - own;
-			if (direction.length() < 1e-5) {
-				continue;
-			}
-			const Vector3 up = Math::abs(direction.normalized().y) > 0.999 ? Vector3(0, 0, -1) : Vector3(0, 1, 0);
-			const Vector3 euler = Basis::looking_at(direction, up).get_euler();
-			for (int c = 0; c < 3; c++) {
-				v.write[c] = Math::rad_to_deg(euler[c]);
-			}
-		}
-	}
 	return _from_comps(v, value);
 }
 
 Variant StudioKimyaGraph::evaluate(const Dictionary &p_shot, const Dictionary &p_node, const String &p_param, double p_time, double p_fps) {
-	return _evaluate(p_shot, p_node, p_param, p_time, p_fps, 0);
+	return _evaluate(p_node, p_param, p_time, p_fps);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1926,7 +1497,7 @@ static Node3D *_build_node(const Dictionary &p_shot, const String &p_id, StudioK
 		Camera3D *camera = memnew(Camera3D);
 		camera->set_name("Camera");
 		holder->add_child(camera);
-		if (!r_build.camera) {
+		if (!r_build.camera && !StudioKimyaGraph::is_hidden(node)) { // A hidden camera isn't the render camera.
 			r_build.camera = camera;
 			r_build.camera_node = p_id;
 		}
@@ -1952,7 +1523,7 @@ static Node3D *_build_node(const Dictionary &p_shot, const String &p_id, StudioK
 		StudioKimyaVideoPlane *plane = memnew(StudioKimyaVideoPlane);
 		plane->set_name("Video");
 		holder->add_child(plane);
-		if (!plane->open(playable, params.get("shaded", false), params.get("chroma_key", false), params.get("billboard", "disabled")) && problem.is_empty()) {
+		if (!plane->open(playable, params.get("shaded", false), params.get("billboard", "disabled")) && problem.is_empty()) {
 			problem = vformat(TTR("%s can't be played."), playable);
 		}
 		if (!problem.is_empty()) {
@@ -2108,7 +1679,7 @@ static void _apply_video(Node3D *p_holder, const Dictionary &p_shot, const Dicti
 		}
 		plane->show_time(MAX(0.0, at));
 	}
-	plane->set_look(number("width_m"), number("opacity"), _to_color(StudioKimyaGraph::evaluate(p_shot, p_node, "chroma_color", p_time, p_fps), Color(0, 1, 0)), number("chroma_threshold"));
+	plane->set_look(number("width_m"), number("opacity"));
 }
 
 void StudioKimyaGraph::camera_pose(const Dictionary &p_shot, const Dictionary &p_node, double p_time, double p_fps, Transform3D &r_transform, real_t &r_fov) {
@@ -2139,6 +1710,20 @@ void StudioKimyaGraph::camera_pose(const Dictionary &p_shot, const Dictionary &p
 	r_fov = CLAMP(real_t(shot.fov), real_t(1.0), real_t(179.0));
 }
 
+// A node is hidden when it or any node it feeds is: a Node3D hides its subtree, and a CanvasLayer overlay is hidden by hand.
+static void _apply_hidden(Node3D *p_holder, const Dictionary &p_shot) {
+	bool hidden = false;
+	for (const Node *at = p_holder; at && !hidden; at = at->get_parent()) {
+		if (at->has_meta("kimya_node")) {
+			hidden = StudioKimyaGraph::is_hidden(StudioKimyaGraph::find_node(p_shot, at->get_meta("kimya_node")));
+		}
+	}
+	p_holder->set_visible(!hidden);
+	if (CanvasLayer *overlay = Object::cast_to<CanvasLayer>(p_holder->get_node_or_null(NodePath("Overlay")))) {
+		overlay->set_visible(!hidden);
+	}
+}
+
 void StudioKimyaGraph::apply(const Dictionary &p_shot, const Build &p_build, double p_time, double p_fps) {
 	for (const KeyValue<String, Vector<Node3D *>> &E : p_build.nodes) {
 		const Dictionary node = find_node(p_shot, E.key);
@@ -2151,6 +1736,7 @@ void StudioKimyaGraph::apply(const Dictionary &p_shot, const Build &p_build, dou
 		}
 		if (type == "image_overlay") { // Flat in the frame: no 3D transform.
 			for (Node3D *holder : E.value) {
+				_apply_hidden(holder, p_shot);
 				_apply_image_overlay(holder, p_shot, node, p_time, p_fps);
 			}
 			continue;
@@ -2170,6 +1756,7 @@ void StudioKimyaGraph::apply(const Dictionary &p_shot, const Build &p_build, dou
 			camera_pose(p_shot, node, p_time, p_fps, transform, fov);
 		}
 		for (Node3D *holder : E.value) {
+			_apply_hidden(holder, p_shot);
 			holder->set_transform(transform);
 			if (type == "transform") {
 				if (Node3D *pivot = Object::cast_to<Node3D>(holder->get_node_or_null(NodePath("Pivot")))) {
@@ -2240,25 +1827,6 @@ String StudioKimyaGraph::self_test() {
 	check(close_to(quantize_time(5.0 / 24.0, 24, 1), 5.0 / 24.0), "on ones keeps the time");
 	check(close_to(quantize_time(6.0 / 24.0, 24, 3), 6.0 / 24.0), "an exact step stays put");
 
-	check(noise(3, 1.37, 1) == noise(3, 1.37, 1) && noise(3, 1.37, 1) != noise(4, 1.37, 1), "noise is seeded and repeatable");
-	bool in_range = true;
-	for (int i = 0; i < 200; i++) {
-		in_range = in_range && Math::abs(noise(7, i * 0.173, i % 3)) <= 1.0;
-	}
-	check(in_range, "noise stays in -1..1");
-
-	HashMap<String, double> vars;
-	vars["t"] = 2.0;
-	vars["value"] = 1.5;
-	double result = 0;
-	String error;
-	check(evaluate_expression("2 + 3 * 4", vars, result, error) && close_to(result, 14.0), "precedence");
-	check(evaluate_expression("-2^2", vars, result, error) && close_to(result, -4.0), "power before minus");
-	check(evaluate_expression("max(1, t) ^ 2 + sin(0) + value", vars, result, error) && close_to(result, 5.5), "functions and variables");
-	check(evaluate_expression("clamp(t * 10, 0, 5)", vars, result, error) && close_to(result, 5.0), "clamp");
-	check(!evaluate_expression("OS.get_name()", vars, result, error), "no engine access");
-	check(!evaluate_expression("1 +", vars, result, error) && !evaluate_expression("1 / 0", vars, result, error), "errors");
-
 	// Handles left where the curve puts them change nothing; a dragged one bends the curve and mirrors.
 	Dictionary curved = default_node("transform", "transform_1");
 	set_key(curved, "energy", 0.0, 0.0, "smooth");
@@ -2286,16 +1854,6 @@ String StudioKimyaGraph::self_test() {
 	check(!connect_nodes(shot, "render_1", "merge_1", 3), "render has no output");
 	check(input_of(shot, "render_1", 0) == "merge_1", "input_of");
 
-	Dictionary shaky = default_node("asset", "asset_1");
-	Array modifiers;
-	Dictionary expression = default_modifier("expression", "position");
-	expression["expression"] = "value + t";
-	expression["component"] = 1;
-	modifiers.push_back(expression);
-	shaky["modifiers"] = modifiers;
-	shaky["animate_on_n"] = 2;
-	check(_to_vec3(evaluate(shot, shaky, "position", 0.54, 24), Vector3()).is_equal_approx(Vector3(0, 0.5, 0)), "modifiers use the quantized time");
-
 	Dictionary actor = default_node("character", "character_1");
 	set_key(actor, ANIMATION_PARAM, 1.0, "walk");
 	set_key(actor, ANIMATION_PARAM, 2.0, "attack");
@@ -2306,6 +1864,19 @@ String StudioKimyaGraph::self_test() {
 	second_key["restart_frame"] = false;
 	check(animation_at(actor, 2.5, 24, elapsed) == "attack" && close_to(elapsed, 1.5), "without a restart the frames run on");
 
+	// Hidden flag and renaming.
+	{
+		Dictionary hide_shot = default_shot("hide", "Hide");
+		Dictionary camera_node = find_node(hide_shot, "camera_1");
+		check(!is_hidden(camera_node), "nodes start visible");
+		camera_node["hidden"] = true;
+		check(is_hidden(camera_node), "hidden is read");
+		Dictionary render_node = find_node(hide_shot, "render_1");
+		render_node["hidden"] = true;
+		check(!is_hidden(render_node), "Render can't be hidden");
+		check(rename_node(hide_shot, "camera_1", "  Close Up ") && String(find_node(hide_shot, "camera_1")["name"]) == "Close Up", "rename trims");
+		check(!rename_node(hide_shot, "camera_1", "   ") && !rename_node(hide_shot, "missing", "X"), "rename refuses empty names and missing nodes");
+	}
 	// ImagePlane and ImageOverlay defaults and keyable parameters.
 	{
 		const Dictionary plane = default_node("image_plane", "image_plane_1");

@@ -44,7 +44,7 @@ class Label;
 class LineEdit;
 class OptionButton;
 class PanelContainer;
-class SpinBox;
+class StudioDragNumber;
 class PopupMenu;
 class PopupPanel;
 class CheckBox;
@@ -83,6 +83,12 @@ void style_delete_button(Button *p_button);
 // field has the keyboard, no dialog is open over the editor, and the focus isn't in another editor dock.
 void set_studio_root(const Control *p_root);
 bool space_plays(const Control *p_page);
+// Kimya Phase 9: whether Left / Right may step the playhead one frame: space_plays(), and the focus isn't in a control
+// that uses the arrow keys itself (a list, tree, slider, drop-down, tab bar or scroll bar).
+bool arrow_steps(const Control *p_page);
+// Kimya: stops every button and slider under p_root taking the keyboard (the blue outlines themselves are gone through
+// StudioTheme). Call it again on controls built later (an inspector rebuild).
+void strip_focus_rings(Control *p_root);
 } // namespace StudioUI
 
 // The installment folders "Initialize Installment" creates (shown in Database > Raw Assets).
@@ -164,8 +170,8 @@ class StudioEditorPlugin : public EditorPlugin {
 	// Kimya: the tab index is the page enum. Nodes and Timeline go first and Deliver last so the visible tabs
 	// read Nodes | Timeline | Sets | Characters | Assets | Deliver; game-only pages are hidden, not removed.
 	enum Page {
-		PAGE_NODES,
 		PAGE_TIMELINE,
+		PAGE_NODES,
 		PAGE_STORY, // Shown as "Sets".
 		PAGE_MAPS,
 		PAGE_EVENTS,
@@ -208,9 +214,9 @@ class StudioEditorPlugin : public EditorPlugin {
 	Button *initialize_button = nullptr;
 	HBoxContainer *kimya_output_box = nullptr;
 	OptionButton *kimya_preset_option = nullptr;
-	SpinBox *kimya_fps_spin = nullptr; // Playback FPS.
-	SpinBox *kimya_width_spin = nullptr;
-	SpinBox *kimya_height_spin = nullptr;
+	StudioDragNumber *kimya_fps_spin = nullptr; // Playback FPS.
+	StudioDragNumber *kimya_width_spin = nullptr;
+	StudioDragNumber *kimya_height_spin = nullptr;
 
 	// Assets page: the 3D Prop Maker.
 	StudioAssetsPage *assets_page = nullptr;
@@ -278,7 +284,8 @@ class StudioEditorPlugin : public EditorPlugin {
 	void _sfx_toggled(bool p_pressed);
 	void _apply_studio_docks();
 	void _apply_studio_chrome(); // Kimya
-	void _open_shot_from_timeline(const String &p_path, const String &p_clip_id); // Kimya
+	void _open_shot_from_timeline(const String &p_path, const String &p_clip_id, double p_time); // Kimya
+	void _send_media_to_nodes(const String &p_path); // Kimya
 	// Kimya: while Studio is shown, files dropped from the OS go to the Timeline or Nodes page under the mouse;
 	// anywhere else they reach the editor's own handler, which is held here meanwhile.
 	Vector<Callable> editor_drop_handlers;

@@ -49,7 +49,7 @@ Outputs: game cutscenes `.ogv` (Theora + Vorbis), 1920x1080, 12 fps; music video
 
 ## Tabs
 
-**Nodes | Timeline | Sets | Characters | Assets | Deliver.** The Studio opens on Nodes.
+**Timeline | Nodes | Sets | Characters | Assets | Deliver.** The Studio opens on Timeline.
 
 | Tab | Page | Phase |
 |---|---|---|
@@ -66,7 +66,7 @@ Outputs: game cutscenes `.ogv` (Theora + Vorbis), 1920x1080, 12 fps; music video
 
 ## Render pipeline (verified in Phase 0)
 
-- **Bake:** a shot is baked to a plain `.tscn`. Its AnimationPlayer has one key per output frame for every animated value, with NEAREST interpolation and continuous update. Modifiers and animate-on-Ns are applied while baking (on Ns = hold each value for N output frames).
+- **Bake:** a shot is baked to a plain `.tscn`. Its AnimationPlayer has one key per output frame for every animated value, with NEAREST interpolation and continuous update. Animate-on-Ns is applied while baking (on Ns = hold each value for N output frames).
 - **Driver:** the baked scene's root script pauses the animation and seeks it to `frame / fps` each frame.
 - **Render:** a child Godot process runs Movie Maker on the baked scene with `--fixed-fps <fps> --quit-after <frames>`, at the output size.
   - `.ogv`: written directly by the engine's Theora writer.
@@ -101,8 +101,7 @@ Outputs: game cutscenes `.ogv` (Theora + Vorbis), 1920x1080, 12 fps; music video
 			"position": [40, 40],
 			"animate_on_n": 1,
 			"params": { "position": [0, 1.6, 6], "rotation_deg": [0, 0, 0], "fov": 40.0, "moves": [] },
-			"keyframes": { "position": [ { "t": 0.0, "v": [0, 1.6, 6], "interp": "smooth" }, { "t": 2.5, "v": [2, 1.6, 4], "interp": "smooth" } ] },
-			"modifiers": [ { "type": "shake", "param": "rotation_deg", "enabled": true, "amplitude": 0.4, "frequency": 8.0, "seed": 1 } ]
+			"keyframes": { "position": [ { "t": 0.0, "v": [0, 1.6, 6], "interp": "smooth" }, { "t": 2.5, "v": [2, 1.6, 4], "interp": "smooth" } ] }
 		}
 	],
 	"connections": [ { "from": "camera_1", "to": "merge_1", "to_port": 0 } ]
@@ -110,11 +109,12 @@ Outputs: game cutscenes `.ogv` (Theora + Vorbis), 1920x1080, 12 fps; music video
 ```
 
 - `position` (node level) is the node's place on the graph canvas in pixels; the 3D position is `params.position`.
-- `animate_on_n`: 1 to 12. Above 1 the node's time is held: `t_eval = floor(t * fps / N) * N / fps`, applied before its curves and modifiers.
+- `hidden` (Phase 9): bool, default false; a hidden node is left out of the viewer and renders.
+- `animate_on_n`: 1 to 12. Above 1 the node's time is held: `t_eval = floor(t * fps / N) * N / fps`, applied before its curves.
 - Values stay in JSON form: numbers, bools, strings, and number arrays (`[x, y, z]`, colours `[r, g, b, a]`). Missing keys take the type's defaults; unknown keys are kept.
 - **Keyframes** are in seconds: `keyframes.<param>` = `[{t, v, interp}]` sorted by `t`. `interp` is the segment leaving that key: `linear`, `smooth` (cubic Hermite, Catmull-Rom tangents from the neighbouring keys; the first and last keys ease) or `stepped` (held to the next key). Before the first key and after the last the value holds. Keys closer than 0.5 ms are the same key. Only number and vector / colour parameters are keyable (`tile_column`, `tile_row`, `pixel_size` rebuild instead).
 - **Connections**: one output per node (port 0), inputs `to_port` 0..n-1; one connection per input; loops are refused.
-- **Evaluation** is a pure function of the time (never summed deltas): quantize the time, sample the curve (or take the static value), then apply the modifiers that name that `param`, in order.
+- **Evaluation** is a pure function of the time (never summed deltas): quantize the time, sample the curve (or take the static value).
 
 ### Node types
 
@@ -131,25 +131,17 @@ Outputs: game cutscenes `.ogv` (Theora + Vorbis), 1920x1080, 12 fps; music video
 | `image_overlay` | 0 | see ImagePlane and ImageOverlay | A flat picture in the frame |
 | `render` | 1 | | The output: its upstream tree is the shot's scene. The first Camera upstream is the render camera |
 
-### Modifiers (`modifiers`, applied in order)
+### Removed: modifiers and chroma key
 
-| `type` | Fields | Does |
-|---|---|---|
-| `shake` | `amplitude`, `frequency` (noise cells per second), `seed` | Adds seeded value noise (-1..1 per component) |
-| `follow` | `target`, `offset` | `param` = the target's `position` + `offset` |
-| `look_at` | `target` | `param` (usually `rotation_deg`) turns -Z toward the target |
-| `path` | `points` (`[[x, y, z], ...]`), `start`, `duration`, `smooth`, `loop`, `relative` | Moves along the points (Catmull-Rom when `smooth`); `relative` adds to the value |
-| `expression` | `expression`, `component` (-1 all) | A safe math expression (numbers, `+ - * / % ^`, `t frame fps duration value i pi tau`, `sin cos tan asin acos atan abs floor ceil round sqrt exp log sign frac atan2 pow min max fmod step clamp lerp smoothstep noise`). No objects, files or engine calls; an error or a non-finite result leaves the value alone |
-
-- Every modifier also has `param` and `enabled`. Follow / Look-at read the target's own `position` parameter (not its world position under Transforms) and stop after 8 nested targets.
+Node modifiers (shake, follow, look-at, path, expression), the Text3D follower delay and VideoPlane chroma keying no longer exist. Older shots still load: `StudioKimyaGraph` drops a node's `modifiers` array and a video plane's `chroma_*` params and keys, so the next save removes them (no backup is written).
 
 ### Nodes page
 
 **Layout** (viewport first):
 
 - Toolbar: Shot (res://shots), **+ New Shot** (a Camera and a Sun into a Merge into a Render), **Duration (s)**, **+ Add Node** (a new source joins the first free Merge input; **Lights** has Directional, Omni and Spot), **Import...**, **Auto Key**. Save with Save All / Ctrl+S (the tab shows `*`); gizmo modes are the V / M / R / E keys. Switching shots with unsaved edits asks for Save All first.
-- The panels are sub-windows (see "Panels and layout"). Default: left 72% holds the Viewer (44% of the height), the Timeline / Tracks strip (20%) and the Node Graph (36%); right 28% holds the Stage Outliner (28%) over the Node Inspector. Curves starts hidden and opens floating over the graph's right half.
-- The Viewer shows the output's aspect, with the **Camera View / Free Roam** button. Node title bars are coloured by type.
+- The panels are sub-windows (see "Panels and layout"). Default: left 72% holds the Viewer (54% of the height) over the Node Graph (28% wide) beside **Keyframes** (44% wide); right 28% holds the Stage Outliner (28%) over the Node Inspector.
+- The Viewer shows the output's aspect, edge to edge (**Tab**, or **Cam** in the margin, switches Camera View and Free Roam). Node title bars are coloured by type.
 
 **Camera preview**
 
@@ -157,14 +149,19 @@ Outputs: game cutscenes `.ogv` (Theora + Vorbis), 1920x1080, 12 fps; music video
 - Camera View looks through the render camera's position, rotation, FOV and moves, including upstream Transforms. With no camera wired to Render it uses the selected camera, else the first one in the shot.
 - Free Roam is the orbit / fly view (hold the right button: look and W A S D, Q / E). Every Camera node is drawn as a camera body and a 2 m view frustum (the selected one yellow) and can be moved with the gizmo, wired or not. The gizmo is hidden on the camera being looked through.
 - A new Camera node is at (0, 1.5, 6), pitched down to aim at (0, 0, 0).
-- A selected node with 2 or more position keys shows its motion path as a dotted line, with a cross at each key. The path is the curve without modifiers, in the parent's current space.
+- A selected node with 2 or more position keys shows its motion path as a dotted line, with a cross at each key. The path is the curve, in the parent's current space.
 
-**Timeline**
+**Keyframes panel**
 
-- Header row: Play / Pause (loops), Stop, the frame / seconds / fps readout, **+Pos +Rot +Scl +All** (key the selection here), **<Key Key>** (previous / next key), **Auto** (Auto Key), **Tracks**, **Curves**, **Hide Graph**. The shown time is always a whole frame at the project fps.
-- Ruler with frame ticks, frame numbers and one grid line per second; drag to move the playhead.
-- The selected node's row shows one diamond per key time (all its parameters together). Click selects and jumps there, drag retimes (snapped to frames; it can't land on another key of the same parameter), right-click or Delete / Backspace removes.
-- **Tracks**: one row per node with keys, enabled modifiers or camera moves (4 shown, the wheel scrolls). Keys are diamonds; modifiers and camera moves are bars over their time span (Path and moves: start to end; the others: the whole shot). The tooltip lists key times. Click a row to select its node.
+One window (`studio_kimya_keyframes.{h,cpp}`, `StudioKimyaKeyframes`) holds the dope sheet and the curve editor. They share one time ruler, one playhead, one horizontal view (start time and pixels per second) and one key selection, so switching modes loses nothing.
+
+- Toolbar (drawn symbols; tooltips name them): **Dope Sheet** / **Curves**, Play, Stop, Key Position / Rotation / Scale / all three, Previous / Next Keyframe, Auto Key, show all animated nodes (off: the selected one), show / hide the node graph; in Curves also the parameter, component, key time, interpolation and Align Handles; then Delete Selected Keys and the timecode (current frame and seconds bright, the shot's totals dimmed).
+- **Dope Sheet:** a summary row per node with keys or camera moves (camera moves are bars), and one row per keyed parameter under it (the triangle folds them). A summary diamond stands for every key of that node at that time. Clicking a diamond selects it, selects its node and moves the playhead there.
+- **Curves:** one parameter of the selected node, one line per component. The primary selected key shows its handles. Selected keys that aren't shown stay selected ("N selected (M not shown)"), and Delete, drag and copy act on them too.
+- **Selection:** drag on empty space for a box (Shift adds); Shift+click toggles a key. A click on empty space moves the playhead and clears the selection.
+- **Retiming:** dragging a selected key moves the whole selection in whole frames; the move is refused if any key would leave the shot or land on a key that stays. In Curves the pointer's height also changes the value of the shown curve's selected keys.
+- **Navigation:** right, middle or Space+left drag pans in two directions. The wheel (with or without Ctrl) zooms time at the cursor; Shift+wheel zooms values in Curves and scrolls rows in the dope sheet. **Home** fits every key in the shot. Until you zoom or pan, the shot fills the width. Space over the panel plays when released, unless it was used to pan.
+- **Key clipboard:** Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+D with the panel focused act on keys. Paste puts the earliest key at the playhead, replacing keys already at those times, and is refused if a key would land past the end; keys copied from one node paste onto the selected node's matching parameters. Duplicate puts the copy one frame after the selection.
 
 **Editing keys and menu**
 
@@ -173,24 +170,20 @@ Outputs: game cutscenes `.ogv` (Theora + Vorbis), 1920x1080, 12 fps; music video
 | Tab | Camera View / Free Roam |
 | F | Fullscreen Scene Preview (also on Timeline); F or Esc leaves |
 | G | Frame the selection |
-| Delete, Backspace | Delete the selected nodes and their wires (on the timeline or curve editor: the selected key) |
-| Ctrl+D | Duplicate |
+| Delete, Backspace | Delete the selected nodes and their wires (with the Keyframes panel focused: the selected keys) |
+| Ctrl+D | Duplicate (nodes, or keys when the Keyframes panel is focused) |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / Cut / Paste |
 | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y | Undo / Redo |
 
 - They are ignored while a text or numeric field has the focus; all but Tab are also left to other editor docks while one of those has the focus.
-- Copies keep parameters, keys, curves, modifiers and the wires between the copied nodes; they get new IDs, sit (40, 40) down and right, and Follow / Look-at / balloon targets that were copied too point at the copies. External wires are not copied. The clipboard survives switching shots.
+- Copy, paste and duplicate work on one or several nodes selected in the graph or the Stage Outliner (Ctrl / Shift click). Copies keep parameters, keys, curves, the hidden flag and the wires between the copied nodes; they get new IDs, sit (40, 40) down and right and end up selected, and balloon targets that were copied too point at the copies. External wires are not copied. The unique Render node is skipped while the shot has one. One undo step. The clipboard survives switching shots.
 - Right-clicking a node, empty graph space or an outliner entry: Add Node, Duplicate, Cut, Copy, Paste, Disconnect Wires, Delete.
 - Undo is the page's own: up to 100 whole-shot snapshots, one per edit (a drag is one step). Loading or creating a shot clears it.
 
 **Editing values**
 
 - Editing a keyable value keys it at the current time when Auto Key is on or the value already has keys; otherwise it sets the static value. The gizmo writes the selected node's `position` / `rotation_deg` / `scale` the same way (position converted into its parent's space).
-- Curves: pick a parameter and component.
-  - Click a key to select it and jump there; **Shift** click adds or removes it. Drag on empty space draws a selection box (Shift adds); a click there moves the playhead.
-  - Dragging a selected key moves every selected key by the same time (snapped to frames) and value. The move is refused in time if any would land on an unselected key or leave the shot. Delete / Backspace removes all selected keys in one undo step.
-  - Wheel zooms time around the cursor, Shift or Ctrl + wheel zooms values, middle-drag pans. The view resets when the node or parameter changes.
-  - The time, interpolation and handle controls act on the primary (last clicked) key; typing a time moves only that key.
+- Curve editing: see "Keyframes panel" above. The time field moves the primary key alone; interpolation applies to every selected key.
 - In debug builds the Studio runs `StudioKimyaGraph::self_test()` at start and prints any failure.
 
 ## Phase 5
@@ -223,7 +216,6 @@ Node type `video_plane` (0 inputs, one output): a video on a quad, wired into Me
 | `opacity` | 1 | |
 | `billboard` | `disabled` | `disabled`, `enabled`, `fixed_y` |
 | `shaded` | true | **Affected by Lights & Shadows**: on, scene lights fall on the plane and it casts and receives shadows; off, the video shows its own colours and casts none. Shots saved before this keep their stored `false` |
-| `chroma_key`, `chroma_color`, `chroma_threshold` | false, green, 0.4 | Keys a colour out |
 | `position`, `rotation_deg`, `scale` | (0, 1.5, 0), 0, 1 | As other objects |
 
 - Video time = `in_offset_sec + (t - start_time_sec) * speed`, a function of the shot time alone (nothing plays on its own; the frame is decoded or seeked). The video's sound is not played.
@@ -234,7 +226,7 @@ Node type `video_plane` (0 inputs, one output): a video on a quad, wired into Me
 
 - A key may hold `in_handle` and `out_handle`, offsets `[dt, dv]` from the key, and `broken` (bool). A vector key's handle is an array with one pair or `null` per component. All optional: old files are unchanged.
 - Handles apply to `smooth` segments. With neither handle the segment is the Catmull-Rom Hermite as before; a missing side is that tangent as a handle (a third of the segment long), so the first drag doesn't jump. `dt` is clamped inside the segment, so time never runs backwards.
-- Curve editor: the selected key shows both handles. Dragging a tip shapes the curve and turns the segment smooth; the other side keeps the same slope. **Shift** drag moves one side alone and marks the key broken until **Align Handles**.
+- Curves mode: the primary selected key shows both handles. Dragging a tip shapes the curve and turns the segment smooth; the other side keeps the same slope. **Shift** drag moves one side alone and marks the key broken until **Align Handles**.
 - Changing a key's value (inspector, gizmo, Auto Key) keeps its handles.
 
 ## Timeline page (Phase 5)
@@ -275,7 +267,7 @@ Schema 1 and the single clip row described here were replaced in Phase 8B (see "
 
 ### VideoPlane inspector and trim dialog
 
-- Inspector: **Choose Video...**, **Trim and Configure Video...**, a start / end / length summary, then **Timing and Playback** (speed, loop), **3D Plane and Framing** (width, billboard, position, rotation, scale) and **Appearance** (opacity, Affected by Lights & Shadows, chroma key). The file format is unchanged.
+- Inspector: **Choose Video...**, **Trim and Configure Video...**, a start / end / length summary, then **Timing and Playback** (speed, loop), **3D Plane and Framing** (width, billboard, position, rotation, scale) and **Appearance** (opacity, Affected by Lights & Shadows).
 - Dialog: preview with Play / Pause and a scrubber; a bar of the whole video with a draggable **Start Marker** (`in_offset_sec`) and the shaded **Shot Span**, `(duration - start_time_sec) * speed`; then every setting in the same groups (billboard: Off, Y-Axis, Full). Edits apply at once and undo like inspector edits.
 
 ### Picking and tool keys (Nodes)
@@ -338,7 +330,7 @@ A Character node's `animation` can change over a shot. `params.animation` stays 
 - It is the only keyed value that is a string. `interp` is always `stepped`. `restart_frame` (default true) starts the frames over at that key; off, they run on from the last key that restarted them (or the shot's start).
 - `StudioKimyaGraph::animation_at()` is the one place that reads it: the last key at or before the node's quantized time (Animate on Ns), and the seconds since the restart, which drive `StudioScene3D::character_frame`. A held `frame` (0+) uses the keyed animation's cells.
 - Inspector: the diamond beside **Animation**; choosing an animation keys it when Auto Key is on or keys exist. At a key, **Restart frames at this key**.
-- The keys show on the Nodes timeline (with their names) and in the curve drawer as **Animation**, where they move in time and can be deleted.
+- The keys show in the dope sheet (with their names) and in the Keyframes panel as **Animation**, where they move in time and can be deleted.
 
 ### Deliver controls
 
@@ -355,26 +347,45 @@ A Character node's `animation` can change over a shot. `params.animation` stays 
 The project bar's "Output:" label is now **Playback FPS:**, with a 1 to 120 box before the preset menu. It and the size save to `res://data/kimya_project.json` at once, keeping the preset and format; choosing a preset sets its own fps. Nodes and Timeline update immediately. Keyframes are in seconds, so fps changes smoothness and frame numbers, not speed.
 
 ### Multi-track Timeline
-`res://data/kimya_timeline.json`, schema 2:
+`res://data/kimya_timeline.json`, schema 3:
 
 ```json
 {
-	"schema_version": 2,
-	"bpm": 120.0,
-	"snap_to_beats": true,
-	"beat_markers": [0.0, 0.5],
-	"tracks": [ { "id": "v1", "type": "video", "name": "V1", "mute": false, "solo": false },
-		{ "id": "a1", "type": "audio", "name": "Music", "mute": false, "solo": false } ],
-	"clips": [ { "id": "clip_1", "track": "v1", "kind": "shot", "path": "res://shots/kv_shot_01.json", "start_sec": 0.0, "in_sec": 0.0, "out_sec": 5.0 } ]
+	"schema_version": 3, "snapping": true, "snap_to_beats": true, "bpm": 120.0, "beat_markers": [0.0, 0.5],
+	"tracks": [ { "id": "v1", "type": "video", "name": "V1", "mute": false, "solo": false, "lock": false } ],
+	"clips": [
+		{ "id": "clip_1", "track": "v1", "kind": "video", "path": "res://assets/imported/media/a.mp4",
+			"start_sec": 0.0, "in_sec": 0.0, "out_sec": 8.0, "source_sec": 8.0, "link_id": "link_1",
+			"transform": { "on": true, "zoom_x": 1, "zoom_y": 1, "zoom_link": true, "pos_x": 0, "pos_y": 0, "rotation": 0,
+				"anchor_x": 0, "anchor_y": 0, "pitch": 0, "yaw": 0, "flip_h": false, "flip_v": false },
+			"crop": { "on": true, "left": 0, "right": 0, "top": 0, "bottom": 0, "softness": 0, "retain": false },
+			"keys": { "zoom_x": [ { "t": 0.0, "v": 1.0, "interp": "linear" } ] } },
+		{ "id": "clip_2", "track": "a1", "kind": "audio", "path": "res://assets/audio/a_x.wav", "start_sec": 0.0,
+			"in_sec": 0.0, "out_sec": 8.0, "link_id": "link_1", "volume_on": true, "volume_db": 0.0, "pan_on": true, "pan": 0.0 }
+	]
 }
 ```
 
-- `kind` is `shot`, `video` (video tracks) or `audio` (audio tracks); `source_sec` is a media file's length. Clips on a track never overlap; gaps are allowed and are black.
-- A schema 1 file is read onto V1 (in order) and a "Music" track; the first save keeps the old file as `res://data/kimya_timeline.v1.bak.json`.
-- Video tracks are listed top first: the first audible one with a clip is the picture. Mute wins over Solo; Solo silences or hides the other tracks of the same type.
-- Track headers: name (double-click renames), **M**, **S**. **+ Video Track** (added on top), **+ Audio Track**. Only an empty track can be deleted, and one of each type stays. The wheel over the headers scrolls the tracks.
-- Drag a clip along its track or to another of the same type; drag either edge to trim. Edges snap to clips, the playhead, beats, else whole frames. A drop, trim, paste or add over a clip overwrites what it covers (trim or split).
-- Right-click: Add Shot, New Shot Clip, Add Audio, Split, Cut, Copy, Paste, Duplicate, Delete, Extract Audio (video clips), tracks. Keys: Space, M, Delete, S / Ctrl+B, Ctrl+C / X / V / D, undo and redo.
+- `kind` is `shot`, `video`, `image` (video tracks) or `audio` (audio tracks). `source_sec` is a media file's length. Clips on a track never overlap.
+- Keyframe times are the clip's **source time**, so trims and splits don't move them.
+- Migration: schema 1 goes onto V1 and a "Music" track; a schema 2 linear `volume` becomes `20*log10(v)` dB (0 becomes -100); Transform and Cropping default to identity. The first save keeps the old file as `kimya_timeline.v1.bak.json` or `.v2.bak.json`.
+
+**Editing**
+
+- Track headers: name (double-click renames), **M**ute, **S**olo, **L**ock. A locked track's clips ignore clicks and edits.
+- **A** selection tool, **B** blade, **Ctrl+B** split at the playhead, **S** snapping, **M** marker. Space, Delete, Ctrl+C / X / V / D, undo and redo.
+- Shift+click adds or removes; drag on empty space draws a box. Move, delete, copy and duplicate act on the whole selection. Drag either edge to trim; a drop or paste over a clip overwrites it.
+- **Linked clips** (`link_id`, chain badge): with the toolbar Link on, they select, move, trim, split and delete together. A partner whose edge differs (J / L cut) isn't trimmed with it. Right-click **Link** / **Unlink**. An edit that reaches a locked track is refused.
+- **Import** (OS drop or **+ Add Media...**): video and audio are copied to `res://assets/imported/media/`, images to `res://assets/imported/`. A video with sound also places its extracted WAV on a free audio track, linked (the editor waits for FFmpeg). Images start at 5 s and trim freely.
+- **Beats** (the ruler's left label) opens BPM, Make Beat Grid, Clear Markers and Snap to Beats.
+- Right-click a video or image clip: **Send to Nodes Shot...** makes a shot with a VideoPlane or ImagePlane showing it. Double-click a shot clip opens it in Nodes at the playhead's frame.
+
+**Clip inspector** (`studio_kimya_clip_inspector.{h,cpp}`): collapsible sections with an on/off box; each animatable row has a keyframe diamond and reset.
+
+- Picture clips (shot, video, image): **Transform** (Zoom X/Y with link, Position, Rotation, Anchor, Pitch, Yaw, Flip H/V) and **Cropping** (Left, Right, Top, Bottom, Softness, Retain Image Position).
+- Audio clips: **Volume** (-100 to +30 dB) and **Pan** (-1 left to +1 right).
+
+**Picture** (`studio_kimya_compositor.{h,cpp}`): the Timeline preview and Deliver use the same compositor. Video tracks are drawn bottom up (the top listed is in front); black shows where nothing covers. Each source is fitted to the output; Position and Anchor are output pixels with y up, Rotation is degrees counter-clockwise, Pitch and Yaw are radians (-1.5 to 1.5) with perspective, Cropping and Softness are source pixels (a shot's source is the output size). **Retain Image Position** keeps the crop window fixed in the frame while the picture moves behind it. Mute wins over Solo.
 
 ### Shots from the Timeline
 - **+ New Shot Clip** writes `res://shots/<id>.json` (Camera, Sun, Merge, Render) and places it on the selected video track.
@@ -387,25 +398,25 @@ The project bar's "Output:" label is now **Playback FPS:**, with a 1 to 120 box 
 - **Extract Audio** (video clip) and **Add Audio to Timeline** (VideoPlane inspector) write `res://assets/audio/<name>_<hash>.wav` with FFmpeg (the editor waits) and put it on an audio track with room.
 
 ### Deliver
-The full timeline renders up to the last video-track clip: gaps black, video clips from their converted `.ogv` (converted before the render can start). Audible audio clips are each delayed to their start and mixed (`amix`, not normalised). Single Shot stays silent.
+The full timeline renders up to the last video-track clip: gaps black, video clips from their converted `.ogv` (converted before the render can start). Audible audio clips are each delayed to their start and mixed (`amix`, not normalised), with their dB volume and pan; keyed values become FFmpeg expressions of time. Picture frames come from the compositor, so Transform and Cropping match the preview. Single Shot stays silent.
 
 ## Phase 8C
 
 ### Panels and layout
-`studio_kimya_dock.{h,cpp}` (`StudioKimyaDock`, a canvas of `StudioKimyaWindow`s). Nodes windows: `viewport`, `timeline`, `graph`, `outliner`, `inspector`, `curves`. Timeline windows: `preview`, `inspector`, `tracks`. The toolbars stay fixed above.
+`studio_kimya_dock.{h,cpp}` (`StudioKimyaDock`, a canvas of `StudioKimyaWindow`s). Nodes windows: `viewport`, `graph`, `keyframes`, `outliner`, `inspector`. Timeline windows: `preview`, `inspector`, `tracks`. The toolbars stay fixed above.
 
-- Each window has a header (drag to move, double-click to maximize), a shade button, a maximize / restore button and 8 resize handles. Clicking raises it; the focused one has a 2 px blue border.
+- Each window has an 8 px grip bar (drag to move, double-click to maximize; the panel's name is its tooltip) and 8 resize handles. The shade and maximize buttons appear only while the pointer is over the top of the window. Clicking raises it; there is one flat neutral border, focused or not. The Viewer window is flush: its content runs to the 1 px frame and a transparent edge overlay keeps the resize handles.
 - A dragged or resized edge within 12 px of another window's edge (side by side or about to be) or of the workspace edge snaps to it, with a guide line. Windows may still overlap when moved past that range; resizing one never moves another.
-- **Curves** and **Hide Graph** hide or show those windows. **Reset Layout** (Studio menu) restores both pages.
+- The Keyframes panel's graph button hides or shows the Node Graph window. **Reset Layout** (Studio menu) restores both pages.
 
-`res://data/kimya_layout.json`, written when a drag ends and on every toggle. `rect` is `[x, y, width, height]` as fractions of the workspace; windows are listed bottom to top. Schema 1 (the split-and-tab dock) is ignored.
+`res://data/kimya_layout.json`, written when a drag ends and on every toggle. `rect` is `[x, y, width, height]` as fractions of the workspace; windows are listed bottom to top. Schema 1 (the split-and-tab dock) is ignored. Schema 3 merged the Nodes timeline and curves windows: a page saved with a window that no longer exists falls back to its defaults, and other pages keep their arrangement.
 
 ```json
 {
-	"schema_version": 2,
+	"schema_version": 3,
 	"pages": {
 		"nodes": {
-			"windows": [ { "id": "viewport", "rect": [0, 0, 0.72, 0.44], "collapsed": false, "maximized": false, "hidden": false } ]
+			"windows": [ { "id": "viewport", "rect": [0, 0, 0.72, 0.54], "collapsed": false, "maximized": false, "hidden": false } ]
 		}
 	}
 }
@@ -493,6 +504,59 @@ Node type `image_overlay` (0 inputs, one output): a flat picture drawn inside th
 
 - `.png`, `.jpg`, `.jpeg` or `.webp` dropped on the Nodes viewport or graph are copied to `res://assets/imported/` (a file already in the project is used in place, an identical copy is reused), become an ImagePlane sized to the picture's shape (longest side 4 m), and join the first open Merge input. Videos still make a VideoPlane (`res://assets/imported/media/`) and `.glb` an Asset node. An Asset node's `source` may still be an image.
 - Code: `StudioKimyaNodesPage::drop_files`, `StudioKimyaProject::import_media` (new `p_subfolder` argument) and `is_image_file`.
+
+## Phase 9
+
+### Audio clip volume and pan
+
+- Audio clips in `res://data/kimya_timeline.json` (schema stays 2) gain two keys: `volume` (0.0 to 2.0, default 1.0, 1 = as recorded) and `pan` (-1.0 left to +1.0 right, default 0.0). Older files read as the defaults; unknown keys are kept; split and duplicate copy them. Other clip kinds don't store them.
+
+```json
+{ "id": "clip_3", "track": "a1", "kind": "audio", "path": "res://music/song.wav", "start_sec": 0.0, "in_sec": 0.0, "out_sec": 30.0, "volume": 0.8, "pan": -0.25 }
+```
+
+- **Timeline inspector** (Clip / Track Inspector): with an audio clip selected, **Volume** and **Pan** show as a slider and a number box each, and **Reset Volume and Pan**. Each edit is an undo step like any other timeline edit.
+- **Preview** (Timeline, and the Nodes shot preview, which share `StudioKimyaMixer`): the player's volume is `linear_to_db(volume)`; a panned clip gets its own runtime audio bus with an `AudioEffectPanner`, removed by `forget()` and when the mixer leaves the tree. Changes are heard while playing.
+- **Deliver:** each clip's filter chain is `aresample, aformat, [volume=V,] [pan=stereo|c0=L*c0|c1=R*c1,] adelay`, the volume and pan parts only when they aren't the defaults (so older renders are unchanged). The pan law in the render is a linear balance (L = min(1, 1 - pan), R = min(1, 1 + pan)); the preview uses Godot's own panner, so the two can differ slightly.
+
+### Left / Right: one frame
+
+- **Left Arrow** and **Right Arrow** step the playhead exactly one frame at the playback FPS (`round(t * fps) +- 1`), inside the shot (Nodes) or the timeline (Timeline). Held keys repeat; they also step while playing.
+- They do nothing (and aren't consumed) while a `LineEdit`, `TextEdit`, `SpinBox`, `CodeEdit` or inline rename box has the keyboard, while focus is in a list, tree, slider, drop-down, tab bar or scroll bar, while a dialog is open or the page isn't shown, while the Nodes camera is flying, or with Ctrl, Shift, Alt or Meta held. `StudioUI::arrow_steps()` (`studio_editor_plugin.{h,cpp}`) is the guard.
+
+### Hide a node
+
+- Shot nodes get a node-level `"hidden"` (bool, default false; next to `animate_on_n`, not in `params`). The Render node can't be hidden.
+
+```json
+{ "id": "light_2", "type": "light", "name": "Rim", "hidden": true, "animate_on_n": 1, "params": { } }
+```
+
+- **Double-click a node's card body** in the Node Graph to hide it; double-click again to show it. It is an undo step. The Inspector's **Hidden** box does the same.
+- A hidden node, and everything wired into it, is left out of the Nodes viewer, the Timeline preview and Deliver renders (`StudioKimyaGraph::apply` hides the holder and any overlay layer). A hidden Camera is not chosen as the render camera, so the next Camera is used. Hidden nodes can't be clicked, box-selected or moved with the gizmo, and their wireframes aren't drawn.
+- The card is dimmed with a "[hidden]" mark in its title, and the Stage Outliner row is greyed with "[hidden]".
+- Nodes have no sound of their own (a VideoPlane is silent), so hiding is visual.
+
+### Marquee and multi-select (Nodes viewer)
+
+- **Left-drag across the viewer** (starting off the gizmo, 4 px or more) draws a box and selects every visible object whose bounds' centre falls inside it on screen (a Camera or Light by its drawn body; overlays, Merge, Render and hidden nodes are skipped). Without Shift it replaces the selection (an empty box clears it); with **Shift** it adds. **Shift+click** toggles one object. A plain click still selects one.
+- The selection is the Node Graph's own, so Ctrl+D, copy, cut, delete and the outliner highlight act on all of it. The gizmo sits on the last selected object; **Move, Rotate and Scale** apply the same change to the others through the usual value rules (Auto Key, keys, undo): the same world offset, the same Euler step in place (not about a shared centre), the same scale ratio. Nodes without `scale` (lights, cameras) skip scaling.
+- Code: `StudioKimyaNodesPage::_viewport_input`, `_marquee_select`, `_toggle_selected`, `gizmo_set_state`; `StudioPropViewport::project_point`.
+
+### Rename
+
+- Any node: right-click > **Rename...**, double-click its Stage Outliner row, double-click its Node Graph **title bar**, or edit **Name** in the Node Inspector. The name (trimmed, not empty) changes at once in the outliner, the inspector and the graph card; IDs, wires and balloon targets don't change. One undo step. Code: `StudioKimyaGraph::rename_node`.
+- The card body double-click is Hide; the title bar double-click is Rename.
+
+### Studio theme, focus and fonts
+
+- `studio_theme.{h,cpp}`: `StudioTheme::apply` gives the Studio root one Theme with an empty `focus` style for buttons, toggles, drop-downs, lists, trees, tab bars, sliders, pickers, the graph and its nodes, so no blue focus border shows. Text fields keep a neutral grey focus edge. `StudioUI::strip_focus_rings` keeps buttons and sliders from taking keyboard focus.
+- `StudioFocusRelease`: Enter or Esc releases a `LineEdit`; Esc releases a `TextEdit`. Left / Right then step frames again.
+- Font tiers (times EDSCALE): section headers 13.5 px bold #F2F4F8; row labels and tabs 12 px #B4BAC6; values, timecodes and ruler ticks 12 px monospace #E6EAF0; metadata, IDs and hints 10.5 px #788091. Helpers: `make_header`, `make_value`, `make_meta`.
+
+### Number boxes
+
+`studio_drag_number.{h,cpp}` (`StudioDragNumber`, a `Range`) replaces `SpinBox` on every visible Studio tab: a flat dark box with no arrows. Drag sideways to scrub (Shift 0.1x, Ctrl 10x), click to type (simple expressions work), Enter commits and Esc cancels (both release the keyboard), double-click restores the default where the field has one. `make_slider_row` adds a linked slider. The hidden tabs keep `SpinBox`.
 
 ## Branch rules
 

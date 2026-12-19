@@ -40,6 +40,7 @@
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
+#include "editor/plugins/studio_drag_number.h"
 #include "editor/plugins/studio_prop_builder.h" // slugify().
 #include "editor/themes/editor_scale.h"
 #include "scene/3d/mesh_instance_3d.h"
@@ -51,7 +52,6 @@
 #include "scene/gui/line_edit.h"
 #include "scene/gui/option_button.h"
 #include "scene/gui/scroll_container.h"
-#include "scene/gui/spin_box.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/immediate_mesh.h"
 #include "scene/resources/material.h"
@@ -605,10 +605,11 @@ StudioTilePalette::StudioTilePalette() {
 		p_control->set_h_size_flags(SIZE_EXPAND_FILL);
 		grid->add_child(p_control);
 	};
-	zoom_spin = memnew(SpinBox);
+	zoom_spin = memnew(StudioDragNumber);
 	zoom_spin->set_min(0.25);
 	zoom_spin->set_max(8);
 	zoom_spin->set_step(0.25);
+	zoom_spin->set_default_value(1.0);
 	zoom_spin->set_value_no_signal(1);
 	zoom_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioTilePalette::_zoom_changed));
 	row(TTR("Palette Zoom"), zoom_spin);
@@ -624,10 +625,11 @@ StudioTilePalette::StudioTilePalette() {
 	facing_option->add_item(TTR("Left (-X)"), 270);
 	facing_option->set_disabled(true);
 	row(TTR("Wall Faces"), facing_option);
-	metres_spin = memnew(SpinBox);
+	metres_spin = memnew(StudioDragNumber);
 	metres_spin->set_min(0.05);
 	metres_spin->set_max(100);
 	metres_spin->set_step(0.05);
+	metres_spin->set_default_value(1.0);
 	metres_spin->set_value_no_signal(1);
 	row(TTR("Metres per Tile"), metres_spin);
 	collision_check = memnew(CheckBox);
@@ -655,11 +657,12 @@ StudioTilePalette::StudioTilePalette() {
 		fields->add_child(p_control);
 	};
 	auto pixels = [&](int p_min, int p_value) {
-		SpinBox *spin = memnew(SpinBox);
+		StudioDragNumber *spin = memnew(StudioDragNumber);
 		spin->set_min(p_min);
 		spin->set_max(4096);
 		spin->set_step(1);
 		spin->set_value_no_signal(p_value);
+		spin->set_default_value(p_value);
 		spin->set_suffix("px");
 		return spin;
 	};

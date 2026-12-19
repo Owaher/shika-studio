@@ -47,7 +47,7 @@ class LineEdit;
 class Mesh;
 class MeshInstance3D;
 class OptionButton;
-class SpinBox;
+class StudioDragNumber;
 class StandardMaterial3D;
 
 // 3D tiles (see STUDIO_SPEC.md, "3D tilesets"). res://data/tilesets.json:
@@ -100,19 +100,19 @@ class StudioTilePalette : public VBoxContainer {
 
 	OptionButton *tileset_option = nullptr;
 	Control *atlas = nullptr;
-	SpinBox *zoom_spin = nullptr;
+	StudioDragNumber *zoom_spin = nullptr;
 	OptionButton *orientation_option = nullptr;
 	OptionButton *facing_option = nullptr;
-	SpinBox *metres_spin = nullptr;
+	StudioDragNumber *metres_spin = nullptr;
 	CheckBox *collision_check = nullptr;
 
 	EditorFileDialog *image_dialog = nullptr;
 	ConfirmationDialog *add_dialog = nullptr;
 	LineEdit *add_name = nullptr;
-	SpinBox *add_width = nullptr;
-	SpinBox *add_height = nullptr;
-	SpinBox *add_margin = nullptr;
-	SpinBox *add_spacing = nullptr;
+	StudioDragNumber *add_width = nullptr;
+	StudioDragNumber *add_height = nullptr;
+	StudioDragNumber *add_margin = nullptr;
+	StudioDragNumber *add_spacing = nullptr;
 	String add_path;
 
 	Dictionary _current() const;

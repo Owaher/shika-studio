@@ -39,9 +39,11 @@
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
+#include "editor/plugins/studio_drag_number.h"
 #include "editor/plugins/studio_folder_tree.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/plugins/studio_dock_window.h"
+#include "editor/plugins/studio_theme.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/audio/audio_stream_player.h"
 #include "scene/gui/button.h"
@@ -58,7 +60,6 @@
 #include "scene/gui/scroll_container.h"
 #include "scene/gui/separator.h"
 #include "scene/gui/slider.h"
-#include "scene/gui/spin_box.h"
 #include "scene/gui/split_container.h"
 #include "scene/gui/tab_container.h"
 #include "scene/gui/texture_rect.h"
@@ -258,22 +259,22 @@ static Dictionary _make_animation(const String &p_name, int p_fps, const Array &
 	return animation;
 }
 
-static SpinBox *_make_spin(int p_min, int p_max) {
-	SpinBox *spin = memnew(SpinBox);
+static StudioDragNumber *_make_spin(int p_min, int p_max) {
+	StudioDragNumber *spin = memnew(StudioDragNumber);
 	spin->set_min(p_min);
 	spin->set_max(p_max);
 	spin->set_step(1);
 	return spin;
 }
 
-// A numeric field as an HSlider + SpinBox pair sharing one range. Signals stay on the SpinBox.
-static Control *_with_slider(SpinBox *p_spin) {
+// A numeric field as an HSlider + StudioDragNumber pair sharing one range. Signals stay on the StudioDragNumber.
+static Control *_with_slider(StudioDragNumber *p_spin) {
 	HBoxContainer *row = memnew(HBoxContainer);
 	HSlider *slider = memnew(HSlider);
 	slider->set_h_size_flags(Control::SIZE_EXPAND_FILL);
 	slider->set_v_size_flags(Control::SIZE_SHRINK_CENTER);
 	slider->set_custom_minimum_size(Size2(60, 0) * EDSCALE);
-	p_spin->share(slider); // The slider takes the SpinBox's range and value.
+	p_spin->share(slider); // The slider takes the StudioDragNumber's range and value.
 	row->add_child(slider);
 	p_spin->set_custom_minimum_size(Size2(80, 0) * EDSCALE);
 	row->add_child(p_spin);
@@ -1594,6 +1595,7 @@ StudioCharactersPage::StudioCharactersPage() {
 	dock_canvas->add_window("browser", TTR("Characters Browser"), StudioUI::frame(left), Rect2(0, 0, 0.2, 1), Size2(180, 140));
 	Label *list_heading = memnew(Label);
 	list_heading->set_text(TTRC("Characters"));
+	StudioTheme::make_header(list_heading);
 	left->add_child(list_heading);
 	character_tree = memnew(StudioFolderTree);
 	character_tree->set_v_size_flags(SIZE_EXPAND_FILL);
@@ -1675,14 +1677,17 @@ StudioCharactersPage::StudioCharactersPage() {
 		// Rows (listed first) is the horizontal, left-to-right frame count, stored as `columns`; Columns is
 		// the vertical, up-and-down count, stored as `rows`.
 		sheet.columns_spin = _make_spin(1, MAX_GRID);
+		sheet.columns_spin->set_default_value(s == SHEET_RPG ? DEFAULT_RPG_COLUMNS : DEFAULT_COLUMNS);
 		sheet.columns_spin->set_tooltip_text(TTRC("Frames across the sheet, left to right."));
 		sheet.columns_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioCharactersPage::_grid_changed).bind(s));
 		_add_field_row(grid, TTRC("Rows"), _with_slider(sheet.columns_spin));
 		sheet.rows_spin = _make_spin(1, MAX_GRID);
+		sheet.rows_spin->set_default_value(s == SHEET_RPG ? DEFAULT_RPG_ROWS : DEFAULT_ROWS);
 		sheet.rows_spin->set_tooltip_text(TTRC("Frames down the sheet, top to bottom."));
 		sheet.rows_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioCharactersPage::_grid_changed).bind(s));
 		_add_field_row(grid, TTRC("Columns"), _with_slider(sheet.rows_spin));
 		sheet.fps_spin = _make_spin(1, 60);
+		sheet.fps_spin->set_default_value(s == SHEET_RPG ? DEFAULT_RPG_FPS : DEFAULT_FPS);
 		sheet.fps_spin->set_suffix("fps");
 		sheet.fps_spin->set_tooltip_text(TTRC("Used by new animations; each animation has its own FPS."));
 		sheet.fps_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioCharactersPage::_grid_changed).bind(s));
@@ -1709,6 +1714,7 @@ StudioCharactersPage::StudioCharactersPage() {
 		box->add_child(StudioUI::frame(animations_box));
 		Label *animations_heading = memnew(Label);
 		animations_heading->set_text(TTRC("Animations"));
+		StudioTheme::make_header(animations_heading);
 		animations_box->add_child(animations_heading);
 		sheet.animation_list = memnew(ItemList);
 		sheet.animation_list->set_custom_minimum_size(Size2(0, 110) * EDSCALE);
@@ -1743,6 +1749,7 @@ StudioCharactersPage::StudioCharactersPage() {
 		sheet.anim_name_edit->connect(SceneStringName(text_changed), callable_mp(this, &StudioCharactersPage::_anim_name_changed).bind(s));
 		_add_field_row(anim_grid, TTRC("Name"), sheet.anim_name_edit);
 		sheet.anim_fps_spin = _make_spin(1, 60);
+		sheet.anim_fps_spin->set_default_value(s == SHEET_RPG ? DEFAULT_RPG_FPS : DEFAULT_FPS);
 		sheet.anim_fps_spin->set_suffix("fps");
 		sheet.anim_fps_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioCharactersPage::_anim_value_changed).bind(s));
 		_add_field_row(anim_grid, TTRC("FPS"), _with_slider(sheet.anim_fps_spin));
@@ -1751,10 +1758,12 @@ StudioCharactersPage::StudioCharactersPage() {
 		sheet.anim_loop_check->connect(SceneStringName(toggled), callable_mp(this, &StudioCharactersPage::_anim_loop_toggled).bind(s));
 		_add_field_row(anim_grid, TTRC("Loop"), sheet.anim_loop_check);
 		sheet.anim_row_spin = _make_spin(0, MAX_GRID - 1);
+		sheet.anim_row_spin->set_default_value(0);
 		sheet.anim_row_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioCharactersPage::_anim_value_changed).bind(s));
 		sheet.anim_row_spin->set_tooltip_text(TTRC("Which strip of frames, counted from the top."));
 		_add_field_row(anim_grid, TTRC("Column"), _with_slider(sheet.anim_row_spin));
 		sheet.anim_start_spin = _make_spin(0, MAX_GRID - 1);
+		sheet.anim_start_spin->set_default_value(0);
 		sheet.anim_start_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioCharactersPage::_anim_value_changed).bind(s));
 		_add_field_row(anim_grid, TTRC("Start Frame"), _with_slider(sheet.anim_start_spin));
 		sheet.anim_count_spin = _make_spin(1, MAX_GRID * MAX_GRID);
@@ -1824,6 +1833,7 @@ StudioCharactersPage::StudioCharactersPage() {
 	portrait_box->add_child(StudioUI::frame(voices_box));
 	Label *voices_heading = memnew(Label);
 	voices_heading->set_text(TTRC("Voice Snippets"));
+	StudioTheme::make_header(voices_heading);
 	voices_box->add_child(voices_heading);
 	voice_list = memnew(ItemList);
 	voice_list->set_custom_minimum_size(Size2(0, 90) * EDSCALE);
@@ -1915,6 +1925,7 @@ StudioCharactersPage::StudioCharactersPage() {
 	right_split->add_child(StudioUI::frame(sheet_box));
 	Label *sheet_heading = memnew(Label);
 	sheet_heading->set_text(TTRC("Sheet (yellow: playing frame, blue: this animation's frames)"));
+	StudioTheme::make_header(sheet_heading);
 	sheet_heading->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	sheet_box->add_child(sheet_heading);
 	sheet_rect = memnew(TextureRect);

@@ -39,8 +39,10 @@
 #include "core/os/os.h"
 #include "core/os/time.h"
 #include "editor/file_system/editor_file_system.h"
+#include "editor/plugins/studio_drag_number.h"
 #include "editor/plugins/studio_kimya_project.h"
 #include "editor/plugins/studio_kimya_timeline.h"
+#include "editor/plugins/studio_theme.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/light_3d.h"
@@ -55,7 +57,6 @@
 #include "scene/gui/progress_bar.h"
 #include "scene/gui/scroll_container.h"
 #include "scene/gui/separator.h"
-#include "scene/gui/spin_box.h"
 #include "scene/gui/split_container.h"
 #include "scene/gui/texture_rect.h"
 #include "scene/gui/tree.h"
@@ -101,6 +102,42 @@ static void _remove_folder(const String &p_dir) {
 }
 
 // The timeline's audio clips that are heard in the first p_length seconds, cut to it.
+// An FFmpeg expression of t (seconds from the clip's in point) that follows a clip property's keys.
+static String _key_expression(const Dictionary &p_clip, const String &p_name, double p_length) {
+	const double in = p_clip.get("in_sec", 0.0);
+	const Array keys = Dictionary(p_clip.get("keys", Dictionary())).get(p_name, Array());
+	Vector<double> times;
+	times.push_back(0.0);
+	for (int i = 0; i < keys.size(); i++) {
+		const double local = double(Dictionary(keys[i]).get("t", 0.0)) - in;
+		if (local > 0.001 && local < p_length - 0.001) {
+			times.push_back(local);
+		}
+	}
+	times.push_back(p_length);
+	// Linear keys need one piece each, which keeps FFmpeg's command line short; other curves are cut in eight.
+	int pieces = 1;
+	for (int i = 0; i < keys.size(); i++) {
+		if (String(Dictionary(keys[i]).get("interp", "linear")) != "linear") {
+			pieces = 8;
+		}
+	}
+	PackedStringArray terms;
+	for (int i = 0; i + 1 < times.size(); i++) {
+		for (int n = 0; n < pieces; n++) {
+			const double from = Math::lerp(times[i], times[i + 1], double(n) / pieces);
+			const double to = Math::lerp(times[i], times[i + 1], double(n + 1) / pieces);
+			const double first = StudioKimyaSequence::param_value(p_clip, p_name, in + from);
+			const double last = StudioKimyaSequence::param_value(p_clip, p_name, in + to - 1e-6);
+			if (to - from > 0.0) {
+				terms.push_back(vformat("gte(t,%s)*lt(t,%s)*(%s+(%s)*(t-%s))", String::num(from, 4), String::num(to, 4), String::num(first, 4), String::num((last - first) / (to - from), 5), String::num(from, 4)));
+			}
+		}
+	}
+	terms.push_back(vformat("gte(t,%s)*(%s)", String::num(p_length, 4), String::num(StudioKimyaSequence::param_value(p_clip, p_name, in + p_length), 4)));
+	return String("+").join(terms);
+}
+
 static Array _audible_audio(const Dictionary &p_sequence, double p_length) {
 	const Array clips = p_sequence.get("clips", Array());
 	Array heard;
@@ -214,6 +251,7 @@ void StudioKimyaDeliverPage::_apply_quality_preset() {
 	quality_spin->set_tooltip_text(ogv ? TTR("0 to 10: higher is better and larger.") : TTR("0 to 51: lower is better and larger. 16 to 23 is usual."));
 	quality_spin->set_max(ogv ? 10 : 51);
 	quality_spin->set_value_no_signal(ogv ? theora[preset] : crf[preset]);
+	quality_spin->set_default_value(ogv ? theora[preset] : crf[preset]);
 }
 
 void StudioKimyaDeliverPage::_quality_selected(int p_index) {
@@ -347,7 +385,6 @@ void StudioKimyaDeliverPage::_render_pressed() {
 			status_label->set_text(TTR("The timeline has no shot or video clips. Add some on the Timeline tab and save."));
 			return;
 		}
-		video_files.clear();
 		for (int i = 0; i < clips.size(); i++) {
 			const Dictionary clip = clips[i];
 			const String kind = clip.get("kind", String());
@@ -362,7 +399,11 @@ void StudioKimyaDeliverPage::_render_pressed() {
 					status_label->set_text(problem);
 					return;
 				}
-				video_files[path] = ogv;
+			} else if (kind == "image") {
+				if (!FileAccess::exists(path)) {
+					status_label->set_text(vformat(TTR("%s doesn't exist."), path));
+					return;
+				}
 			} else if (!used.has(path)) {
 				used.push_back(path);
 			}
@@ -411,8 +452,8 @@ void StudioKimyaDeliverPage::_render_pressed() {
 	const String stamp = vformat("%04d%02d%02d_%02d%02d%02d", int(now["year"]), int(now["month"]), int(now["day"]), int(now["hour"]), int(now["minute"]), int(now["second"]));
 	output_name = (from_timeline ? String("timeline") : single_shot.get_file().get_basename()) + "_" + stamp;
 
-	render_view->set_size(size);
-	live_path = String();
+	compositor->forget(); // Read the saved files afresh.
+	compositor->set_output(size);
 	frame_index = 0;
 	capture_pending = false;
 	started_msec = OS::get_singleton()->get_ticks_msec();
@@ -422,98 +463,14 @@ void StudioKimyaDeliverPage::_render_pressed() {
 	_update_controls();
 }
 
-void StudioKimyaDeliverPage::_set_live(const String &p_path) {
-	_clear_live();
-	live_path = p_path;
-	live_shot = shots.has(p_path) ? shots[p_path] : Dictionary();
-	if (live_shot.is_empty()) {
-		return;
-	}
-	live = StudioKimyaGraph::build(live_shot);
-	if (!live.root) {
-		return;
-	}
-	render_view->add_child(live.root);
-	bool has_light = false;
-	for (const KeyValue<String, Vector<Node3D *>> &E : live.nodes) {
-		has_light = has_light || String(StudioKimyaGraph::find_node(live_shot, E.key).get("type", String())) == "light";
-	}
-	render_sun->set_visible(!has_light);
-	render_environment->set_environment(live.environment.is_valid() ? live.environment : default_environment);
-}
-
-void StudioKimyaDeliverPage::_clear_live() {
-	Node3D *root = live.root;
-	live = StudioKimyaGraph::Build(); // Drop the pointers before the tree is freed.
-	if (root) {
-		if (root->get_parent()) {
-			root->get_parent()->remove_child(root);
-		}
-		memdelete(root);
-	}
-	live_path = String();
-	live_shot = Dictionary();
-	video.close();
-	video_path = String();
-}
-
 bool StudioKimyaDeliverPage::_show_frame(double p_time, String &r_problem) {
-	String path = single_shot;
-	double shot_time = p_time;
-	String kind = "shot";
-	if (from_timeline) {
-		const int index = StudioKimyaSequence::video_clip_at(sequence, p_time, shot_time);
-		const Dictionary clip = index >= 0 ? Dictionary(Array(sequence["clips"])[index]) : Dictionary();
-		kind = clip.get("kind", String());
-		path = clip.get("path", String());
-	}
-	render_backdrop->set_visible(kind != "shot");
-	render_video->set_visible(kind == "video");
-	if (kind != "shot") {
-		if (!live_path.is_empty()) {
-			_clear_live();
-		}
-		if (kind == "video") {
-			const String ogv = video_files.has(path) ? video_files[path] : String();
-			if (ogv != video_path) {
-				video.close();
-				video_path = ogv;
-				video.open(ogv);
-			}
-			if (!video.is_open()) {
-				r_problem = vformat(TTR("%s can't be played."), path);
-				return false;
-			}
-			video.show_time(shot_time);
-			render_video->set_texture(video.get_texture());
-		}
-		return true;
-	}
-	if (path != live_path) {
-		_set_live(path);
-	}
-	if (!live.root) {
-		r_problem = vformat(TTR("%s has no Render node."), path);
-		return false;
-	}
-	if (!live.camera || !live.camera->is_inside_tree()) {
-		r_problem = vformat(TTR("%s has no Camera wired to Render."), path);
-		return false;
-	}
-	StudioKimyaGraph::apply(live_shot, live, shot_time, render_fps);
-	// The same view the Timeline preview shows: the camera holder's pose, without any scale.
-	Transform3D view = live.camera->get_parent_node_3d()->get_global_transform();
-	view.basis.orthonormalize();
-	render_camera->set_transform(view);
-	render_camera->set_fov(live.camera->get_fov());
-	render_camera->make_current();
-	return true;
+	return from_timeline ? compositor->show_timeline(sequence, p_time, render_fps, r_problem) : compositor->show_shot(single_shot, p_time, render_fps, r_problem);
 }
 
 void StudioKimyaDeliverPage::_render_step() {
 	if (capture_pending) {
 		capture_pending = false;
-		const Ref<Image> image = render_view->get_texture()->get_image();
+		const Ref<Image> image = compositor->get_image();
 		const String file = String(TEMP_DIR).path_join(vformat("f%08d.png", frame_index + 1));
 		if (image.is_null() || image->save_png(file) != OK) {
 			_finish(vformat(TTR("Couldn't write frame %d (%s)."), frame_index + 1, file), false);
@@ -534,12 +491,12 @@ void StudioKimyaDeliverPage::_render_step() {
 		_finish(problem, false);
 		return;
 	}
-	render_view->set_update_mode(SubViewport::UPDATE_ONCE); // Drawn after this tick; read on the next.
+	compositor->render_once(); // Drawn after this tick; read on the next.
 	capture_pending = true;
 }
 
 void StudioKimyaDeliverPage::_start_encode() {
-	_clear_live();
+	compositor->forget();
 	if (format == "png") {
 		const String target = String(RENDERS_DIR).path_join(output_name + "_frames");
 		if (DirAccess::rename_absolute(TEMP_DIR, target) != OK) {
@@ -578,7 +535,28 @@ void StudioKimyaDeliverPage::_start_encode() {
 			add("-i");
 			add(_globalize(clip.get("path", String())));
 			const int delay = int(Math::round(double(clip.get("start_sec", 0.0)) * 1000.0));
-			graph += vformat("[%d:a:0]aresample=48000,aformat=channel_layouts=stereo,adelay=%d:all=1[a%d];", i + 1, delay, i);
+			// Volume (dB) and pan (-1..1, a linear balance: the far side is quietened) only when they aren't the
+			// defaults. A keyed one becomes an expression of time.
+			const double length = clip["length"];
+			const bool volume_on = StudioKimyaSequence::section_on(clip, "volume");
+			const bool pan_on = StudioKimyaSequence::section_on(clip, "pan");
+			const double volume = volume_on ? StudioKimyaSequence::param_value(clip, "volume_db", clip.get("in_sec", 0.0)) : 0.0;
+			const double pan = pan_on ? StudioKimyaSequence::param_value(clip, "pan", clip.get("in_sec", 0.0)) : 0.0;
+			String tone;
+			if (volume_on && StudioKimyaSequence::param_keyed(clip, "volume_db")) {
+				tone += vformat(",volume=volume='pow(10,(%s)/20)':eval=frame", _key_expression(clip, "volume_db", length));
+			} else if (!Math::is_zero_approx(volume)) {
+				tone += vformat(",volume=%sdB", String::num(volume, 3));
+			}
+			String sides; // A moving pan splits the channels and joins them again.
+			if (pan_on && StudioKimyaSequence::param_keyed(clip, "pan")) {
+				const String at = _key_expression(clip, "pan", length);
+				sides = vformat(",channelsplit=channel_layout=stereo[l%d][r%d];[l%d]volume=volume='min(1,1-(%s))':eval=frame[lv%d];", i, i, i, at, i) +
+						vformat("[r%d]volume=volume='min(1,1+(%s))':eval=frame[rv%d];[lv%d][rv%d]join=inputs=2:channel_layout=stereo", i, at, i, i, i);
+			} else if (!Math::is_zero_approx(pan)) {
+				tone += vformat(",pan=stereo|c0=%s*c0|c1=%s*c1", String::num(MIN(1.0, 1.0 - pan), 3), String::num(MIN(1.0, 1.0 + pan), 3));
+			}
+			graph += vformat("[%d:a:0]aresample=48000,aformat=channel_layouts=stereo", i + 1) + tone + sides + vformat(",adelay=%d:all=1[a%d];", delay, i);
 			mix += vformat("[a%d]", i);
 		}
 		graph += mix + (heard.size() > 1 ? vformat("amix=inputs=%d:duration=longest:normalize=0,", heard.size()) : String()) + "apad[mix]";
@@ -681,11 +659,11 @@ void StudioKimyaDeliverPage::_cancel_pressed() {
 }
 
 void StudioKimyaDeliverPage::_finish(const String &p_message, bool p_ok) {
-	_clear_live();
+	compositor->forget();
 	if (!p_ok) {
 		_remove_folder(TEMP_DIR);
 	}
-	render_view->set_update_mode(SubViewport::UPDATE_DISABLED);
+	compositor->forget();
 	state = STATE_IDLE;
 	capture_pending = false;
 	if (p_ok) {
@@ -848,7 +826,7 @@ static Label *_field(Control *p_parent, const String &p_name, Control *p_control
 static Label *_heading(Control *p_parent, const String &p_text) {
 	Label *label = memnew(Label);
 	label->set_text(p_text);
-	label->add_theme_color_override(SceneStringName(font_color), Color(0.75, 0.85, 1.0));
+	StudioTheme::make_header(label);
 	p_parent->add_child(label);
 	return label;
 }
@@ -887,10 +865,11 @@ StudioKimyaDeliverPage::StudioKimyaDeliverPage() {
 	format_option->add_item(TTR("PNG Frame Sequence"));
 	format_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioKimyaDeliverPage::_format_selected));
 	_field(settings, TTR("Format"), format_option);
-	fps_spin = memnew(SpinBox);
+	fps_spin = memnew(StudioDragNumber);
 	fps_spin->set_min(1);
 	fps_spin->set_max(120);
 	fps_spin->set_step(1);
+	fps_spin->set_default_value(12);
 	fps_spin->set_suffix("fps");
 	fps_spin->set_value_no_signal(12);
 	fps_spin->set_tooltip_text(TTR("Any rate from 1 to 120. Animate on Ns counts frames at this rate."));
@@ -900,14 +879,15 @@ StudioKimyaDeliverPage::StudioKimyaDeliverPage() {
 	quality_option->add_item(TTR("Medium"));
 	quality_option->add_item(TTR("Draft"));
 	_field(settings, TTR("Quality"), quality_option);
-	quality_spin = memnew(SpinBox);
+	quality_spin = memnew(StudioDragNumber);
 	quality_spin->set_min(0);
 	quality_spin->set_step(1);
 	quality_value_label = _field(settings, TTR("CRF"), quality_spin);
-	bitrate_spin = memnew(SpinBox);
+	bitrate_spin = memnew(StudioDragNumber);
 	bitrate_spin->set_min(0);
 	bitrate_spin->set_max(200000);
 	bitrate_spin->set_step(100);
+	bitrate_spin->set_default_value(0);
 	bitrate_spin->set_suffix("kbps");
 	bitrate_spin->set_tooltip_text(TTR("A target video bitrate instead of the quality value. 0 is off."));
 	_field(settings, TTR("Target Bitrate"), bitrate_spin);
@@ -963,7 +943,6 @@ StudioKimyaDeliverPage::StudioKimyaDeliverPage() {
 	history_box->set_h_size_flags(SIZE_EXPAND_FILL);
 	history_box->set_stretch_ratio(0.55);
 	split->add_child(history_box);
-	_heading(history_box, TTR("Render History (res://renders)"));
 	history = memnew(Tree);
 	history->set_v_size_flags(SIZE_EXPAND_FILL);
 	history->set_columns(4);
@@ -997,40 +976,8 @@ StudioKimyaDeliverPage::StudioKimyaDeliverPage() {
 	delete_dialog->connect("confirmed", callable_mp(this, &StudioKimyaDeliverPage::_delete_confirmed));
 	add_child(delete_dialog);
 
-	// The hidden renderer: its own 3D world, drawn only when a frame is wanted.
-	render_view = memnew(SubViewport);
-	render_view->set_use_own_world_3d(true);
-	render_view->set_update_mode(SubViewport::UPDATE_DISABLED);
-	render_view->set_size(Size2i(1920, 1080));
-	add_child(render_view);
-	render_camera = memnew(Camera3D);
-	render_view->add_child(render_camera);
-	CanvasLayer *overlay = memnew(CanvasLayer);
-	render_view->add_child(overlay);
-	render_backdrop = memnew(ColorRect);
-	render_backdrop->set_color(Color(0, 0, 0));
-	render_backdrop->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT);
-	render_backdrop->hide();
-	overlay->add_child(render_backdrop);
-	render_video = memnew(TextureRect);
-	render_video->set_expand_mode(TextureRect::EXPAND_IGNORE_SIZE);
-	render_video->set_stretch_mode(TextureRect::STRETCH_KEEP_ASPECT_CENTERED);
-	render_video->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT);
-	render_video->hide();
-	overlay->add_child(render_video);
-	default_environment.instantiate();
-	default_environment->set_background(Environment::BG_COLOR);
-	default_environment->set_bg_color(Color(0.18, 0.2, 0.24));
-	default_environment->set_ambient_source(Environment::AMBIENT_SOURCE_COLOR);
-	default_environment->set_ambient_light_color(Color(0.65, 0.67, 0.72));
-	default_environment->set_ambient_light_energy(0.6);
-	render_environment = memnew(WorldEnvironment);
-	render_environment->set_environment(default_environment);
-	render_view->add_child(render_environment);
-	render_sun = memnew(DirectionalLight3D);
-	render_sun->set_rotation_degrees(Vector3(-50, -30, 0));
-	render_sun->set_shadow(true);
-	render_view->add_child(render_sun);
+	compositor = memnew(StudioKimyaCompositor);
+	add_child(compositor);
 
 	// Connected once every control the estimates read exists.
 	quality_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioKimyaDeliverPage::_quality_selected));

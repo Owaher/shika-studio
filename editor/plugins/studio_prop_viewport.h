@@ -54,7 +54,6 @@ private:
 	real_t distance = 5.0;
 
 	bool fly_active = false;
-	Point2 fly_restore_position; // Where the cursor was when the capture started.
 	// Right button held but not dragged yet: flying starts after 4 px of movement or a fly key; a release
 	// before that is a quick right-click, which opens the owner's context menu.
 	bool right_pending = false;
@@ -113,6 +112,9 @@ public:
 	void frame_prop();
 	Vector3 get_ray_origin(const Point2 &p_pos) const;
 	Vector3 get_ray_direction(const Point2 &p_pos) const;
+	// A world point as a pixel of this control (the viewport stretches to fit, so pixels match); r_behind is true when
+	// the point is behind the camera and the pixel means nothing.
+	Point2 project_point(const Vector3 &p_world, bool &r_behind) const;
 	// Distance from the camera, so gizmos can keep a constant size on screen.
 	real_t get_camera_distance_to(const Vector3 &p_point) const;
 

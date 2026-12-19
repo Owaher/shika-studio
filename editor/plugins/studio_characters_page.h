@@ -45,7 +45,7 @@ class StudioFolderTree;
 class Label;
 class LineEdit;
 class OptionButton;
-class SpinBox;
+class StudioDragNumber;
 class TabContainer;
 class TextureRect;
 class Timer;
@@ -88,19 +88,19 @@ class StudioCharactersPage : public HBoxContainer {
 	// One sprite tab's widgets and state.
 	struct SheetEditor {
 		LineEdit *sheet_edit = nullptr;
-		SpinBox *rows_spin = nullptr;
-		SpinBox *columns_spin = nullptr;
-		SpinBox *fps_spin = nullptr;
+		StudioDragNumber *rows_spin = nullptr;
+		StudioDragNumber *columns_spin = nullptr;
+		StudioDragNumber *fps_spin = nullptr;
 		Label *frame_size_label = nullptr;
 		ItemList *animation_list = nullptr;
 		Button *remove_animation_button = nullptr;
 		Control *animation_fields = nullptr;
 		LineEdit *anim_name_edit = nullptr;
-		SpinBox *anim_fps_spin = nullptr;
+		StudioDragNumber *anim_fps_spin = nullptr;
 		CheckBox *anim_loop_check = nullptr;
-		SpinBox *anim_row_spin = nullptr;
-		SpinBox *anim_start_spin = nullptr;
-		SpinBox *anim_count_spin = nullptr;
+		StudioDragNumber *anim_row_spin = nullptr;
+		StudioDragNumber *anim_start_spin = nullptr;
+		StudioDragNumber *anim_count_spin = nullptr;
 		CheckBox *manual_pick_check = nullptr;
 		Button *clear_frames_button = nullptr;
 		Label *frames_label = nullptr;
@@ -146,8 +146,8 @@ class StudioCharactersPage : public HBoxContainer {
 
 	// Portraits & Voices tab.
 	LineEdit *portrait_sheet_edit = nullptr;
-	SpinBox *portrait_rows_spin = nullptr;
-	SpinBox *portrait_columns_spin = nullptr;
+	StudioDragNumber *portrait_rows_spin = nullptr;
+	StudioDragNumber *portrait_columns_spin = nullptr;
 	Label *portrait_info_label = nullptr;
 	GridContainer *portrait_grid = nullptr; // One thumbnail button per cell.
 	Label *portrait_cell_label = nullptr;

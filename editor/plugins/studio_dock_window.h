@@ -69,8 +69,8 @@ class StudioDockWindow : public Control {
 	Size2 min_px = Size2(120, 80);
 
 	VBoxContainer *inner = nullptr;
-	HBoxContainer *header = nullptr;
-	Label *title_label = nullptr;
+	Control *header = nullptr; // The drag grip.
+	String title_text;
 	Button *shade_button = nullptr;
 	Button *maximize_button = nullptr;
 	ScrollContainer *scroll = nullptr;
@@ -97,6 +97,7 @@ protected:
 	void _notification(int p_what);
 
 public:
+	virtual void input(const Ref<InputEvent> &p_event) override;
 	virtual void gui_input(const Ref<InputEvent> &p_event) override;
 	virtual CursorShape get_cursor_shape(const Point2 &p_pos = Point2()) const override;
 

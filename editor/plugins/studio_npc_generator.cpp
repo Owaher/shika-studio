@@ -40,9 +40,11 @@
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
+#include "editor/plugins/studio_drag_number.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/plugins/studio_folder_tree.h"
 #include "editor/plugins/studio_scene3d_builder.h" // load_characters().
+#include "editor/plugins/studio_theme.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/button.h"
 #include "scene/gui/center_container.h"
@@ -56,7 +58,6 @@
 #include "scene/gui/option_button.h"
 #include "scene/gui/panel_container.h"
 #include "scene/gui/scroll_container.h"
-#include "scene/gui/spin_box.h"
 #include "scene/gui/split_container.h"
 #include "scene/gui/tab_container.h"
 #include "scene/gui/texture_rect.h"
@@ -1581,8 +1582,8 @@ void StudioNpcGenerator::set_installment_id(const String &p_installment_id) {
 	installment_id = p_installment_id;
 }
 
-static SpinBox *_npc_spin(double p_min, double p_max, double p_step) {
-	SpinBox *spin = memnew(SpinBox);
+static StudioDragNumber *_npc_spin(double p_min, double p_max, double p_step) {
+	StudioDragNumber *spin = memnew(StudioDragNumber);
 	spin->set_min(p_min);
 	spin->set_max(p_max);
 	spin->set_step(p_step);
@@ -1619,6 +1620,7 @@ StudioNpcGenerator::StudioNpcGenerator() {
 	columns->add_child(StudioUI::frame(left));
 	Label *heading = memnew(Label);
 	heading->set_text(TTRC("NPC Presets"));
+	StudioTheme::make_header(heading);
 	heading->set_tooltip_text(TTRC("Tier 3 ambience walkers and Tier 4 prop NPCs. Main and side-quest cast live on the Cast sub-tab."));
 	heading->set_mouse_filter(MOUSE_FILTER_PASS);
 	left->add_child(heading);
@@ -1732,6 +1734,7 @@ StudioNpcGenerator::StudioNpcGenerator() {
 		box->add_child(StudioUI::frame(animations_box));
 		Label *animations_heading = memnew(Label);
 		animations_heading->set_text(TTRC("Animations"));
+		StudioTheme::make_header(animations_heading);
 		animations_box->add_child(animations_heading);
 		sheet.animation_list = memnew(ItemList);
 		sheet.animation_list->set_custom_minimum_size(Size2(0, 110) * EDSCALE);
@@ -1765,9 +1768,11 @@ StudioNpcGenerator::StudioNpcGenerator() {
 		sheet.anim_loop_check->connect(SceneStringName(toggled), callable_mp(this, &StudioNpcGenerator::_anim_loop_toggled).bind(s));
 		_npc_row(anim_grid, TTRC("Loop"), sheet.anim_loop_check);
 		sheet.anim_row_spin = _npc_spin(0, MAX_GRID - 1, 1);
+		sheet.anim_row_spin->set_default_value(0);
 		sheet.anim_row_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioNpcGenerator::_anim_value_changed).bind(s));
 		_npc_row(anim_grid, TTRC("Column"), sheet.anim_row_spin, TTRC("Which strip of frames, counted from the top."));
 		sheet.anim_start_spin = _npc_spin(0, MAX_GRID - 1, 1);
+		sheet.anim_start_spin->set_default_value(0);
 		sheet.anim_start_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioNpcGenerator::_anim_value_changed).bind(s));
 		_npc_row(anim_grid, TTRC("Start Frame"), sheet.anim_start_spin);
 		sheet.anim_count_spin = _npc_spin(1, MAX_GRID * MAX_GRID, 1);
@@ -1802,13 +1807,16 @@ StudioNpcGenerator::StudioNpcGenerator() {
 	character_option->connect(SceneStringName(item_selected), callable_mp(this, &StudioNpcGenerator::_character_picked));
 	_npc_row(variety_grid, TTRC("Character"), character_option, TTRC("Set when this preset is a named character: 3D crowd zones don't spawn it while that character's NPC is in the area."));
 	scale_min_spin = _npc_spin(0.25, 4.0, 0.05);
+	scale_min_spin->set_default_value(1.0);
 	scale_min_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioNpcGenerator::_scale_changed).bind(false));
 	_npc_row(variety_grid, TTRC("Scale Min"), scale_min_spin, TTRC("Each crowd walker gets a random size between Scale Min and Scale Max."));
 	scale_max_spin = _npc_spin(0.25, 4.0, 0.05);
+	scale_max_spin->set_default_value(1.0);
 	scale_max_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioNpcGenerator::_scale_changed).bind(true));
 	_npc_row(variety_grid, TTRC("Scale Max"), scale_max_spin);
 	Label *tint_heading = memnew(Label);
 	tint_heading->set_text(TTRC("Tint Variants (optional)"));
+	StudioTheme::make_header(tint_heading);
 	variety_box->add_child(tint_heading);
 	tint_box = memnew(VBoxContainer);
 	variety_box->add_child(tint_box);
@@ -1856,6 +1864,7 @@ StudioNpcGenerator::StudioNpcGenerator() {
 	right_split->add_child(StudioUI::frame(sheet_box));
 	Label *sheet_heading = memnew(Label);
 	sheet_heading->set_text(TTRC("Sheet (yellow: playing frame, blue: this animation's frames)"));
+	StudioTheme::make_header(sheet_heading);
 	sheet_heading->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	sheet_box->add_child(sheet_heading);
 	sheet_rect = memnew(TextureRect);
@@ -1912,15 +1921,19 @@ StudioNpcGenerator::StudioNpcGenerator() {
 	batch_mode_option->add_item(TTRC("All RPG Sheets"));
 	_npc_row(batch_grid, TTRC("Sheets Are"), batch_mode_option, TTRC("Auto pairs name.png (or name_sprites.png) with name_rpg.png into one preset."));
 	batch_story_columns_spin = _npc_spin(1, MAX_GRID, 1);
+	batch_story_columns_spin->set_default_value(DEFAULT_STORY_COLUMNS);
 	batch_story_columns_spin->set_value(DEFAULT_STORY_COLUMNS);
 	_npc_row(batch_grid, TTRC("Story Rows"), batch_story_columns_spin, TTRC("Frames from left to right on the story sheets."));
 	batch_story_rows_spin = _npc_spin(1, MAX_GRID, 1);
+	batch_story_rows_spin->set_default_value(DEFAULT_STORY_ROWS);
 	batch_story_rows_spin->set_value(DEFAULT_STORY_ROWS);
 	_npc_row(batch_grid, TTRC("Story Columns"), batch_story_rows_spin, TTRC("Frame strips from top to bottom on the story sheets."));
 	batch_rpg_columns_spin = _npc_spin(1, MAX_GRID, 1);
+	batch_rpg_columns_spin->set_default_value(DEFAULT_RPG_COLUMNS);
 	batch_rpg_columns_spin->set_value(DEFAULT_RPG_COLUMNS);
 	_npc_row(batch_grid, TTRC("RPG Rows"), batch_rpg_columns_spin, TTRC("Frames per direction on the RPG sheets."));
 	batch_rpg_rows_spin = _npc_spin(1, MAX_GRID, 1);
+	batch_rpg_rows_spin->set_default_value(DEFAULT_RPG_ROWS);
 	batch_rpg_rows_spin->set_value(DEFAULT_RPG_ROWS);
 	_npc_row(batch_grid, TTRC("RPG Columns"), batch_rpg_rows_spin, TTRC("Direction strips on the RPG sheets."));
 	Label *batch_hint = memnew(Label);

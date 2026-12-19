@@ -34,7 +34,7 @@
 #include "scene/gui/box_container.h"
 
 class OptionButton;
-class SpinBox;
+class StudioDragNumber;
 
 // A snap dropdown: preset steps, then "Custom..." which shows a number box for any step in range. The
 // choice and the custom number are remembered in the project's editor settings under p_key.
@@ -44,7 +44,7 @@ class StudioSnapChoice : public HBoxContainer {
 	Vector<double> presets;
 	String key;
 	OptionButton *option = nullptr;
-	SpinBox *custom = nullptr;
+	StudioDragNumber *custom = nullptr;
 
 	void _option_selected(int p_index);
 	void _custom_changed(double p_value);

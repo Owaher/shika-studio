@@ -37,18 +37,19 @@
 #include "scene/gui/box_container.h"
 
 class AspectRatioContainer;
+class PopupPanel;
+class StudioKimyaClipInspector;
+class StudioKimyaCompositor;
 class Button;
 class CheckBox;
-class ColorRect;
 class ConfirmationDialog;
 class EditorFileDialog;
 class Label;
 class LineEdit;
 class OptionButton;
 class PopupMenu;
-class SpinBox;
+class StudioDragNumber;
 class StudioKimyaDock;
-class StudioPropViewport;
 class TextureRect;
 
 // The Timeline page's tracks: a ruler, the video tracks (top one first) and the audio tracks, each with a header
@@ -65,6 +66,7 @@ class StudioKimyaTracks : public Control {
 		DRAG_OUT,
 		DRAG_MARKER,
 		DRAG_PAN,
+		DRAG_MARQUEE,
 	};
 
 	Dictionary data; // Shared with the page.
@@ -81,7 +83,12 @@ class StudioKimyaTracks : public Control {
 	bool drag_moved = false;
 	Point2 press;
 	Point2 mouse;
-	Dictionary original; // The dragged clip at the press.
+	HashMap<String, Dictionary> originals; // The dragged clips as they were at the press, by ID.
+	PackedStringArray selection; // Every selected clip; selected_clip is the one last clicked.
+	PackedStringArray marquee_base; // What a Shift box adds to.
+	bool blade = false;
+	bool linked = true; // Edits reach a clip's link partners.
+	Callable beats_callback; // (screen position): the ruler's Beats label.
 
 	Callable seek_callback; // (seconds)
 	Callable changed_callback; // ()
@@ -102,9 +109,13 @@ class StudioKimyaTracks : public Control {
 	String _track_at(real_t p_y) const;
 	String _clip_at(const Point2 &p_position, int &r_edge) const; // r_edge: -1 the left edge, 1 the right, 0 the body.
 	int _marker_at(real_t p_x) const;
-	Rect2 _flag_rect(const String &p_track_id, bool p_solo) const; // The header's M or S box.
-	double _snap(double p_time, const String &p_exclude) const; // Beats, clip edges, the playhead, else whole frames.
-	void _move_target(double &r_start, String &r_track) const; // Where the dragged clip would land.
+	Rect2 _flag_rect(const String &p_track_id, int p_flag) const; // The header's M (0), S (1) or L (2) box.
+	double _snap(double p_time, const PackedStringArray &p_exclude) const; // Beats, clip edges, the playhead, else whole frames.
+	// Where the dragged clips would land: the time they all shift by and each one's track.
+	void _move_targets(double &r_shift, HashMap<String, String> &r_tracks) const;
+	PackedStringArray _with_links(const PackedStringArray &p_ids) const;
+	bool _any_locked(const PackedStringArray &p_ids) const;
+	Rect2 _marquee_rect() const;
 	void _draw_clip(const Dictionary &p_clip, const Rect2 &p_box, bool p_selected, const Ref<Font> &p_font, int p_font_size);
 	void _trim();
 	void _changed();
@@ -118,6 +129,12 @@ public:
 	void set_peaks(const String &p_path, const Vector<float> &p_peaks) { peaks[p_path] = p_peaks; }
 	bool has_peaks(const String &p_path) const { return peaks.has(p_path); }
 	void clear_peaks() { peaks.clear(); }
+	PackedStringArray get_selection() const { return selection; }
+	void set_selection(const PackedStringArray &p_ids);
+	void set_blade(bool p_blade);
+	void set_linked(bool p_linked) { linked = p_linked; }
+	bool is_linked() const { return linked; }
+	void set_beats_callback(const Callable &p_callback) { beats_callback = p_callback; }
 	void set_time(double p_time);
 	String get_selected_clip() const { return selected_clip; }
 	String get_selected_track() const { return selected_track; }
@@ -138,7 +155,7 @@ class StudioKimyaTimelinePage : public VBoxContainer {
 	bool loaded = false;
 	bool dirty = false;
 	Callable dirty_callback;
-	Callable open_shot_callback; // (shot path, clip id)
+	Callable open_shot_callback; // (shot path, clip id, shot seconds)
 	Callable create_shot_callback; // () -> shot path, "" when it couldn't be made.
 	Callable get_duration_callback; // (shot path) -> seconds.
 	Callable set_duration_callback; // (shot path, seconds)
@@ -149,16 +166,11 @@ class StudioKimyaTimelinePage : public VBoxContainer {
 	bool playing = false;
 	int video_generation = 0;
 	double scrub_left = 0.0; // Seconds of the current scrub snippet still to play.
+	Callable send_callback; // (media path): a new Nodes shot showing it.
 
-	// The shot or video on screen.
-	HashMap<String, Dictionary> shots; // Read from disk; dropped when the page is shown again.
-	String live_path;
-	Dictionary live_shot;
-	StudioKimyaGraph::Build live;
-	StudioKimyaVideoDecoder video;
-	String video_path; // What the decoder has open.
+	StudioKimyaCompositor *compositor = nullptr; // Draws the picture, as Deliver does.
 
-	Dictionary clipboard; // A copied clip.
+	Array clipboard; // Copied clips.
 	double menu_time = 0.0;
 	String menu_track;
 	String menu_clip;
@@ -168,7 +180,21 @@ class StudioKimyaTimelinePage : public VBoxContainer {
 	Label *time_label = nullptr;
 	Label *status_label = nullptr;
 	Label *clip_label = nullptr;
-	SpinBox *bpm_spin = nullptr;
+	StudioDragNumber *bpm_spin = nullptr;
+	StudioKimyaClipInspector *inspector = nullptr;
+	String inspected; // The clip the inspector shows.
+	void _refresh_inspector();
+	void _inspector_changed();
+	PopupPanel *beats_popup = nullptr;
+	Button *blade_button = nullptr;
+	Button *select_button = nullptr;
+	Button *snap_button = nullptr;
+	Button *link_button = nullptr;
+	void _set_blade(bool p_blade);
+	void _snapping_toggled(bool p_on);
+	void _link_toggled(bool p_on);
+	void _show_beats(const Vector2 &p_position);
+	void _step_frame(int p_direction); // Left / Right: one frame back or forward.
 	CheckBox *snap_check = nullptr;
 	EditorFileDialog *audio_dialog = nullptr;
 	PopupMenu *menu = nullptr;
@@ -177,9 +203,7 @@ class StudioKimyaTimelinePage : public VBoxContainer {
 	String rename_track;
 	StudioKimyaMixer *mixer = nullptr;
 	AspectRatioContainer *viewer_frame = nullptr;
-	StudioPropViewport *viewport = nullptr;
-	ColorRect *video_backdrop = nullptr; // Covers the 3D view in gaps and behind videos.
-	TextureRect *video_view = nullptr;
+	TextureRect *picture = nullptr;
 	StudioKimyaTracks *tracks = nullptr;
 	StudioKimyaDock *dock = nullptr; // The sub-window workspace.
 	// F: the preview alone over the whole page.
@@ -201,7 +225,6 @@ class StudioKimyaTimelinePage : public VBoxContainer {
 	void _seek(double p_time);
 	void _show_time();
 	void _apply_preview();
-	void _apply_shot(const String &p_path, double p_shot_time);
 	void _play_pressed();
 	void _stop_pressed();
 
@@ -209,7 +232,12 @@ class StudioKimyaTimelinePage : public VBoxContainer {
 	double _track_end(const String &p_track) const;
 	void _place(const Dictionary &p_clip); // Adds it, overwriting what it covers, and selects it.
 	void _add_shot(const String &p_path, const String &p_track, double p_start);
-	bool _add_media(const String &p_path, const String &p_track, double p_start);
+	// Returns where the new clip ends, or -1.
+	double _add_media(const String &p_path, const String &p_track, double p_start);
+	// Copies of clips, moved so the earliest starts at p_at; a single one goes to p_track.
+	void _insert_clips(const Array &p_clips, double p_at, const String &p_track);
+	Array _selected_clips() const;
+	void _link_selected(bool p_link);
 	void _add_clip_pressed();
 	void _new_shot_clip(const String &p_track, double p_start);
 	void _new_shot_pressed();
@@ -255,6 +283,7 @@ protected:
 	virtual void input(const Ref<InputEvent> &p_event) override;
 
 public:
+	void set_send_callback(const Callable &p_callback) { send_callback = p_callback; }
 	void set_dirty_callback(const Callable &p_callback) { dirty_callback = p_callback; }
 	void set_open_shot_callback(const Callable &p_callback) { open_shot_callback = p_callback; }
 	void set_shot_callbacks(const Callable &p_create, const Callable &p_get_duration, const Callable &p_set_duration);

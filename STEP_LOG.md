@@ -1416,14 +1416,12 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - Smoke test: `_check_sprite_media()`. STUDIO_SPEC.md updated. The prop-viewport (Assets / Prop Library) `F` frame key is unchanged.
 - Next: user compiles (scons), then tries the shortcuts (including text fields and right-click flight with E), fullscreen and the Outlines key, Reset Layout's dialog, a Sprite Media sheet in the viewport, Event Previewer and Play tab, Shift-scaling on a sprite and a prop, and runs `smoke_cli.gd` on a scratch copy of the RM project.
 
-<<<<<<< HEAD
 ## Kimya: merged origin/main (C++ not compiled yet)
 - `studio_editor_plugin.{h,cpp}`: kept Kimya's **Studio ▾** menu (Import, Problems, SFX, Godot UI, Reset Layout) and added main's **Godot Advanced ▾** popup after it. Main's standalone Reset Layout and SFX buttons are not added (the menu has both).
 - Reset Layout (menu item) now asks first (`ConfirmationDialog`), then resets Kimya's Nodes / Timeline panels and every `StudioDockCanvas` window.
 - **Godot UI** and **Pin Native Bars** are one setting (`godot_ui_on`, saved as before). `_apply_studio_docks()` sets distraction-free mode, then `_apply_studio_chrome()` (Kimya: scene tabs, switcher, run bar, bottom dock) and `_set_native_bars_hidden()` (main: title-bar menus, bottom strip). Godot's menus are in Godot Advanced while Godot UI is off.
 - Everything else from main comes along: `.glb` props, `StudioSpriteMedia`, E / R / T / F / G / backtick shortcuts, Shift-scaling, dock windows, physics props.
 - Next: user compiles (scons), then checks the Studio menu, Godot Advanced, the Godot UI / Pin Native Bars sync, Reset Layout on a Kimya tab and on an Events or Assets tab.
-=======
 ## Lifelike lighting, GLB node_path props and playtest fixes (C++ not compiled yet)
 - Environment: `tonemap_mode` (linear / filmic / aces / agx; omitted = linear, new scenes = agx), `tonemap_exposure` 0.1-4, `ssao` / `ssil` blocks, `sky_radiance`. `shadow_blur` 0-10 on scene lights, prop lights and the preset sun. Rows in Environment & Lighting and the light inspectors (Side Scroll, Maps, Assets); lighting presets carry the new keys. See STUDIO_SPEC.md, "Lifelike lighting".
 - Prop material: `normal_texture_path`, `normal_scale` (-4..4), `roughness_texture_path` (triplanar like the albedo texture); Normal Map / Roughness Map rows in the 3D Prop Maker.
@@ -1432,9 +1430,6 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - Smoke test: `_check_lifelike_lighting()`, `_check_glb_node_path()`. Not run (no scons, no Godot run in this pass).
 - Part A (rm_server_rack drag lag and mouse fallback) is untouched on purpose; the investigation and A/B test plan are in the session notes.
 - Next: user compiles (scons), runs `smoke_cli.gd` on a scratch copy of the RM project, then checks the new rows and presets, Split GLB on a multi-node model, F5 / F6 in Studio, a scaled Player Spawn in the Play tab and the game, and the Play canvas focus ring.
-<<<<<<< HEAD
->>>>>>> origin/main
-=======
 
 ## Freezes, cursor restore, shortcuts and curated Split GLB (C++ not compiled yet)
 - Prop and model caches in `StudioPropBuilder` and `prop_builder.gd`; in-place gizmo drags with one rebuild on release; gizmo end-on, lost-release and off-grid fixes.
@@ -1442,4 +1437,41 @@ The last C++ Studio update before Stage 5 (GDScript runtime). Built on Stage 4D 
 - New `studio_split_dialog.{h,cpp}`; Prop Library multi-select Delete and Manage / Delete by Source GLB.
 - Smoke test: `_check_prop_cache()`.
 - Next: compile (scons), run `smoke_cli.gd` on a scratch copy of the RM project, then try: opening and dragging in a big scene, right-click in docked and floating panels, backtick, F5 / F6, and Split GLB on a large pack (whole-pack click, filters, more than 50 saved, bulk delete).
->>>>>>> origin/main
+
+## Kimya Phase 9 (2026-12-15, written, not compiled)
+
+- **Audio:** `volume` (0..2) and `pan` (-1..1) on audio clips (`studio_kimya_timeline.{h,cpp}`); Volume and Pan sliders and boxes in the Timeline's Clip / Track Inspector (`studio_kimya_timeline_page.{h,cpp}`); the shared `StudioKimyaMixer` applies them (volume dB, panned clips get a runtime bus with `AudioEffectPanner`); Deliver adds `volume=` and `pan=` filters only when not default (`studio_kimya_deliver_page.cpp`).
+- **Arrows:** Left / Right = one frame on Nodes and Timeline, guarded by the new `StudioUI::arrow_steps()` (`studio_editor_plugin.{h,cpp}`).
+- **Hide:** node-level `hidden`; double-click a card body to toggle. `StudioKimyaGraph::apply` hides the holder (and overlay layers); a hidden Camera isn't the render camera; dimmed card and outliner row. Deliver follows through the same build and apply.
+- **Marquee:** left-drag box select in the Nodes viewer, Shift adds, Shift+click toggles, gizmo moves, rotates and scales the whole selection (`studio_kimya_nodes_page.{h,cpp}`, `StudioPropViewport::project_point`).
+- **Focus rings:** `StudioUI::strip_focus_rings` over the Studio and the Node Inspector; buttons take no focus.
+- **Rename:** right-click Rename..., outliner double-click, graph title double-click, Inspector Name; `StudioKimyaGraph::rename_node`.
+- **Decisions:** hidden Camera falls through to the next; card body hides, title bar renames; marquee uses the bounds' centre; rotation turns each object in place; the Deliver pan law is a linear balance and may differ slightly from the preview's `AudioEffectPanner`.
+- **Not touched:** `studio_kimya_dock.cpp` (its header buttons already take no focus and its active-window border is drawn by the dock; the Studio-wide strip covers its panel contents).
+- **Risks to check when building:** the include paths `servers/audio/audio_server.h` and `servers/audio/effects/audio_effect_panner.h` (not looked up, as core directories were off limits); `GraphNode::get_titlebar_hbox()`; `Math::linear_to_db`.
+- **To check after building (scons not run):** set Volume 0, 1, 2 and Pan hard left and right on a clip, play on Timeline and in a Nodes shot, then render a short mp4 and listen; undo and redo a volume edit; Left / Right on both pages, while typing in a field and a SpinBox, in the outliner list, with a dialog open, while flying, and while playing; double-click a card body to hide and show a Camera, a Light, a Transform with children and an ImageOverlay, in the viewer and in Deliver; marquee over several objects, Shift add, Shift+click toggle, then Move, Rotate, Scale, Delete, Undo; double-click an outliner row, a card title and use Rename...; click each toolbar, HUD and inspector button and confirm no blue border; the active sub-window still has its blue border.
+
+## Kimya Batch A: foundation, UI cleanup, node copy/paste (2026-12-18)
+
+- New: `studio_drag_number.{h,cpp}` (replaces SpinBox on visible tabs) and `studio_theme.{h,cpp}` (Studio-root theme, font tiers, focus release).
+- Window title bars became slim grips; blue focus borders removed; Nodes Viewer is edge to edge without its button and hint strip.
+- Removed node modifiers, the Text3D follower delay and VideoPlane chroma key; old shots load and lose them on the next save.
+- Node copy/paste: skips a second Render node; Stage Outliner selects several.
+- Removed leftover merge-conflict markers from this file, keeping every section.
+- C++ not compiled and not run.
+
+## Kimya Batch B: unified Keyframes panel (2026-12-18)
+
+- New `studio_kimya_keyframes.{h,cpp}`: dope sheet and curves in one window with a shared ruler, playhead, view and key selection; replaces the Timeline / Tracks and Curves windows.
+- Diamond box / Shift selection, group retime, delete, copy, cut, paste and duplicate of keys.
+- Right / middle / Space drag pans, wheel zooms, Home fits all keys. Right-click no longer deletes a diamond.
+- Drawn-symbol toolbar and a monospace timecode pill; layout schema 3 with new Nodes defaults.
+- C++ not compiled and not run.
+
+## Kimya Batch C: Timeline first, Resolve-style clip properties (2026-12-19)
+
+- Timeline is the first tab; double-click a shot opens Nodes at the playhead's frame; Send to Nodes Shot for video and image clips.
+- Timeline schema 3: image clips, linked video and audio, track lock, dB volume, pan, Transform, Cropping and clip keyframes.
+- Blade, snapping toggle (S no longer splits), multi-select, beat popover.
+- New `studio_kimya_compositor` (preview and Deliver) and `studio_kimya_clip_inspector`.
+- C++ not compiled and not run.

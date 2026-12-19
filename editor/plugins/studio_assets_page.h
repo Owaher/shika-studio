@@ -23,7 +23,7 @@ class MeshInstance3D;
 class Node3D;
 class OptionButton;
 class PopupMenu;
-class SpinBox;
+class StudioDragNumber;
 class Sprite3D;
 class StudioDockCanvas;
 class StudioPropViewport;
@@ -148,29 +148,29 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 	LineEdit *id_edit = nullptr;
 	LineEdit *tags_edit = nullptr;
 	CheckBox *collision_check = nullptr;
-	SpinBox *prop_opacity_spin = nullptr;
+	StudioDragNumber *prop_opacity_spin = nullptr;
 	// Physics defaults (see STUDIO_SPEC.md, "Physics props"): the mode, then mass, friction, bounce,
 	// gravity_scale and push_impulse. A value at its default isn't stored.
 	OptionButton *physics_mode_option = nullptr;
-	SpinBox *physics_spins[5] = {};
-	SpinBox *part_opacity_spin = nullptr;
+	StudioDragNumber *physics_spins[5] = {};
+	StudioDragNumber *part_opacity_spin = nullptr;
 	Tree *parts_tree = nullptr;
 
 	// Inspector: the selected part.
 	Control *part_box = nullptr;
 	LineEdit *part_name_edit = nullptr;
 	Label *shape_label = nullptr;
-	SpinBox *vec_spins[3][3] = {};
+	StudioDragNumber *vec_spins[3][3] = {};
 	LineEdit *texture_edit = nullptr;
 	LineEdit *normal_edit = nullptr; // Triplanar normal map (texture_dialog_face -2).
-	SpinBox *normal_scale_spin = nullptr;
+	StudioDragNumber *normal_scale_spin = nullptr;
 	LineEdit *roughness_map_edit = nullptr; // Triplanar roughness map (texture_dialog_face -3).
 	CheckBox *triplanar_check = nullptr;
 	ColorPickerButton *tint_picker = nullptr;
-	SpinBox *uv_spin = nullptr;
-	SpinBox *roughness_spin = nullptr;
+	StudioDragNumber *uv_spin = nullptr;
+	StudioDragNumber *roughness_spin = nullptr;
 	ColorPickerButton *emission_picker = nullptr;
-	SpinBox *emission_energy_spin = nullptr;
+	StudioDragNumber *emission_energy_spin = nullptr;
 	OptionButton *filter_option = nullptr;
 	Control *faces_box = nullptr;
 	struct FaceRow {
@@ -190,15 +190,15 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 	Control *light_box = nullptr;
 	LineEdit *light_name_edit = nullptr;
 	OptionButton *light_type_option = nullptr;
-	SpinBox *light_spins[2][3] = {}; // Position, rotation.
+	StudioDragNumber *light_spins[2][3] = {}; // Position, rotation.
 	ColorPickerButton *light_color_picker = nullptr;
-	SpinBox *light_energy_spin = nullptr;
-	SpinBox *light_range_spin = nullptr;
-	SpinBox *light_angle_spin = nullptr;
-	SpinBox *light_opacity_spin = nullptr;
+	StudioDragNumber *light_energy_spin = nullptr;
+	StudioDragNumber *light_range_spin = nullptr;
+	StudioDragNumber *light_angle_spin = nullptr;
+	StudioDragNumber *light_opacity_spin = nullptr;
 	CheckBox *light_ray_check = nullptr;
 	CheckBox *light_shadow_check = nullptr;
-	SpinBox *light_shadow_blur_spin = nullptr;
+	StudioDragNumber *light_shadow_blur_spin = nullptr;
 	MeshInstance3D *light_overlay = nullptr;
 
 	// Viewport tools.
@@ -219,7 +219,7 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 	OptionButton *character_option = nullptr;
 	OptionButton *sheet_option = nullptr;
 	OptionButton *facing_option = nullptr;
-	SpinBox *reference_pixel_spin = nullptr; // Metres per sheet pixel, as on a scene NPC.
+	StudioDragNumber *reference_pixel_spin = nullptr; // Metres per sheet pixel, as on a scene NPC.
 	Sprite3D *reference_sprite = nullptr;
 	String reference_id;
 	Vector3 reference_position = Vector3(1.0, 0.0, 0.0);
@@ -229,18 +229,18 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 
 	// Material and parametric tools.
 	OptionButton *preset_option = nullptr;
-	SpinBox *metallic_spin = nullptr;
-	SpinBox *alpha_spin = nullptr;
-	SpinBox *uv_offset_spins[3] = {};
+	StudioDragNumber *metallic_spin = nullptr;
+	StudioDragNumber *alpha_spin = nullptr;
+	StudioDragNumber *uv_offset_spins[3] = {};
 	Button *punch_button = nullptr;
 	Button *hollow_button = nullptr;
 	Button *flush_button = nullptr;
 	ConfirmationDialog *punch_dialog = nullptr;
 	OptionButton *punch_type_option = nullptr;
 	OptionButton *punch_axis_option = nullptr;
-	SpinBox *punch_spins[4] = {}; // Width, height, horizontal offset, vertical offset.
+	StudioDragNumber *punch_spins[4] = {}; // Width, height, horizontal offset, vertical offset.
 	ConfirmationDialog *hollow_dialog = nullptr;
-	SpinBox *hollow_spin = nullptr;
+	StudioDragNumber *hollow_spin = nullptr;
 	CheckBox *hollow_floor_check = nullptr;
 	CheckBox *hollow_ceiling_check = nullptr;
 

@@ -45,7 +45,7 @@ class Label;
 class LineEdit;
 class Node3D;
 class OptionButton;
-class SpinBox;
+class StudioDragNumber;
 
 // Kimya puppets (see KIMYA_SPEC.md, "Puppets"): res://puppets/<puppet_id>/<part>.png, every part exported at the
 // full canvas size, and res://puppets/<puppet_id>/puppet.json with the rig. Coordinates are canvas pixels
@@ -127,13 +127,13 @@ class StudioKimyaRigEditor : public ConfirmationDialog {
 	Label *status_label = nullptr;
 	ItemList *part_list = nullptr;
 	OptionButton *parent_option = nullptr;
-	SpinBox *pivot_spins[2] = {};
-	SpinBox *offset_spins[2] = {};
-	SpinBox *scale_spins[2] = {};
-	SpinBox *z_spin = nullptr;
-	SpinBox *rot_spin = nullptr;
-	SpinBox *pixel_size_spin = nullptr;
-	SpinBox *origin_spins[2] = {};
+	StudioDragNumber *pivot_spins[2] = {};
+	StudioDragNumber *offset_spins[2] = {};
+	StudioDragNumber *scale_spins[2] = {};
+	StudioDragNumber *z_spin = nullptr;
+	StudioDragNumber *rot_spin = nullptr;
+	StudioDragNumber *pixel_size_spin = nullptr;
+	StudioDragNumber *origin_spins[2] = {};
 	Label *swaps_label = nullptr;
 	OptionButton *swap_target_option = nullptr;
 	StudioKimyaRigPreview *preview = nullptr;

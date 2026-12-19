@@ -30,8 +30,10 @@
 
 #pragma once
 
+#include "servers/audio/effects/audio_effect_panner.h"
 #include "core/string/ustring.h"
 #include "core/templates/hash_map.h"
+#include "core/templates/vector.h"
 #include "core/variant/array.h"
 #include "core/variant/dictionary.h"
 #include "scene/main/node.h"
@@ -39,17 +41,46 @@
 
 class AudioStreamPlayer;
 
-// The multi-track timeline, res://data/kimya_timeline.json (see KIMYA_SPEC.md, "Timeline, schema 2"):
-// {schema_version: 2, bpm, snap_to_beats, beat_markers: [seconds],
-//  tracks: [{id, type: "video" | "audio", name, mute, solo}],
-//  clips: [{id, track, kind: "shot" | "video" | "audio", path, start_sec, in_sec, out_sec, source_sec?}]}.
+// The multi-track timeline, res://data/kimya_timeline.json (see KIMYA_SPEC.md, "Timeline, schema 3"):
+// {schema_version: 3, snapping, snap_to_beats, bpm, beat_markers: [seconds],
+//  tracks: [{id, type: "video" | "audio", name, mute, solo, lock}],
+//  clips: [{id, track, kind: "shot" | "video" | "image" | "audio", path, start_sec, in_sec, out_sec, source_sec?, link_id?,
+//           keys?: {param: [{t, v, interp}]},                  // t is the clip's source time.
+//           transform?, crop?,                                 // Picture clips.
+//           volume_on?, volume_db?, pan_on?, pan?}]}.          // Audio clips.
 // A clip shows in_sec..out_sec of its shot or file from start_sec; a track's clips never overlap. Video tracks are
-// listed top first: the first audible one with a clip at a time is the picture. A gap is black.
-// (Not to be confused with StudioKimyaTimeline, the Nodes page's keyframe strip.)
+// listed top first and composited bottom up. Clips with the same link_id are edited together while Link is on.
 namespace StudioKimyaSequence {
 inline constexpr const char *PATH = "res://data/kimya_timeline.json";
 inline constexpr const char *BACKUP_PATH = "res://data/kimya_timeline.v1.bak.json"; // The single-track file.
+inline constexpr const char *BACKUP_V2_PATH = "res://data/kimya_timeline.v2.bak.json"; // Before dB and Transform.
 static constexpr double MIN_CLIP = 0.05; // Seconds.
+static constexpr double IMAGE_SECONDS = 5.0; // A new image clip.
+
+// An animatable clip property. Sections "transform" and "crop" are stored in the clip's dictionary of that name;
+// "volume" and "pan" on the clip itself.
+struct ClipParam {
+	const char *name; // Also the key track's name.
+	const char *section;
+	const char *field;
+	double def;
+	double min;
+	double max;
+	double step;
+};
+const ClipParam *clip_param(const String &p_name); // nullptr when there is none.
+bool section_on(const Dictionary &p_clip, const String &p_section);
+void set_section_on(const Dictionary &p_clip, const String &p_section, bool p_on);
+// The key curve at p_source_time, else the stored value.
+double param_value(const Dictionary &p_clip, const String &p_name, double p_source_time);
+bool param_keyed(const Dictionary &p_clip, const String &p_name);
+bool has_key_at(const Dictionary &p_clip, const String &p_name, double p_source_time, double p_tolerance);
+// Writes the key at p_source_time when the property is animated, else the stored value.
+void set_param(const Dictionary &p_clip, const String &p_name, double p_value, double p_source_time, double p_tolerance);
+void toggle_key(const Dictionary &p_clip, const String &p_name, double p_source_time, double p_tolerance);
+void reset_param(const Dictionary &p_clip, const String &p_name); // Removes its keys too.
+// Fills every property a clip of its kind has, clamped.
+void fill_clip_defaults(const Dictionary &p_clip);
 
 Dictionary get_default(); // One video track, one audio track, no clips.
 // Every key present and valid; unknown keys are kept, markers sorted, IDs unique, overlaps trimmed. A schema 1
@@ -63,12 +94,23 @@ String write(const Dictionary &p_data); // An error message, or "". Backs a sche
 Ref<AudioStream> load_audio(const String &p_path);
 // Seconds of an audio or video file; 0 when it can't be told (a video needs FFmpeg).
 double media_length(const String &p_path);
-String kind_of_file(const String &p_path); // "audio", "video" or "".
+String kind_of_file(const String &p_path); // "audio", "video", "image" or "".
 
 double clip_length(const Dictionary &p_clip);
 double clip_end(const Dictionary &p_clip);
 double total_length(const Dictionary &p_data); // The last clip's end, on any track.
 double picture_length(const Dictionary &p_data); // The last video-track clip's end: what a render covers.
+struct Layer {
+	int clip = -1; // Index into "clips".
+	double source_time = 0.0;
+};
+Vector<Layer> layers_at(const Dictionary &p_data, double p_time); // The visible picture clips, bottom first.
+bool is_locked(const Dictionary &p_data, const String &p_track_id);
+PackedStringArray linked_clips(const Dictionary &p_data, const String &p_id); // p_id and its link partners.
+String make_link_id(const Dictionary &p_data);
+// Splits every clip of p_ids that p_time falls inside; the right halves of a link group are linked to each other.
+// Returns how many were split.
+int split_clips(Dictionary &r_data, const PackedStringArray &p_ids, double p_time);
 int find_clip(const Dictionary &p_data, const String &p_id); // -1 when none.
 int find_track(const Dictionary &p_data, const String &p_id);
 String first_track(const Dictionary &p_data, const String &p_type);
@@ -102,7 +144,14 @@ class StudioKimyaMixer : public Node {
 	struct Voice {
 		AudioStreamPlayer *player = nullptr;
 		double origin = 0.0; // Timeline time of the file's start.
+		String bus; // A runtime bus holding the pan effect; "" while the clip is centered.
+		Ref<AudioEffectPanner> panner;
 	};
+	void _apply_mix(Voice &r_voice, double p_volume_db, double p_pan);
+	void _remove_buses();
+
+protected:
+	void _notification(int p_what);
 
 	HashMap<String, Ref<AudioStream>> streams;
 	HashMap<String, Voice> voices; // By clip ID.

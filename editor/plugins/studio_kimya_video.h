@@ -47,8 +47,7 @@ class Material;
 class OptionButton;
 class ProgressBar;
 class QuadMesh;
-class ShaderMaterial;
-class SpinBox;
+class StudioDragNumber;
 class StandardMaterial3D;
 class TextureRect;
 
@@ -119,16 +118,15 @@ class StudioKimyaVideoPlane : public MeshInstance3D {
 	StudioKimyaVideoDecoder video;
 	Ref<QuadMesh> quad;
 	Ref<StandardMaterial3D> standard;
-	Ref<ShaderMaterial> keyed; // Used instead of standard with a chroma key.
 
 public:
 	// p_billboard: "disabled", "enabled" or "fixed_y". Returns false when p_path can't be opened.
-	bool open(const String &p_path, bool p_shaded, bool p_chroma_key, const String &p_billboard);
+	bool open(const String &p_path, bool p_shaded, const String &p_billboard);
 	double get_length() const; // Seconds; 0 when unknown.
 	Size2i get_pixel_size() const { return video.get_size(); }
 	// Puts the frame at p_video_time (seconds) on the quad.
 	void show_time(double p_video_time);
-	void set_look(double p_width_m, double p_opacity, const Color &p_key_color, double p_key_threshold);
+	void set_look(double p_width_m, double p_opacity);
 };
 
 // The trim dialog's bar: the whole video, the Start Marker (drag it) and the part this shot plays.
@@ -174,13 +172,13 @@ class StudioKimyaVideoTrimDialog : public AcceptDialog {
 	StudioKimyaVideoTrimBar *bar = nullptr;
 	Label *status_label = nullptr;
 	ProgressBar *progress = nullptr;
-	SpinBox *in_spin = nullptr;
-	SpinBox *entry_spin = nullptr;
-	SpinBox *speed_spin = nullptr;
+	StudioDragNumber *in_spin = nullptr;
+	StudioDragNumber *entry_spin = nullptr;
+	StudioDragNumber *speed_spin = nullptr;
 	CheckBox *loop_check = nullptr;
-	SpinBox *width_spin = nullptr;
+	StudioDragNumber *width_spin = nullptr;
 	OptionButton *billboard_option = nullptr;
-	SpinBox *opacity_spin = nullptr;
+	StudioDragNumber *opacity_spin = nullptr;
 	CheckBox *lit_check = nullptr;
 
 	double _length() const;

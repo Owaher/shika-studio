@@ -7,11 +7,13 @@
 #include "core/math/math_funcs.h"
 #include "core/math/plane.h"
 #include "core/object/callable_mp.h"
+#include "editor/plugins/studio_drag_number.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_prop_tools.h"
 #include "editor/plugins/studio_prop_viewport.h"
 #include "editor/plugins/studio_scene3d_builder.h" // Characters and their sheets.
+#include "editor/plugins/studio_theme.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
@@ -28,7 +30,6 @@
 #include "scene/gui/panel_container.h"
 #include "scene/gui/popup_menu.h"
 #include "scene/gui/separator.h"
-#include "scene/gui/spin_box.h"
 #include "scene/gui/tree.h"
 #include "scene/resources/immediate_mesh.h"
 #include "scene/resources/texture.h"
@@ -74,18 +75,19 @@ static void _grid_row(GridContainer *p_grid, const char *p_label, Control *p_con
 	p_grid->add_child(p_control);
 }
 
-static SpinBox *_make_spin(double p_min, double p_max, double p_step, double p_value) {
-	SpinBox *spin = memnew(SpinBox);
+static StudioDragNumber *_make_spin(double p_min, double p_max, double p_step, double p_value) {
+	StudioDragNumber *spin = memnew(StudioDragNumber);
 	spin->set_min(p_min);
 	spin->set_max(p_max);
 	spin->set_step(p_step);
 	spin->set_value_no_signal(p_value);
+	spin->set_default_value(p_value);
 	return spin;
 }
 
 // Enables or disables every input under p_node (a locked item's inspector is read-only).
 static void _set_controls_enabled(Node *p_node, bool p_enabled) {
-	if (SpinBox *spin = Object::cast_to<SpinBox>(p_node)) {
+	if (StudioDragNumber *spin = Object::cast_to<StudioDragNumber>(p_node)) {
 		spin->set_editable(p_enabled);
 		return;
 	}
@@ -1114,6 +1116,7 @@ void StudioAssetsPage::_build_tool_row() {
 void StudioAssetsPage::_build_light_inspector(Control *p_inspector) {
 	Label *heading = memnew(Label);
 	heading->set_text(TTRC("Lights"));
+	StudioTheme::make_header(heading);
 	p_inspector->add_child(heading);
 	lights_tree = memnew(Tree);
 	lights_tree->set_hide_root(true);
@@ -1144,7 +1147,7 @@ void StudioAssetsPage::_build_light_inspector(Control *p_inspector) {
 	for (int group = 0; group < 2; group++) {
 		HBoxContainer *row = memnew(HBoxContainer);
 		for (int axis = 0; axis < 3; axis++) {
-			SpinBox *spin = _make_spin(group == 0 ? -1000 : -360, group == 0 ? 1000 : 360, group == 0 ? 0.01 : 0.1, 0);
+			StudioDragNumber *spin = _make_spin(group == 0 ? -1000 : -360, group == 0 ? 1000 : 360, group == 0 ? 0.01 : 0.1, 0);
 			spin->set_h_size_flags(SIZE_EXPAND_FILL);
 			spin->set_prefix(String::chr('X' + axis));
 			spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_light_vec_changed).bind(group, axis));
@@ -1192,7 +1195,7 @@ void StudioAssetsPage::_build_material_extras(GridContainer *p_grid) {
 	_grid_row(p_grid, TTRC("Alpha"), alpha_spin);
 	HBoxContainer *offset_row = memnew(HBoxContainer);
 	for (int axis = 0; axis < 3; axis++) {
-		SpinBox *spin = _make_spin(-64, 64, 0.01, 0);
+		StudioDragNumber *spin = _make_spin(-64, 64, 0.01, 0);
 		spin->set_h_size_flags(SIZE_EXPAND_FILL);
 		spin->set_prefix(String::chr('X' + axis));
 		spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_uv_offset_changed).bind(axis));

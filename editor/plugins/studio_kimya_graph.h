@@ -58,7 +58,6 @@ String get_type_label(const String &p_type); // Translated.
 int get_input_count(const String &p_type); // 0, 1, or MAX_MERGE_INPUTS (merge).
 bool has_output(const String &p_type); // Every type but render.
 bool is_overlay_type(const String &p_type); // dialogue_box, balloon, subtitle, image_overlay: on-screen, no 3D transform.
-PackedStringArray get_modifier_types(); // shake, follow, look_at, path, expression, follower (Text3D glyphs).
 PackedStringArray get_interpolations(); // linear, smooth, stepped.
 // The fixed choices of a parameter or modifier field (light_type, billboard, asset_kind, ease, ...); empty when free.
 PackedStringArray get_param_choices(const String &p_key);
@@ -70,7 +69,6 @@ bool is_animatable_param(const String &p_param, const Variant &p_value);
 // Data.
 Dictionary default_shot(const String &p_id, const String &p_title); // Camera and Sun -> Merge -> Render.
 Dictionary default_node(const String &p_type, const String &p_id);
-Dictionary default_modifier(const String &p_type, const String &p_param);
 Dictionary default_camera_move(double p_start);
 // Every key present and in range; unknown keys are kept, bad connections dropped, keys sorted by time.
 Dictionary normalize(const Dictionary &p_shot);
@@ -79,6 +77,12 @@ PackedStringArray list_shots(); // Every res://shots/*.json, sorted.
 Dictionary read_shot(const String &p_path, String &r_error); // Normalized; empty with r_error when unreadable.
 String write_shot(const String &p_path, const Dictionary &p_shot); // An error message, or "".
 String make_node_id(const Dictionary &p_shot, const String &p_type); // <type>_<n>, unused.
+// Renames a node (its display name; the ID, and so every wire and target, stays). False when the name is empty after
+// trimming, unchanged, or the node is missing.
+bool rename_node(Dictionary &r_shot, const String &p_id, const String &p_name);
+// Phase 9: a node's "hidden" flag (node level, default false). A hidden node, and everything wired into it, is left out
+// of the viewer and of renders; a hidden Camera is not the render camera. Render itself can't be hidden.
+bool is_hidden(const Dictionary &p_node);
 // The node with this ID (shared with p_shot, so editing it edits the shot), or an empty Dictionary.
 Dictionary find_node(const Dictionary &p_shot, const String &p_id);
 
@@ -122,15 +126,8 @@ bool get_handle(const Array &p_keys, int p_index, int p_component, bool p_out, d
 // that isn't broken, the other side turns to the same slope.
 void set_handle(Array &r_keys, int p_index, int p_component, bool p_out, double p_dt, double p_dv, bool p_break);
 void align_handles(Array &r_keys, int p_index); // Clears broken: the in side follows the out side.
-// The parameter at p_time: its curve (or static value) at the node's quantized time, then its modifiers in order.
+// The parameter at p_time: its curve (or static value) at the node's quantized time.
 Variant evaluate(const Dictionary &p_shot, const Dictionary &p_node, const String &p_param, double p_time, double p_fps);
-// Deterministic value noise in -1..1, smooth in p_x, one independent stream per seed and component.
-double noise(int p_seed, double p_x, int p_component = 0);
-// A safe math expression: numbers, + - * / % ^, parentheses, the variables in p_vars and pi / tau, and
-// sin cos tan asin acos atan abs floor ceil round sqrt exp log sign frac, atan2 pow min max fmod step,
-// clamp lerp smoothstep, noise(x[, seed]). False with r_error on a syntax error or a non-finite result.
-bool evaluate_expression(const String &p_expression, const HashMap<String, double> &p_vars, double &r_value, String &r_error);
-
 // Building: nodes build real Godot nodes through the shared Studio builders.
 struct Build {
 	Node3D *root = nullptr; // The Render node's tree; the caller owns it. nullptr without a Render node.

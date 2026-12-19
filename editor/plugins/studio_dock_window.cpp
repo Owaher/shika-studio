@@ -36,12 +36,28 @@
 #include "scene/gui/button.h"
 #include "scene/gui/label.h"
 #include "scene/gui/scroll_container.h"
+#include "scene/main/viewport.h"
 #include "scene/resources/style_box_flat.h"
 
 static const char *LAYOUT_PATH = "res://data/studio_layout.json";
 static constexpr real_t BORDER = 5; // Resize border, in unscaled pixels.
 static constexpr real_t CORNER = 14; // Corner grab size.
 static constexpr real_t SNAP_DISTANCE = 12; // Magnetic snapping range.
+
+// The buttons float over the content, so they carry their own flat dark box.
+static void _style_window_button(Button *p_button) {
+	Ref<StyleBoxFlat> box;
+	box.instantiate();
+	box->set_bg_color(Color(0.07, 0.075, 0.09, 0.92));
+	box->set_corner_radius_all(2 * EDSCALE);
+	for (const char *state : { "normal", "hover", "pressed" }) {
+		p_button->add_theme_style_override(state, box);
+	}
+	p_button->add_theme_font_size_override("font_size", int(10 * EDSCALE));
+	p_button->set_focus_mode(Control::FOCUS_NONE);
+	p_button->set_default_cursor_shape(Control::CURSOR_ARROW);
+	p_button->hide();
+}
 
 // ---------------------------------------------------------------------------
 // StudioDockWindow
@@ -61,32 +77,18 @@ StudioDockWindow::StudioDockWindow() {
 	inner->add_theme_constant_override("separation", 0);
 	add_child(inner);
 
-	header = memnew(HBoxContainer);
-	header->set_mouse_filter(MOUSE_FILTER_PASS); // Presses on the empty header drag the window.
-	header->set_custom_minimum_size(Size2(0, 22 * EDSCALE));
+	header = memnew(Control);
+	header->set_mouse_filter(MOUSE_FILTER_PASS); // Presses on the grip drag the window.
+	header->set_custom_minimum_size(Size2(0, _header_height()));
 	inner->add_child(header);
 
-	title_label = memnew(Label);
-	title_label->set_h_size_flags(SIZE_EXPAND_FILL);
-	title_label->set_mouse_filter(MOUSE_FILTER_IGNORE);
-	title_label->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_ELLIPSIS);
-	title_label->set_vertical_alignment(VERTICAL_ALIGNMENT_CENTER);
-	title_label->add_theme_constant_override("line_spacing", 0);
-	header->add_child(title_label);
-
 	shade_button = memnew(Button);
-	shade_button->set_flat(true);
-	shade_button->set_focus_mode(FOCUS_NONE);
 	shade_button->set_tooltip_text(TTRC("Collapse to the title bar, or expand."));
 	shade_button->connect(SceneStringName(pressed), callable_mp(this, &StudioDockWindow::_shade_pressed));
-	header->add_child(shade_button);
 
 	maximize_button = memnew(Button);
-	maximize_button->set_flat(true);
-	maximize_button->set_focus_mode(FOCUS_NONE);
 	maximize_button->set_tooltip_text(TTRC("Fill the workspace, or restore (also: double-click the title bar)."));
 	maximize_button->connect(SceneStringName(pressed), callable_mp(this, &StudioDockWindow::_maximize_pressed));
-	header->add_child(maximize_button);
 
 	scroll = memnew(ScrollContainer);
 	scroll->set_v_size_flags(SIZE_EXPAND_FILL);
@@ -95,6 +97,12 @@ StudioDockWindow::StudioDockWindow() {
 	scroll->set_vertical_scroll_mode(ScrollContainer::SCROLL_MODE_AUTO);
 	inner->add_child(scroll);
 
+	// After the content, so they draw over it.
+	for (Button *button : { shade_button, maximize_button }) {
+		_style_window_button(button);
+		add_child(button);
+	}
+	set_process_input(true);
 	_update_buttons();
 }
 
@@ -106,15 +114,17 @@ void StudioDockWindow::_notification(int p_what) {
 		} break;
 		case NOTIFICATION_DRAW: {
 			const Size2 size = get_size();
-			draw_style_box(frame_style, Rect2(Point2(), size)); // Active or not: one dark border.
-			const real_t b = Math::round(EDSCALE);
-			draw_rect(Rect2(b, b, size.x - 2 * b, _header_height() + (BORDER * EDSCALE - b)), Color(0.17, 0.18, 0.23));
+			draw_style_box(frame_style, Rect2(Point2(), size)); // The same flat edge whether focused or not.
+			const Point2 grip(size.x * 0.5, BORDER * EDSCALE + _header_height() * 0.5);
+			for (int i = -2; i <= 2; i++) {
+				draw_circle(grip + Vector2(i * 6 * EDSCALE, 0), 1.3 * EDSCALE, Color(1, 1, 1, 0.3));
+			}
 		} break;
 	}
 }
 
 real_t StudioDockWindow::_header_height() const {
-	return 22 * EDSCALE;
+	return 8 * EDSCALE;
 }
 
 real_t StudioDockWindow::_shaded_height() const {
@@ -125,6 +135,11 @@ void StudioDockWindow::_layout_inner() {
 	const real_t b = BORDER * EDSCALE;
 	inner->set_position(Point2(b, b));
 	inner->set_size(get_size() - Size2(2 * b, 2 * b));
+	const Size2 button(18 * EDSCALE, 16 * EDSCALE);
+	maximize_button->set_position(Point2(get_size().x - b - button.x, b));
+	maximize_button->set_size(button);
+	shade_button->set_position(Point2(get_size().x - b - button.x * 2 - 2 * EDSCALE, b));
+	shade_button->set_size(button);
 }
 
 void StudioDockWindow::_update_buttons() {
@@ -133,12 +148,12 @@ void StudioDockWindow::_update_buttons() {
 }
 
 void StudioDockWindow::set_title(const String &p_title) {
-	title_label->set_text(p_title);
-	title_label->set_tooltip_text(p_title);
+	title_text = p_title;
+	header->set_tooltip_text(p_title); // The only place the name shows.
 }
 
 String StudioDockWindow::get_title() const {
-	return title_label->get_text();
+	return title_text;
 }
 
 void StudioDockWindow::set_content(Control *p_content) {
@@ -187,6 +202,20 @@ void StudioDockWindow::reset_layout() {
 	maximized = false;
 	_update_buttons();
 	apply_layout();
+}
+
+// Shade and maximize show only while the pointer is over the top of this window.
+void StudioDockWindow::input(const Ref<InputEvent> &p_event) {
+	const Ref<InputEventMouseMotion> motion = p_event;
+	if (motion.is_null() || !is_visible_in_tree()) {
+		return;
+	}
+	const Point2 at = motion->get_global_position() - get_global_position();
+	const Control *hovered = get_viewport()->gui_get_hovered_control();
+	const bool show = hovered && (hovered == this || is_ancestor_of(hovered)) && Rect2(0, 0, get_size().x, 30 * EDSCALE).has_point(at);
+	for (Button *button : { shade_button, maximize_button }) {
+		button->set_visible(show);
+	}
 }
 
 void StudioDockWindow::set_focused(bool p_focused) {

@@ -11,6 +11,7 @@
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
+#include "editor/plugins/studio_drag_number.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/plugins/studio_god_rays.h"
 #include "editor/plugins/studio_prop_builder.h"
@@ -19,6 +20,7 @@
 #include "editor/plugins/studio_scene3d_builder.h" // Walk solids, for ray occlusion.
 #include "editor/plugins/studio_snap_choice.h"
 #include "editor/plugins/studio_dock_window.h"
+#include "editor/plugins/studio_theme.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
@@ -37,7 +39,6 @@
 #include "scene/gui/popup_menu.h"
 #include "scene/gui/scroll_container.h"
 #include "scene/gui/separator.h"
-#include "scene/gui/spin_box.h"
 #include "scene/gui/split_container.h"
 #include "scene/gui/tree.h"
 #include "scene/resources/3d/primitive_meshes.h"
@@ -1886,6 +1887,7 @@ StudioAssetsPage::StudioAssetsPage() {
 	// The prop.
 	Label *prop_heading = memnew(Label);
 	prop_heading->set_text(TTRC("Prop"));
+	StudioTheme::make_header(prop_heading);
 	inspector->add_child(prop_heading);
 	GridContainer *prop_grid = memnew(GridContainer);
 	prop_grid->set_columns(2);
@@ -1906,10 +1908,11 @@ StudioAssetsPage::StudioAssetsPage() {
 	collision_check->set_text(TTRC("Has Collision"));
 	collision_check->connect(SceneStringName(toggled), callable_mp(this, &StudioAssetsPage::_collision_toggled));
 	_add_row(prop_grid, TTRC("Collision"), collision_check);
-	prop_opacity_spin = memnew(SpinBox);
+	prop_opacity_spin = memnew(StudioDragNumber);
 	prop_opacity_spin->set_min(0);
 	prop_opacity_spin->set_max(1);
 	prop_opacity_spin->set_step(0.05);
+	prop_opacity_spin->set_default_value(1.0);
 	prop_opacity_spin->set_value_no_signal(1.0);
 	prop_opacity_spin->set_tooltip_text(TTRC("How solid the whole prop looks (multiplied with each part's Opacity). Collision doesn't change."));
 	prop_opacity_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_prop_opacity_changed));
@@ -1925,10 +1928,12 @@ StudioAssetsPage::StudioAssetsPage() {
 		static const char *labels[5] = { TTRC("Mass (kg)"), TTRC("Friction"), TTRC("Bounce"), TTRC("Gravity Scale"), TTRC("Push Impulse") };
 		static const double ranges[5][3] = { { 0.01, 10000, 0.01 }, { 0, 1, 0.01 }, { 0, 1, 0.01 }, { -10, 10, 0.05 }, { 0, 100, 0.1 } };
 		for (int i = 0; i < 5; i++) {
-			SpinBox *spin = memnew(SpinBox);
+			StudioDragNumber *spin = memnew(StudioDragNumber);
 			spin->set_min(ranges[i][0]);
 			spin->set_max(ranges[i][1]);
 			spin->set_step(ranges[i][2]);
+			static const double defaults[5] = { 1.0, 0.8, 0.1, 1.0, 2.5 };
+			spin->set_default_value(defaults[i]);
 			spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_physics_value_changed).bind(i));
 			physics_spins[i] = spin;
 			_add_row(prop_grid, labels[i], spin);
@@ -1945,6 +1950,7 @@ StudioAssetsPage::StudioAssetsPage() {
 	// Parts.
 	Label *parts_heading = memnew(Label);
 	parts_heading->set_text(TTRC("Parts"));
+	StudioTheme::make_header(parts_heading);
 	VBoxContainer *parts_box = memnew(VBoxContainer);
 	parts_box->add_child(parts_heading);
 	dock_canvas->add_window("parts", TTR("Parts Hierarchy"), StudioUI::frame(parts_box), Rect2(0, 0, 0.2, 1), Size2(170, 160));
@@ -1967,6 +1973,7 @@ StudioAssetsPage::StudioAssetsPage() {
 	inspector->add_child(part_content);
 	Label *part_heading = memnew(Label);
 	part_heading->set_text(TTRC("Selected Part"));
+	StudioTheme::make_header(part_heading);
 	part_content->add_child(part_heading);
 	GridContainer *part_grid = memnew(GridContainer);
 	part_grid->set_columns(2);
@@ -1984,10 +1991,11 @@ StudioAssetsPage::StudioAssetsPage() {
 	for (int group = 0; group < 3; group++) {
 		HBoxContainer *row = memnew(HBoxContainer);
 		for (int axis = 0; axis < 3; axis++) {
-			SpinBox *spin = memnew(SpinBox);
+			StudioDragNumber *spin = memnew(StudioDragNumber);
 			spin->set_min(group_min[group]);
 			spin->set_max(group_max[group]);
 			spin->set_step(group_step[group]);
+			spin->set_default_value(group == 2 ? 1.0 : 0.0);
 			spin->set_h_size_flags(SIZE_EXPAND_FILL);
 			spin->set_prefix(String::chr('X' + axis));
 			spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_vec_changed).bind(group, axis));
@@ -1997,10 +2005,11 @@ StudioAssetsPage::StudioAssetsPage() {
 		_add_row(part_grid, group_labels[group], row);
 	}
 
-	part_opacity_spin = memnew(SpinBox);
+	part_opacity_spin = memnew(StudioDragNumber);
 	part_opacity_spin->set_min(0);
 	part_opacity_spin->set_max(1);
 	part_opacity_spin->set_step(0.05);
+	part_opacity_spin->set_default_value(1.0);
 	part_opacity_spin->set_value_no_signal(1.0);
 	part_opacity_spin->set_tooltip_text(TTRC("How solid this part looks. Collision doesn't change."));
 	part_opacity_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_part_opacity_changed));
@@ -2008,6 +2017,7 @@ StudioAssetsPage::StudioAssetsPage() {
 
 	Label *material_heading = memnew(Label);
 	material_heading->set_text(TTRC("Material"));
+	StudioTheme::make_header(material_heading);
 	part_content->add_child(material_heading);
 	GridContainer *material_grid = memnew(GridContainer);
 	material_grid->set_columns(2);
@@ -2038,26 +2048,29 @@ StudioAssetsPage::StudioAssetsPage() {
 	tint_picker->set_custom_minimum_size(Size2(0, 24) * EDSCALE);
 	tint_picker->connect("color_changed", callable_mp(this, &StudioAssetsPage::_tint_changed));
 	_add_row(material_grid, TTRC("Tint"), tint_picker);
-	uv_spin = memnew(SpinBox);
+	uv_spin = memnew(StudioDragNumber);
 	uv_spin->set_min(0.01);
 	uv_spin->set_max(64);
 	uv_spin->set_step(0.01);
+	uv_spin->set_default_value(1.0);
 	uv_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_uv_changed));
 	_add_row(material_grid, TTRC("UV Scale"), uv_spin);
-	roughness_spin = memnew(SpinBox);
+	roughness_spin = memnew(StudioDragNumber);
 	roughness_spin->set_min(0);
 	roughness_spin->set_max(1);
 	roughness_spin->set_step(0.01);
+	roughness_spin->set_default_value(0.8);
 	roughness_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_roughness_changed));
 	_add_row(material_grid, TTRC("Roughness"), roughness_spin);
 	emission_picker = memnew(ColorPickerButton);
 	emission_picker->set_custom_minimum_size(Size2(0, 24) * EDSCALE);
 	emission_picker->connect("color_changed", callable_mp(this, &StudioAssetsPage::_emission_color_changed));
 	_add_row(material_grid, TTRC("Emission"), emission_picker);
-	emission_energy_spin = memnew(SpinBox);
+	emission_energy_spin = memnew(StudioDragNumber);
 	emission_energy_spin->set_min(0);
 	emission_energy_spin->set_max(16);
 	emission_energy_spin->set_step(0.05);
+	emission_energy_spin->set_default_value(0.0);
 	emission_energy_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_emission_energy_changed));
 	_add_row(material_grid, TTRC("Emission Energy"), emission_energy_spin);
 	filter_option = memnew(OptionButton);
@@ -2082,10 +2095,11 @@ StudioAssetsPage::StudioAssetsPage() {
 	normal_clear->connect(SceneStringName(pressed), callable_mp(this, &StudioAssetsPage::_texture_clear).bind(-2));
 	normal_row->add_child(normal_clear);
 	_add_row(material_grid, TTRC("Normal Map"), normal_row);
-	normal_scale_spin = memnew(SpinBox);
+	normal_scale_spin = memnew(StudioDragNumber);
 	normal_scale_spin->set_min(-4.0);
 	normal_scale_spin->set_max(4.0);
 	normal_scale_spin->set_step(0.05);
+	normal_scale_spin->set_default_value(1.0);
 	normal_scale_spin->set_value_no_signal(1.0);
 	normal_scale_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_normal_scale_changed));
 	_add_row(material_grid, TTRC("Normal Scale"), normal_scale_spin);
@@ -2112,6 +2126,7 @@ StudioAssetsPage::StudioAssetsPage() {
 	part_content->add_child(faces_content);
 	Label *faces_heading = memnew(Label);
 	faces_heading->set_text(TTRC("Face Textures (override the texture above)"));
+	StudioTheme::make_header(faces_heading);
 	faces_content->add_child(faces_heading);
 	const char *face_names[7] = { "top", "bottom", "front", "back", "left", "right", "slope" };
 	for (int i = 0; i < 7; i++) {

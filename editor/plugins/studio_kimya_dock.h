@@ -36,18 +36,33 @@
 class Button;
 class Label;
 class StudioKimyaDock;
+class StudioKimyaWindow;
+
+// Lies over a flush window's content and answers only near the window's edges, so they still resize it.
+class StudioKimyaEdges : public Control {
+	GDCLASS(StudioKimyaEdges, Control);
+
+public:
+	StudioKimyaWindow *window = nullptr;
+	virtual bool has_point(const Point2 &p_point) const override;
+	virtual CursorShape get_cursor_shape(const Point2 &p_position) const override; // The window's resize arrows.
+};
 
 // One sub-window of a StudioKimyaDock: a header bar (drag to move, double-click to maximize), a shade and a
 // maximize button, and 8 resize handles around the content.
 class StudioKimyaWindow : public Control {
 	GDCLASS(StudioKimyaWindow, Control);
 
+	friend class StudioKimyaEdges;
+
 	StudioKimyaDock *dock = nullptr;
-	Label *title = nullptr;
+	Control *grip = nullptr; // The drag handle.
 	Button *collapse_button = nullptr;
 	Button *maximize_button = nullptr;
 	Control *body = nullptr; // Clips the content.
-	bool active = false; // The blue border.
+	StudioKimyaEdges *edge_overlay = nullptr; // Shown on a flush window.
+	bool flush = false; // The content runs to the frame.
+	bool active = false; // The last clicked window.
 	bool collapsed = false;
 	bool maximized = false;
 
@@ -59,6 +74,7 @@ protected:
 	void _notification(int p_what);
 
 public:
+	virtual void input(const Ref<InputEvent> &p_event) override;
 	virtual void gui_input(const Ref<InputEvent> &p_event) override;
 
 	static real_t header_height();
@@ -66,6 +82,7 @@ public:
 
 	void setup(StudioKimyaDock *p_dock, const String &p_title, Control *p_content);
 	void set_active(bool p_active);
+	void set_flush();
 	void set_state(bool p_collapsed, bool p_maximized);
 
 	StudioKimyaWindow();
@@ -134,6 +151,7 @@ public:
 	// p_changed is called after panels are shown, hidden or reset.
 	void setup(const String &p_page, const Callable &p_changed);
 	// p_rect is the default place, as fractions of the canvas. Later panels start above earlier ones.
+	void set_panel_flush(const String &p_id);
 	void add_panel(const String &p_id, const String &p_title, Control *p_content, const Rect2 &p_rect, bool p_hidden = false);
 	void load(); // Call once every panel is added.
 	void reset(); // Back to the default arrangement.

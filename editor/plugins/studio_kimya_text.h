@@ -41,7 +41,7 @@ class Node;
 class Node3D;
 
 // Kimya text (see KIMYA_SPEC.md, "Text and on-screen text"): the Text3D node (one mesh per glyph, so letters
-// animate on their own, with the Follower modifier, a typewriter and text on a path), lyric / subtitle cue
+// animate on their own, with a typewriter and text on a path), lyric / subtitle cue
 // import, and the DialogueBox, Balloon and Subtitle overlays. Overlays are Controls in a CanvasLayer inside
 // the viewer's SubViewport, so the live preview and a Movie Maker render draw them the same way (burned in).
 namespace StudioKimyaText {
@@ -64,9 +64,6 @@ Dictionary cue_at(const Array &p_cues, double p_time); // The cue showing at p_t
 // cue) and held there until the next cue.
 void add_typewriter_keys(Dictionary &r_node, const Array &p_cues);
 
-// Follower: each glyph's rank (it is delayed by rank * delay_sec) for left_to_right, right_to_left,
-// center_out or random (repeatable for one seed).
-Vector<double> follower_ranks(int p_count, const String &p_order, int p_seed);
 
 // Text3D: (re)builds the glyphs under p_holder's "Glyphs" when the text or layout changes, then places,
 // shows and colours them for p_time.
@@ -76,6 +73,6 @@ void apply_text3d(Node3D *p_holder, const Dictionary &p_shot, const Dictionary &
 Node *build_overlay(const String &p_type);
 void apply_overlay(Node3D *p_holder, const Dictionary &p_shot, const Dictionary &p_node, const HashMap<String, Vector<Node3D *>> &p_nodes, double p_time, double p_fps);
 
-String self_test(); // Lyric parsing, cues and follower ranks; "" when all pass.
+String self_test(); // Lyric parsing and cues; "" when all pass.
 
 } // namespace StudioKimyaText

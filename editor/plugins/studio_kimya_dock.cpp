@@ -37,11 +37,13 @@
 #include "core/object/callable_mp.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/button.h"
-#include "scene/gui/label.h"
 #include "scene/main/viewport.h"
 #include "scene/main/window.h"
+#include "scene/resources/style_box_flat.h"
 
-static constexpr int LAYOUT_SCHEMA_VERSION = 2; // 1 was the split-and-tab dock; its pages fall back to defaults.
+// 1 was the split-and-tab dock; 3 merged Nodes' timeline and curves windows. A page saved with windows that no longer
+// exist falls back to its defaults; other pages keep their arrangement.
+static constexpr int LAYOUT_SCHEMA_VERSION = 3;
 static constexpr int SNAP_DISTANCE = 12;
 static constexpr int CORNER_REACH = 14;
 
@@ -78,8 +80,23 @@ static void _write_page(const String &p_page, const Dictionary &p_entry) {
 // ---------------------------------------------------------------------------------------------
 // StudioKimyaWindow.
 
+// The buttons float over the content, so they carry their own flat dark box.
+static void _style_window_button(Button *p_button) {
+	Ref<StyleBoxFlat> box;
+	box.instantiate();
+	box->set_bg_color(Color(0.07, 0.075, 0.09, 0.92));
+	box->set_corner_radius_all(2 * EDSCALE);
+	for (const char *state : { "normal", "hover", "pressed" }) {
+		p_button->add_theme_style_override(state, box);
+	}
+	p_button->add_theme_font_size_override("font_size", int(10 * EDSCALE));
+	p_button->set_focus_mode(Control::FOCUS_NONE);
+	p_button->set_default_cursor_shape(Control::CURSOR_ARROW);
+	p_button->hide();
+}
+
 real_t StudioKimyaWindow::header_height() {
-	return Math::round(26 * EDSCALE);
+	return Math::round(8 * EDSCALE);
 }
 
 real_t StudioKimyaWindow::frame_width() {
@@ -88,9 +105,23 @@ real_t StudioKimyaWindow::frame_width() {
 
 void StudioKimyaWindow::setup(StudioKimyaDock *p_dock, const String &p_title, Control *p_content) {
 	dock = p_dock;
-	title->set_text(p_title);
+	grip->set_tooltip_text(p_title); // The only place the name shows.
 	body->add_child(p_content);
 	p_content->set_anchors_and_offsets_preset(PRESET_FULL_RECT);
+}
+
+bool StudioKimyaEdges::has_point(const Point2 &p_point) const {
+	return Rect2(Point2(), get_size()).has_point(p_point) && window->_edges_at(p_point) != 0;
+}
+
+Control::CursorShape StudioKimyaEdges::get_cursor_shape(const Point2 &p_position) const {
+	return window->get_cursor_shape(p_position);
+}
+
+void StudioKimyaWindow::set_flush() {
+	flush = true;
+	edge_overlay->show();
+	notification(NOTIFICATION_RESIZED);
 }
 
 void StudioKimyaWindow::set_active(bool p_active) {
@@ -182,6 +213,20 @@ void StudioKimyaWindow::gui_input(const Ref<InputEvent> &p_event) {
 	set_default_cursor_shape(shape);
 }
 
+// Shade and maximize show only while the pointer is over the top of this window.
+void StudioKimyaWindow::input(const Ref<InputEvent> &p_event) {
+	const Ref<InputEventMouseMotion> motion = p_event;
+	if (motion.is_null() || !is_visible_in_tree()) {
+		return;
+	}
+	const Point2 at = motion->get_global_position() - get_global_position();
+	const Control *hovered = get_viewport()->gui_get_hovered_control();
+	const bool show = hovered && (hovered == this || is_ancestor_of(hovered)) && Rect2(0, 0, get_size().x, 30 * EDSCALE).has_point(at);
+	for (Button *button : { collapse_button, maximize_button }) {
+		button->set_visible(show);
+	}
+}
+
 void StudioKimyaWindow::_collapse_pressed() {
 	dock->window_toggle(this, false);
 }
@@ -195,46 +240,56 @@ void StudioKimyaWindow::_notification(int p_what) {
 	const real_t header = header_height();
 	if (p_what == NOTIFICATION_RESIZED || p_what == NOTIFICATION_ENTER_TREE || p_what == NOTIFICATION_THEME_CHANGED) {
 		const Size2 size = get_size();
-		const Size2 button(header, header);
+		const Size2 button(18 * EDSCALE, 16 * EDSCALE);
 		maximize_button->set_position(Point2(size.x - frame - button.x, frame));
 		maximize_button->set_size(button);
-		collapse_button->set_position(Point2(size.x - frame - button.x * 2, frame));
+		collapse_button->set_position(Point2(size.x - frame - button.x * 2 - 2 * EDSCALE, frame));
 		collapse_button->set_size(button);
-		title->set_position(Point2(frame + 6 * EDSCALE, frame));
-		title->set_size(Size2(MAX(size.x - frame * 2 - button.x * 2 - 6 * EDSCALE, real_t(1)), header));
-		body->set_position(Point2(frame, frame + header));
-		body->set_size(Size2(MAX(size.x - frame * 2, real_t(0)), MAX(size.y - frame * 2 - header, real_t(0))));
+		grip->set_position(Point2(frame, frame));
+		grip->set_size(Size2(MAX(size.x - frame * 2, real_t(1)), header));
+		const real_t side = flush ? MAX(1, int(EDSCALE)) : frame; // Flush: only the 1 px border stays.
+		body->set_position(Point2(side, frame + header));
+		body->set_size(Size2(MAX(size.x - side * 2, real_t(0)), MAX(size.y - frame - header - side, real_t(0))));
+		edge_overlay->set_position(Point2());
+		edge_overlay->set_size(size);
 		queue_redraw();
 	} else if (p_what == NOTIFICATION_DRAW) {
 		const Size2 size = get_size();
 		draw_rect(Rect2(Point2(), size), Color(0.13, 0.14, 0.17));
-		draw_rect(Rect2(frame, frame, size.x - frame * 2, header), active ? Color(0.2, 0.28, 0.4) : Color(0.18, 0.19, 0.23));
-		const real_t width = MAX(1, int((active ? 2 : 1) * EDSCALE));
-		draw_rect(Rect2(Point2(), size).grow(-width * 0.5), active ? Color(0.3, 0.6, 1.0) : Color(1, 1, 1, 0.16), false, width);
+		const real_t width = MAX(1, int(EDSCALE));
+		draw_rect(Rect2(Point2(), size).grow(-width * 0.5), Color(1, 1, 1, 0.16), false, width); // Active or not.
+		const Point2 centre(size.x * 0.5, frame + header * 0.5);
+		for (int i = -2; i <= 2; i++) {
+			draw_circle(centre + Vector2(i * 6 * EDSCALE, 0), 1.3 * EDSCALE, Color(1, 1, 1, 0.3));
+		}
 	}
 }
 
 StudioKimyaWindow::StudioKimyaWindow() {
 	set_clip_contents(true);
-	title = memnew(Label);
-	title->set_clip_text(true);
-	title->set_vertical_alignment(VERTICAL_ALIGNMENT_CENTER);
-	title->set_mouse_filter(MOUSE_FILTER_IGNORE);
-	add_child(title);
+	grip = memnew(Control);
+	grip->set_mouse_filter(MOUSE_FILTER_PASS); // Presses on it drag the window.
+	add_child(grip);
 	collapse_button = memnew(Button);
 	collapse_button->set_tooltip_text(TTR("Shade: keep only the header."));
 	collapse_button->connect(SceneStringName(pressed), callable_mp(this, &StudioKimyaWindow::_collapse_pressed));
 	maximize_button = memnew(Button);
 	maximize_button->set_tooltip_text(TTR("Maximize / restore (or double-click the header)."));
 	maximize_button->connect(SceneStringName(pressed), callable_mp(this, &StudioKimyaWindow::_maximize_pressed));
-	for (Button *button : { collapse_button, maximize_button }) {
-		button->set_flat(true);
-		button->set_focus_mode(FOCUS_NONE);
-		add_child(button);
-	}
 	body = memnew(Control);
 	body->set_clip_contents(true);
 	add_child(body);
+	edge_overlay = memnew(StudioKimyaEdges);
+	edge_overlay->window = this;
+	edge_overlay->set_mouse_filter(MOUSE_FILTER_PASS); // The window handles the press, in the same coordinates.
+	edge_overlay->hide();
+	add_child(edge_overlay);
+	// After the content, so they draw over it.
+	for (Button *button : { collapse_button, maximize_button }) {
+		_style_window_button(button);
+		add_child(button);
+	}
+	set_process_input(true);
 	set_state(false, false);
 }
 
@@ -262,6 +317,13 @@ int StudioKimyaDock::_find_window(const StudioKimyaWindow *p_window) const {
 void StudioKimyaDock::setup(const String &p_page, const Callable &p_changed) {
 	page = p_page;
 	changed = p_changed;
+}
+
+void StudioKimyaDock::set_panel_flush(const String &p_id) {
+	const int index = _find_panel(p_id);
+	if (index >= 0) {
+		panels[index].window->set_flush();
+	}
 }
 
 void StudioKimyaDock::add_panel(const String &p_id, const String &p_title, Control *p_content, const Rect2 &p_rect, bool p_hidden) {
@@ -347,7 +409,13 @@ void StudioKimyaDock::load() {
 	const Variant entry = pages.get_type() == Variant::DICTIONARY ? Dictionary(pages).get(page, Variant()) : Variant();
 	const Variant list = entry.get_type() == Variant::DICTIONARY ? Dictionary(entry).get("windows", Variant()) : Variant();
 	if (list.get_type() == Variant::ARRAY) {
-		const Array windows = list;
+		Array windows = list;
+		for (int i = 0; i < windows.size(); i++) {
+			if (windows[i].get_type() == Variant::DICTIONARY && _find_panel(Dictionary(windows[i]).get("id", String())) < 0) {
+				windows = Array(); // From before the windows changed: use the defaults.
+				break;
+			}
+		}
 		for (int i = 0; i < windows.size(); i++) {
 			if (windows[i].get_type() != Variant::DICTIONARY) {
 				continue;

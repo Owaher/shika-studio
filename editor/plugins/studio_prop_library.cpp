@@ -11,12 +11,12 @@
 #include "core/io/resource_loader.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
+#include "editor/plugins/studio_drag_number.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "scene/gui/check_box.h"
 #include "scene/gui/color_picker.h"
 #include "scene/gui/option_button.h"
 #include "scene/gui/slider.h"
-#include "scene/gui/spin_box.h"
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_prop_viewport.h"
 #include "editor/plugins/studio_split_dialog.h"
@@ -560,7 +560,7 @@ void StudioPropLibrary::_source_chosen() {
 	delete_dialog->popup_centered();
 }
 
-HBoxContainer *StudioPropLibrary::_make_vec3_row(const String &p_label, SpinBox **r_spins, double p_min, double p_max, double p_step, bool p_is_scale) {
+HBoxContainer *StudioPropLibrary::_make_vec3_row(const String &p_label, StudioDragNumber **r_spins, double p_min, double p_max, double p_step, bool p_is_scale) {
 	HBoxContainer *row = memnew(HBoxContainer);
 	Label *label = memnew(Label);
 	label->set_text(p_label);
@@ -568,11 +568,12 @@ HBoxContainer *StudioPropLibrary::_make_vec3_row(const String &p_label, SpinBox 
 	row->add_child(label);
 	static const char *AXES[] = { "X", "Y", "Z" };
 	for (int axis = 0; axis < 3; axis++) {
-		SpinBox *spin = memnew(SpinBox);
+		StudioDragNumber *spin = memnew(StudioDragNumber);
 		spin->set_min(p_min);
 		spin->set_max(p_max);
 		spin->set_step(p_step);
 		spin->set_prefix(AXES[axis]);
+		spin->set_default_value(p_is_scale ? 1.0 : 0.0);
 		spin->set_h_size_flags(SIZE_EXPAND_FILL);
 		if (p_is_scale) {
 			spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioPropLibrary::_scale_changed).bind(axis));

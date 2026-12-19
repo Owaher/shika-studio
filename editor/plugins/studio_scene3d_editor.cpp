@@ -10,6 +10,7 @@
 #include "core/object/callable_mp.h"
 #include "core/os/os.h"
 #include "core/templates/hash_map.h"
+#include "editor/plugins/studio_drag_number.h"
 #include "editor/plugins/studio_event_picker.h"
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
@@ -25,6 +26,7 @@
 #include "editor/plugins/studio_scene3d_builder.h"
 #include "editor/plugins/studio_snap_choice.h"
 #include "editor/settings/editor_settings.h"
+#include "editor/plugins/studio_theme.h"
 #include "editor/plugins/studio_tiles_3d.h"
 #include "editor/plugins/studio_ui_fx.h"
 #include "editor/plugins/studio_dock_window.h"
@@ -47,7 +49,6 @@
 #include "scene/gui/panel_container.h"
 #include "scene/gui/scroll_container.h"
 #include "scene/gui/separator.h"
-#include "scene/gui/spin_box.h"
 #include "scene/gui/split_container.h"
 #include "scene/gui/tree.h"
 #include "scene/resources/immediate_mesh.h"
@@ -103,6 +104,16 @@ struct StudioScene3DFieldRow {
 	const char *options;
 	int classes;
 };
+
+// What a double-click on a number box restores, for the fields with an obvious neutral value.
+static void _set_field_default(StudioDragNumber *p_spin, const StudioScene3DFieldRow &p_spec) {
+	const String key = p_spec.key;
+	if (key == "position" || key == "rotation_deg" || key.begins_with("atmo_")) {
+		p_spin->set_default_value(0.0);
+	} else if (key == "scale" || key == "opacity") {
+		p_spin->set_default_value(1.0);
+	}
+}
 
 static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 0, "title", TTRC("Title"), 0, 0, 0, 0, "", 0 },
@@ -2354,10 +2365,11 @@ void StudioScene3DEditor::_build_field(GridContainer *p_grid, int p_index) {
 		} break;
 		case F_NUMBER:
 		case F_INT: {
-			SpinBox *spin = memnew(SpinBox);
+			StudioDragNumber *spin = memnew(StudioDragNumber);
 			spin->set_min(spec.min);
 			spin->set_max(spec.max);
 			spin->set_step(spec.step);
+			_set_field_default(spin, spec);
 			spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioScene3DEditor::_field_number).bind(p_index, -1));
 			field.widgets[0] = spin;
 			field.row = spin;
@@ -2389,10 +2401,11 @@ void StudioScene3DEditor::_build_field(GridContainer *p_grid, int p_index) {
 		case F_VEC3: {
 			HBoxContainer *row = memnew(HBoxContainer);
 			for (int axis = 0; axis < 3; axis++) {
-				SpinBox *spin = memnew(SpinBox);
+				StudioDragNumber *spin = memnew(StudioDragNumber);
 				spin->set_min(spec.min);
 				spin->set_max(spec.max);
 				spin->set_step(spec.step);
+				_set_field_default(spin, spec);
 				spin->set_h_size_flags(Control::SIZE_EXPAND_FILL);
 				spin->set_prefix(String::chr('X' + axis));
 				spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioScene3DEditor::_field_number).bind(p_index, axis));
@@ -2404,10 +2417,11 @@ void StudioScene3DEditor::_build_field(GridContainer *p_grid, int p_index) {
 		case F_VEC2: {
 			HBoxContainer *row = memnew(HBoxContainer);
 			for (int axis = 0; axis < 2; axis++) {
-				SpinBox *spin = memnew(SpinBox);
+				StudioDragNumber *spin = memnew(StudioDragNumber);
 				spin->set_min(spec.min);
 				spin->set_max(spec.max);
 				spin->set_step(spec.step);
+				_set_field_default(spin, spec);
 				spin->set_h_size_flags(Control::SIZE_EXPAND_FILL);
 				spin->set_prefix(axis == 0 ? "W" : "D");
 				spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioScene3DEditor::_field_number).bind(p_index, axis));
@@ -2423,7 +2437,7 @@ void StudioScene3DEditor::_build_field(GridContainer *p_grid, int p_index) {
 
 // Enables or disables every input in an inspector row.
 static void _set_inputs_enabled(Node *p_node, bool p_enabled) {
-	if (SpinBox *spin = Object::cast_to<SpinBox>(p_node)) {
+	if (StudioDragNumber *spin = Object::cast_to<StudioDragNumber>(p_node)) {
 		spin->set_editable(p_enabled);
 		return;
 	}
@@ -2696,6 +2710,7 @@ void StudioScene3DEditor::_fill_fields() {
 	const String headings[] = { TTR("Prop"), TTR("Sprite"), TTR("NPC"), TTR("Player Spawn"), TTR("Trigger"), TTR("Sun"), TTR("Omni Light"), TTR("Spot Light"), TTR("Camera Angle Marker"), TTR("Scene Camera"), TTR("Crowd Zone"), TTR("Tile") };
 	if (cls < 0) {
 		item_heading->set_text(TTR("Nothing selected"));
+		StudioTheme::make_header(item_heading);
 	} else if (selection.size() > 1) {
 		item_heading->set_text(vformat(TTR("%d selected; editing %s (%s)"), selection.size(), String(_selected().get("name", headings[cls])), headings[cls]));
 	} else {
@@ -2730,7 +2745,7 @@ void StudioScene3DEditor::_fill_fields() {
 			} break;
 			case F_NUMBER:
 			case F_INT:
-				static_cast<SpinBox *>(field.widgets[0])->set_value_no_signal(double(value));
+				static_cast<StudioDragNumber *>(field.widgets[0])->set_value_no_signal(double(value));
 				break;
 			case F_BOOL:
 				static_cast<CheckBox *>(field.widgets[0])->set_pressed_no_signal(bool(value));
@@ -2749,13 +2764,13 @@ void StudioScene3DEditor::_fill_fields() {
 			case F_VEC3: {
 				const Vector3 v = get_vec3(info, spec.key, String(spec.key) == "scale" ? Vector3(1, 1, 1) : Vector3());
 				for (int axis = 0; axis < 3; axis++) {
-					static_cast<SpinBox *>(field.widgets[axis])->set_value_no_signal(v[axis]);
+					static_cast<StudioDragNumber *>(field.widgets[axis])->set_value_no_signal(v[axis]);
 				}
 			} break;
 			case F_VEC2: {
 				const Array pair = value.get_type() == Variant::ARRAY ? Array(value) : Array();
 				for (int axis = 0; axis < 2; axis++) {
-					static_cast<SpinBox *>(field.widgets[axis])->set_value_no_signal(axis < pair.size() ? double(pair[axis]) : 1.0);
+					static_cast<StudioDragNumber *>(field.widgets[axis])->set_value_no_signal(axis < pair.size() ? double(pair[axis]) : 1.0);
 				}
 			} break;
 		}
@@ -3208,6 +3223,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	dock_canvas->add_window("area_browser", TTR("Area Browser"), StudioUI::frame(browser), Rect2(0, 0, 0.2, 0.4), Size2(170, 150));
 	list_heading = memnew(Label);
 	list_heading->set_text(TTRC("3D Scenes"));
+	StudioTheme::make_header(list_heading);
 	browser->add_child(list_heading);
 	area_tree = memnew(StudioFolderTree);
 	area_tree->set_v_size_flags(SIZE_EXPAND_FILL);
@@ -3249,6 +3265,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	dock_canvas->add_window("hierarchy", TTR("Scene Hierarchy"), StudioUI::frame(hierarchy), Rect2(0, 0.4, 0.2, 0.6), Size2(170, 120));
 	Label *hierarchy_heading = memnew(Label);
 	hierarchy_heading->set_text(TTRC("Scene Hierarchy"));
+	StudioTheme::make_header(hierarchy_heading);
 	hierarchy->add_child(hierarchy_heading);
 	item_tree = memnew(Tree);
 	item_tree->set_hide_root(true);

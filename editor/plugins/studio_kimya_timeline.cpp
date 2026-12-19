@@ -42,10 +42,13 @@
 #include "core/templates/hash_set.h"
 #include "core/templates/list.h"
 #include "core/templates/vector.h"
+#include "editor/plugins/studio_kimya_graph.h"
 #include "editor/plugins/studio_kimya_video.h"
 #include "scene/audio/audio_stream_player.h"
+#include "servers/audio/audio_server.h"
+#include "servers/audio/effects/audio_effect_panner.h"
 
-static constexpr int SEQUENCE_SCHEMA_VERSION = 2;
+static constexpr int SEQUENCE_SCHEMA_VERSION = 3;
 static constexpr int MAX_BEATS = 20000;
 static constexpr double EPSILON = 1e-6;
 
@@ -97,6 +100,7 @@ static Dictionary _track(const String &p_id, const String &p_type, const String 
 	track["name"] = p_name;
 	track["mute"] = false;
 	track["solo"] = false;
+	track["lock"] = false;
 	return track;
 }
 
@@ -112,10 +116,217 @@ static Dictionary _clip(const String &p_id, const String &p_track, const String 
 	return clip;
 }
 
+static const StudioKimyaSequence::ClipParam CLIP_PARAMS[] = {
+	{ "zoom_x", "transform", "zoom_x", 1.0, 0.0, 100.0, 0.001 },
+	{ "zoom_y", "transform", "zoom_y", 1.0, 0.0, 100.0, 0.001 },
+	{ "pos_x", "transform", "pos_x", 0.0, -100000.0, 100000.0, 0.001 },
+	{ "pos_y", "transform", "pos_y", 0.0, -100000.0, 100000.0, 0.001 },
+	{ "rotation", "transform", "rotation", 0.0, -360.0, 360.0, 0.001 },
+	{ "anchor_x", "transform", "anchor_x", 0.0, -100000.0, 100000.0, 0.001 },
+	{ "anchor_y", "transform", "anchor_y", 0.0, -100000.0, 100000.0, 0.001 },
+	{ "pitch", "transform", "pitch", 0.0, -1.5, 1.5, 0.001 },
+	{ "yaw", "transform", "yaw", 0.0, -1.5, 1.5, 0.001 },
+	{ "crop_left", "crop", "left", 0.0, 0.0, 100000.0, 0.001 },
+	{ "crop_right", "crop", "right", 0.0, 0.0, 100000.0, 0.001 },
+	{ "crop_top", "crop", "top", 0.0, 0.0, 100000.0, 0.001 },
+	{ "crop_bottom", "crop", "bottom", 0.0, 0.0, 100000.0, 0.001 },
+	{ "softness", "crop", "softness", 0.0, 0.0, 1000.0, 0.001 },
+	{ "volume_db", "volume", "volume_db", 0.0, -100.0, 30.0, 0.1 },
+	{ "pan", "pan", "pan", 0.0, -1.0, 1.0, 0.001 },
+};
+
+const StudioKimyaSequence::ClipParam *StudioKimyaSequence::clip_param(const String &p_name) {
+	for (const ClipParam &param : CLIP_PARAMS) {
+		if (p_name == param.name) {
+			return &param;
+		}
+	}
+	return nullptr;
+}
+
+static bool _nested(const String &p_section) {
+	return p_section == "transform" || p_section == "crop";
+}
+
+// The dictionary a property is stored in; made when missing.
+static Dictionary _store(const Dictionary &p_clip, const String &p_section) {
+	Dictionary clip = p_clip;
+	if (!_nested(p_section)) {
+		return clip;
+	}
+	if (clip.get(p_section, Variant()).get_type() != Variant::DICTIONARY) {
+		clip[p_section] = Dictionary();
+	}
+	return clip[p_section];
+}
+
+static String _on_key(const String &p_section) {
+	return _nested(p_section) ? String("on") : p_section + "_on";
+}
+
+bool StudioKimyaSequence::section_on(const Dictionary &p_clip, const String &p_section) {
+	return _flag(_store(p_clip, p_section), _on_key(p_section).utf8().get_data(), true);
+}
+
+void StudioKimyaSequence::set_section_on(const Dictionary &p_clip, const String &p_section, bool p_on) {
+	_store(p_clip, p_section)[_on_key(p_section)] = p_on;
+}
+
+static Array _keys_of(const Dictionary &p_clip, const String &p_name) {
+	const Variant keys = p_clip.get("keys", Variant());
+	return keys.get_type() == Variant::DICTIONARY ? _array(keys, p_name.utf8().get_data()) : Array();
+}
+
+static void _store_keys(const Dictionary &p_clip, const String &p_name, const Array &p_keys) {
+	Dictionary clip = p_clip;
+	if (clip.get("keys", Variant()).get_type() != Variant::DICTIONARY) {
+		clip["keys"] = Dictionary();
+	}
+	Dictionary keys = clip["keys"];
+	if (p_keys.is_empty()) {
+		keys.erase(p_name);
+		if (keys.is_empty()) {
+			clip.erase("keys");
+		}
+	} else {
+		keys[p_name] = p_keys;
+	}
+}
+
+static int _key_near(const Array &p_keys, double p_time, double p_tolerance) {
+	for (int i = 0; i < p_keys.size(); i++) {
+		if (Math::abs(double(Dictionary(p_keys[i]).get("t", 0.0)) - p_time) <= p_tolerance) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+static void _insert_key(Array &r_keys, double p_time, double p_value) {
+	int at = 0;
+	while (at < r_keys.size() && double(Dictionary(r_keys[at]).get("t", 0.0)) < p_time) {
+		at++;
+	}
+	Dictionary key;
+	key["t"] = p_time;
+	key["v"] = p_value;
+	key["interp"] = "linear";
+	r_keys.insert(at, key);
+}
+
+double StudioKimyaSequence::param_value(const Dictionary &p_clip, const String &p_name, double p_source_time) {
+	const ClipParam *param = clip_param(p_name);
+	if (!param) {
+		return 0.0;
+	}
+	const Array keys = _keys_of(p_clip, p_name);
+	const double value = keys.is_empty() ? _number(_store(p_clip, param->section), param->field, param->def) : double(StudioKimyaGraph::sample_curve(keys, p_source_time));
+	return CLAMP(value, param->min, param->max);
+}
+
+bool StudioKimyaSequence::param_keyed(const Dictionary &p_clip, const String &p_name) {
+	return !_keys_of(p_clip, p_name).is_empty();
+}
+
+bool StudioKimyaSequence::has_key_at(const Dictionary &p_clip, const String &p_name, double p_source_time, double p_tolerance) {
+	return _key_near(_keys_of(p_clip, p_name), p_source_time, p_tolerance) >= 0;
+}
+
+void StudioKimyaSequence::set_param(const Dictionary &p_clip, const String &p_name, double p_value, double p_source_time, double p_tolerance) {
+	const ClipParam *param = clip_param(p_name);
+	if (!param) {
+		return;
+	}
+	const double value = CLAMP(p_value, param->min, param->max);
+	Array keys = _keys_of(p_clip, p_name);
+	if (keys.is_empty()) {
+		_store(p_clip, param->section)[param->field] = value;
+		return;
+	}
+	const int at = _key_near(keys, p_source_time, p_tolerance);
+	if (at >= 0) {
+		Dictionary key = keys[at];
+		key["v"] = value;
+	} else {
+		_insert_key(keys, p_source_time, value);
+	}
+	_store_keys(p_clip, p_name, keys);
+}
+
+void StudioKimyaSequence::toggle_key(const Dictionary &p_clip, const String &p_name, double p_source_time, double p_tolerance) {
+	const ClipParam *param = clip_param(p_name);
+	if (!param) {
+		return;
+	}
+	Array keys = _keys_of(p_clip, p_name);
+	const double value = param_value(p_clip, p_name, p_source_time);
+	const int at = _key_near(keys, p_source_time, p_tolerance);
+	if (at >= 0) {
+		keys.remove_at(at);
+		if (keys.is_empty()) {
+			_store(p_clip, param->section)[param->field] = value; // The picture doesn't jump.
+		}
+	} else {
+		_insert_key(keys, p_source_time, value);
+	}
+	_store_keys(p_clip, p_name, keys);
+}
+
+void StudioKimyaSequence::reset_param(const Dictionary &p_clip, const String &p_name) {
+	const ClipParam *param = clip_param(p_name);
+	if (param) {
+		_store_keys(p_clip, p_name, Array());
+		_store(p_clip, param->section)[param->field] = param->def;
+	}
+}
+
+void StudioKimyaSequence::fill_clip_defaults(const Dictionary &p_clip) {
+	const bool audio = _text(p_clip, "kind", "shot") == "audio";
+	for (const ClipParam &param : CLIP_PARAMS) {
+		const String section = param.section;
+		if (_nested(section) == audio) {
+			continue;
+		}
+		Dictionary store = _store(p_clip, section);
+		store[param.field] = CLAMP(_number(store, param.field, param.def), param.min, param.max);
+		set_section_on(p_clip, section, section_on(p_clip, section));
+	}
+	if (!audio) {
+		Dictionary transform = _store(p_clip, "transform");
+		transform["zoom_link"] = _flag(transform, "zoom_link", true);
+		transform["flip_h"] = _flag(transform, "flip_h", false);
+		transform["flip_v"] = _flag(transform, "flip_v", false);
+		Dictionary crop = _store(p_clip, "crop");
+		crop["retain"] = _flag(crop, "retain", false);
+	}
+	// Keys: numbers only, in time order.
+	for (const ClipParam &param : CLIP_PARAMS) {
+		const Array source = _keys_of(p_clip, param.name);
+		if (source.is_empty()) {
+			continue;
+		}
+		Array keys;
+		for (int i = 0; i < source.size(); i++) {
+			if (source[i].get_type() != Variant::DICTIONARY) {
+				continue;
+			}
+			const Dictionary old = source[i];
+			const double time = _number(old, "t", 0.0);
+			if (_key_near(keys, time, EPSILON) < 0) {
+				_insert_key(keys, time, CLAMP(_number(old, "v", param.def), param.min, param.max));
+				Dictionary key = keys[_key_near(keys, time, EPSILON)];
+				key["interp"] = _text(old, "interp", "linear");
+			}
+		}
+		_store_keys(p_clip, param.name, keys);
+	}
+}
+
 Dictionary StudioKimyaSequence::get_default() {
 	Dictionary data;
 	data["schema_version"] = SEQUENCE_SCHEMA_VERSION;
 	data["bpm"] = 120.0;
+	data["snapping"] = true;
 	data["snap_to_beats"] = true;
 	data["beat_markers"] = Array();
 	Array tracks;
@@ -169,6 +380,7 @@ Dictionary StudioKimyaSequence::normalize(const Dictionary &p_data) {
 	}
 	data["schema_version"] = SEQUENCE_SCHEMA_VERSION;
 	data["bpm"] = CLAMP(_number(data, "bpm", 120.0), 1.0, 999.0);
+	data["snapping"] = _flag(data, "snapping", true);
 	data["snap_to_beats"] = _flag(data, "snap_to_beats", true);
 	data["beat_markers"] = _sorted_markers(_array(data, "beat_markers"));
 
@@ -189,6 +401,7 @@ Dictionary StudioKimyaSequence::normalize(const Dictionary &p_data) {
 		track["name"] = _text(track, "name", id.to_upper());
 		track["mute"] = _flag(track, "mute", false);
 		track["solo"] = _flag(track, "solo", false);
+		track["lock"] = _flag(track, "lock", false);
 		tracks.push_back(track);
 	}
 	data["tracks"] = tracks;
@@ -218,7 +431,7 @@ Dictionary StudioKimyaSequence::normalize(const Dictionary &p_data) {
 		ids.insert(id);
 		clip["id"] = id;
 		String kind = _text(clip, "kind", "shot");
-		if (kind != "shot" && kind != "video" && kind != "audio") {
+		if (kind != "shot" && kind != "video" && kind != "image" && kind != "audio") {
 			kind = "shot";
 		}
 		clip["kind"] = kind;
@@ -233,6 +446,15 @@ Dictionary StudioKimyaSequence::normalize(const Dictionary &p_data) {
 		const double in = MAX(0.0, _number(clip, "in_sec", 0.0));
 		clip["in_sec"] = in;
 		clip["out_sec"] = MAX(in + MIN_CLIP, _number(clip, "out_sec", in + 5.0));
+		// Schema 2 kept audio loudness as a linear 0..2 "volume": the same loudness in dB.
+		if (kind == "audio" && clip.has("volume")) {
+			if (!clip.has("volume_db")) {
+				const double linear = MAX(0.0, _number(clip, "volume", 1.0));
+				clip["volume_db"] = linear <= 0.00001 ? -100.0 : Math::linear_to_db(linear);
+			}
+			clip.erase("volume");
+		}
+		fill_clip_defaults(clip);
 		clips.push_back(clip);
 		order.push_back(id);
 	}
@@ -264,6 +486,12 @@ String StudioKimyaSequence::write(const Dictionary &p_data) {
 			return vformat(TTR("Couldn't back up the old timeline to %s, so it wasn't replaced."), BACKUP_PATH);
 		}
 	}
+	if (FileAccess::exists(PATH) && !FileAccess::exists(BACKUP_V2_PATH)) {
+		const Variant old = JSON::parse_string(FileAccess::get_file_as_string(PATH));
+		if (old.get_type() == Variant::DICTIONARY && Dictionary(old).has("tracks") && _number(old, "schema_version", 2) < 3 && DirAccess::copy_absolute(PATH, BACKUP_V2_PATH) != OK) {
+			return vformat(TTR("Couldn't back up the old timeline to %s, so it wasn't replaced."), BACKUP_V2_PATH);
+		}
+	}
 	Error err = OK;
 	Ref<FileAccess> file = FileAccess::open(PATH, FileAccess::WRITE, &err);
 	if (file.is_null()) {
@@ -280,8 +508,11 @@ String StudioKimyaSequence::kind_of_file(const String &p_path) {
 	if (extension == "wav" || extension == "ogg" || extension == "mp3") {
 		return "audio";
 	}
-	if (extension == "ogv" || extension == "mp4" || extension == "mov" || extension == "webm") {
+	if (extension == "ogv" || extension == "mp4" || extension == "mov" || extension == "webm" || extension == "mkv") {
 		return "video";
+	}
+	if (extension == "png" || extension == "jpg" || extension == "jpeg" || extension == "webp") {
+		return "image";
 	}
 	return String();
 }
@@ -447,6 +678,92 @@ int StudioKimyaSequence::video_clip_at(const Dictionary &p_data, double p_time, 
 	return -1;
 }
 
+Vector<StudioKimyaSequence::Layer> StudioKimyaSequence::layers_at(const Dictionary &p_data, double p_time) {
+	Vector<Layer> layers;
+	const double length = picture_length(p_data);
+	const double time = length > 0.0 && p_time >= length - EPSILON && p_time <= length + EPSILON ? length - 1e-4 : p_time;
+	const Array tracks = _array(p_data, "tracks");
+	const Array clips = _array(p_data, "clips");
+	for (int t = tracks.size() - 1; t >= 0; t--) { // Listed top first.
+		const Dictionary track = tracks[t];
+		const String id = track.get("id", String());
+		if (String(track.get("type", String())) != "video" || !is_audible(p_data, id)) {
+			continue;
+		}
+		for (int i = 0; i < clips.size(); i++) {
+			const Dictionary clip = clips[i];
+			const double start = clip.get("start_sec", 0.0);
+			if (String(clip.get("track", String())) == id && time >= start - EPSILON && time < clip_end(clip) - EPSILON) {
+				Layer layer;
+				layer.clip = i;
+				layer.source_time = double(clip.get("in_sec", 0.0)) + MAX(0.0, time - start);
+				layers.push_back(layer);
+				break;
+			}
+		}
+	}
+	return layers;
+}
+
+bool StudioKimyaSequence::is_locked(const Dictionary &p_data, const String &p_track_id) {
+	const int index = find_track(p_data, p_track_id);
+	return index >= 0 && bool(Dictionary(_array(p_data, "tracks")[index]).get("lock", false));
+}
+
+PackedStringArray StudioKimyaSequence::linked_clips(const Dictionary &p_data, const String &p_id) {
+	PackedStringArray ids;
+	const int index = find_clip(p_data, p_id);
+	if (index < 0) {
+		return ids;
+	}
+	ids.push_back(p_id);
+	const Array clips = _array(p_data, "clips");
+	const String link = Dictionary(clips[index]).get("link_id", String());
+	for (int i = 0; !link.is_empty() && i < clips.size(); i++) {
+		const Dictionary clip = clips[i];
+		if (i != index && String(clip.get("link_id", String())) == link) {
+			ids.push_back(clip.get("id", String()));
+		}
+	}
+	return ids;
+}
+
+String StudioKimyaSequence::make_link_id(const Dictionary &p_data) {
+	const Array clips = _array(p_data, "clips");
+	for (int n = 1;; n++) {
+		const String id = "link_" + itos(n);
+		bool used = false;
+		for (int i = 0; i < clips.size() && !used; i++) {
+			used = String(Dictionary(clips[i]).get("link_id", String())) == id;
+		}
+		if (!used) {
+			return id;
+		}
+	}
+}
+
+int StudioKimyaSequence::split_clips(Dictionary &r_data, const PackedStringArray &p_ids, double p_time) {
+	HashMap<String, String> links; // Old link -> the right halves' link.
+	int count = 0;
+	for (const String &id : p_ids) {
+		String error;
+		const int made = split_clip(r_data, find_clip(r_data, id), p_time, error);
+		if (made < 0) {
+			continue;
+		}
+		count++;
+		Dictionary second = _array(r_data, "clips")[made];
+		const String link = second.get("link_id", String());
+		if (!link.is_empty()) {
+			if (!links.has(link)) {
+				links[link] = make_link_id(r_data);
+			}
+			second["link_id"] = links[link];
+		}
+	}
+	return count;
+}
+
 bool StudioKimyaSequence::is_free(const Dictionary &p_data, const String &p_track_id, double p_start, double p_end) {
 	const Array clips = _array(p_data, "clips");
 	for (int i = 0; i < clips.size(); i++) {
@@ -516,6 +833,7 @@ void StudioKimyaSequence::overwrite(Dictionary &r_data, const String &p_id) {
 			rest["out_sec"] = out;
 			if (left) {
 				rest["id"] = make_clip_id(r_data); // Only one clip can reach past both sides.
+				rest.erase("link_id"); // The left piece keeps the partner.
 			}
 			if (left) {
 				clip["out_sec"] = in + (start - from);
@@ -622,11 +940,77 @@ String StudioKimyaSequence::self_test() {
 	Dictionary track = Array(data["tracks"])[0];
 	track["mute"] = true;
 	check(video_clip_at(data, 0.5, source) < 0, "a muted video track is hidden");
+	// Schema 2 loudness becomes dB, and a clip's properties default in.
+	{
+		Dictionary raw = get_default();
+		const String audio_track = first_track(raw, "audio");
+		Array raw_clips;
+		Dictionary loud = _clip("a1", audio_track, "audio", "res://x.wav", 0.0, 0.0, 2.0);
+		loud["volume"] = 2.0;
+		loud["pan"] = -3.0;
+		raw_clips.push_back(loud);
+		raw_clips.push_back(_clip("a2", audio_track, "audio", "res://y.wav", 3.0, 0.0, 2.0));
+		raw["clips"] = raw_clips;
+		const Array mixed = normalize(raw)["clips"];
+		check(mixed.size() == 2 && Math::is_equal_approx(double(Dictionary(mixed[0])["volume_db"]), Math::linear_to_db(2.0)) && Math::is_equal_approx(double(Dictionary(mixed[0])["pan"]), -1.0), "old volume becomes dB and pan is clamped");
+		check(Math::is_zero_approx(double(Dictionary(mixed[1])["volume_db"])) && !Dictionary(mixed[1]).has("volume"), "audio defaults to 0 dB");
+		Dictionary clip = mixed[1];
+		toggle_key(clip, "pan", 0.0, 0.01);
+		set_param(clip, "pan", 1.0, 2.0, 0.01);
+		check(Math::is_equal_approx(param_value(clip, "pan", 1.0), 0.5), "clip keys interpolate");
+	}
 	return String(", ").join(failures);
 }
 
 // ---------------------------------------------------------------------------------------------
 // StudioKimyaMixer.
+
+// Volume is the player's; pan needs an effect, so a voice gets its own runtime bus with an AudioEffectPanner (made
+// when the clip is first panned, removed by forget() and when the mixer leaves the tree).
+void StudioKimyaMixer::_apply_mix(Voice &r_voice, double p_volume_db, double p_pan) {
+	r_voice.player->set_volume_db(float(CLAMP(p_volume_db, -100.0, 30.0)));
+	const double pan = CLAMP(p_pan, -1.0, 1.0);
+	AudioServer *server = AudioServer::get_singleton();
+	if (!server) {
+		return;
+	}
+	if (r_voice.bus.is_empty()) {
+		if (Math::is_zero_approx(pan)) {
+			return; // Centered clips stay on the default bus.
+		}
+		static int counter = 0;
+		r_voice.bus = vformat("KimyaMixer_%d", ++counter);
+		server->add_bus();
+		server->set_bus_name(server->get_bus_count() - 1, r_voice.bus);
+		r_voice.panner.instantiate();
+		server->add_bus_effect(server->get_bus_count() - 1, r_voice.panner);
+		r_voice.player->set_bus(r_voice.bus);
+	}
+	if (r_voice.panner.is_valid() && !Math::is_equal_approx(double(r_voice.panner->get_pan()), pan)) {
+		r_voice.panner->set_pan(real_t(pan));
+	}
+}
+
+void StudioKimyaMixer::_remove_buses() {
+	AudioServer *server = AudioServer::get_singleton();
+	for (KeyValue<String, Voice> &E : voices) {
+		if (server && !E.value.bus.is_empty()) {
+			const int index = server->get_bus_index(E.value.bus);
+			if (index >= 0) {
+				E.value.player->set_bus(SNAME("Master"));
+				server->remove_bus(index);
+			}
+		}
+		E.value.bus = String();
+		E.value.panner.unref();
+	}
+}
+
+void StudioKimyaMixer::_notification(int p_what) {
+	if (p_what == NOTIFICATION_EXIT_TREE) {
+		_remove_buses();
+	}
+}
 
 void StudioKimyaMixer::sync(const Dictionary &p_data, double p_time) {
 	const bool jumped = last_time < 0.0 || Math::abs(p_time - last_time) > 0.25;
@@ -661,6 +1045,9 @@ void StudioKimyaMixer::sync(const Dictionary &p_data, double p_time) {
 			voices[id] = voice;
 		}
 		Voice &voice = voices[id];
+		const double source_time = p_time - origin;
+		_apply_mix(voice, StudioKimyaSequence::section_on(clip, "volume") ? StudioKimyaSequence::param_value(clip, "volume_db", source_time) : 0.0,
+				StudioKimyaSequence::section_on(clip, "pan") ? StudioKimyaSequence::param_value(clip, "pan", source_time) : 0.0);
 		const bool moved = !Math::is_equal_approx(voice.origin, origin) || voice.player->get_stream() != stream;
 		voice.origin = origin;
 		if (moved) {
@@ -697,6 +1084,7 @@ void StudioKimyaMixer::stop() {
 
 void StudioKimyaMixer::forget() {
 	stop();
+	_remove_buses();
 	for (KeyValue<String, Voice> &E : voices) {
 		E.value.player->queue_free();
 	}

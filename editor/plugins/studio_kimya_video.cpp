@@ -40,6 +40,8 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/list.h"
+#include "editor/plugins/studio_drag_number.h"
+#include "editor/plugins/studio_theme.h"
 #include "editor/settings/editor_settings.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/box_container.h"
@@ -49,12 +51,10 @@
 #include "scene/gui/option_button.h"
 #include "scene/gui/progress_bar.h"
 #include "scene/gui/slider.h"
-#include "scene/gui/spin_box.h"
 #include "scene/gui/texture_rect.h"
 #include "scene/main/scene_tree.h"
 #include "scene/resources/3d/primitive_meshes.h"
 #include "scene/resources/material.h"
-#include "scene/resources/shader.h"
 
 static constexpr const char *SETTING_FFMPEG = "kimya/ffmpeg_path";
 
@@ -234,8 +234,8 @@ String StudioKimyaVideo::resolve(const String &p_source, String &r_problem) {
 	if (extension == "ogv") {
 		return p_source;
 	}
-	if (extension != "mp4" && extension != "mov" && extension != "webm") {
-		r_problem = vformat(TTR("%s: use .ogv, .mp4, .mov or .webm."), p_source.get_file());
+	if (extension != "mp4" && extension != "mov" && extension != "webm" && extension != "mkv") {
+		r_problem = vformat(TTR("%s: use .ogv, .mp4, .mov, .webm or .mkv."), p_source.get_file());
 		return String();
 	}
 	const String cache = _cache_path(p_source);
@@ -301,33 +301,6 @@ static int _discard_audio(void *p_udata, const float *p_data, int p_frames) {
 	return p_frames;
 }
 
-// Godot's own billboard maths, for the chroma-key shader.
-static String _key_shader_code(bool p_shaded, const String &p_billboard) {
-	String code = "shader_type spatial;\nrender_mode blend_mix, cull_disabled, depth_prepass_alpha";
-	code += p_shaded ? ";\n" : ", unshaded;\n";
-	code += "uniform sampler2D video : source_color, filter_linear;\n"
-			"uniform vec3 key_color : source_color;\n"
-			"uniform float threshold;\n"
-			"uniform float opacity;\n";
-	if (p_billboard == "enabled") {
-		code += "void vertex() {\n"
-				"	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(INV_VIEW_MATRIX[0] * length(MODEL_MATRIX[0]), INV_VIEW_MATRIX[1] * length(MODEL_MATRIX[1]), INV_VIEW_MATRIX[2] * length(MODEL_MATRIX[2]), MODEL_MATRIX[3]);\n"
-				"	MODELVIEW_NORMAL_MATRIX = mat3(MODELVIEW_MATRIX);\n"
-				"}\n";
-	} else if (p_billboard == "fixed_y") {
-		code += "void vertex() {\n"
-				"	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(vec4(normalize(cross(vec3(0.0, 1.0, 0.0), INV_VIEW_MATRIX[2].xyz)), 0.0) * length(MODEL_MATRIX[0]), vec4(0.0, 1.0, 0.0, 0.0) * length(MODEL_MATRIX[1]), vec4(normalize(cross(INV_VIEW_MATRIX[0].xyz, vec3(0.0, 1.0, 0.0))), 0.0) * length(MODEL_MATRIX[2]), MODEL_MATRIX[3]);\n"
-				"	MODELVIEW_NORMAL_MATRIX = mat3(MODELVIEW_MATRIX);\n"
-				"}\n";
-	}
-	code += "void fragment() {\n"
-			"	vec4 c = texture(video, UV);\n"
-			"	ALBEDO = c.rgb;\n"
-			"	ALPHA = opacity * smoothstep(threshold, threshold + 0.1, distance(c.rgb, key_color));\n"
-			"}\n";
-	return code;
-}
-
 bool StudioKimyaVideoDecoder::open(const String &p_path) {
 	close();
 	if (p_path.is_empty()) {
@@ -381,7 +354,7 @@ void StudioKimyaVideoDecoder::show_time(double p_video_time) {
 	shown = p_video_time;
 }
 
-bool StudioKimyaVideoPlane::open(const String &p_path, bool p_shaded, bool p_chroma_key, const String &p_billboard) {
+bool StudioKimyaVideoPlane::open(const String &p_path, bool p_shaded, const String &p_billboard) {
 	quad.instantiate();
 	quad->set_size(Size2(1.6, 0.9));
 	set_mesh(quad);
@@ -393,14 +366,6 @@ bool StudioKimyaVideoPlane::open(const String &p_path, bool p_shaded, bool p_chr
 	set_material_override(standard);
 	// Unshaded planes are a flat picture: no light on them and no shadow from them.
 	set_cast_shadows_setting(p_shaded ? SHADOW_CASTING_SETTING_DOUBLE_SIDED : SHADOW_CASTING_SETTING_OFF);
-	if (p_chroma_key) {
-		Ref<Shader> shader;
-		shader.instantiate();
-		shader->set_code(_key_shader_code(p_shaded, p_billboard));
-		keyed.instantiate();
-		keyed->set_shader(shader);
-		set_material_override(keyed);
-	}
 	return video.open(p_path); // False leaves a plain placeholder quad.
 }
 
@@ -412,7 +377,7 @@ void StudioKimyaVideoPlane::show_time(double p_video_time) {
 	video.show_time(p_video_time);
 }
 
-void StudioKimyaVideoPlane::set_look(double p_width_m, double p_opacity, const Color &p_key_color, double p_key_threshold) {
+void StudioKimyaVideoPlane::set_look(double p_width_m, double p_opacity) {
 	if (quad.is_null()) {
 		return;
 	}
@@ -425,18 +390,11 @@ void StudioKimyaVideoPlane::set_look(double p_width_m, double p_opacity, const C
 		quad->set_size(size);
 	}
 	const float opacity = CLAMP(p_opacity, 0.0, 1.0);
-	if (keyed.is_valid()) {
-		keyed->set_shader_parameter("video", texture);
-		keyed->set_shader_parameter("key_color", p_key_color);
-		keyed->set_shader_parameter("threshold", p_key_threshold);
-		keyed->set_shader_parameter("opacity", opacity);
-	} else {
-		standard->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, texture);
-		standard->set_albedo(video.is_open() ? Color(1, 1, 1, opacity) : Color(0.15, 0.15, 0.2, opacity));
-		// The depth pre-pass lets a see-through lit plane still cast its shadow.
-		const bool lit = standard->get_shading_mode() != BaseMaterial3D::SHADING_MODE_UNSHADED;
-		standard->set_transparency(opacity < 1.0f ? (lit ? BaseMaterial3D::TRANSPARENCY_ALPHA_DEPTH_PRE_PASS : BaseMaterial3D::TRANSPARENCY_ALPHA) : BaseMaterial3D::TRANSPARENCY_DISABLED);
-	}
+	standard->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, texture);
+	standard->set_albedo(video.is_open() ? Color(1, 1, 1, opacity) : Color(0.15, 0.15, 0.2, opacity));
+	// The depth pre-pass lets a see-through lit plane still cast its shadow.
+	const bool lit = standard->get_shading_mode() != BaseMaterial3D::SHADING_MODE_UNSHADED;
+	standard->set_transparency(opacity < 1.0f ? (lit ? BaseMaterial3D::TRANSPARENCY_ALPHA_DEPTH_PRE_PASS : BaseMaterial3D::TRANSPARENCY_ALPHA) : BaseMaterial3D::TRANSPARENCY_DISABLED);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -667,7 +625,7 @@ void StudioKimyaVideoTrimDialog::_notification(int p_what) {
 static VBoxContainer *_section(Control *p_parent, const String &p_title) {
 	Label *title = memnew(Label);
 	title->set_text(p_title);
-	title->add_theme_color_override("font_color", Color(0.55, 0.75, 1.0));
+	StudioTheme::make_header(title);
 	p_parent->add_child(title);
 	VBoxContainer *box = memnew(VBoxContainer);
 	p_parent->add_child(box);
@@ -685,8 +643,8 @@ static void _row(Control *p_parent, const String &p_name, Control *p_field) {
 	row->add_child(p_field);
 }
 
-static SpinBox *_spin(double p_min, double p_max, double p_step) {
-	SpinBox *spin = memnew(SpinBox);
+static StudioDragNumber *_spin(double p_min, double p_max, double p_step) {
+	StudioDragNumber *spin = memnew(StudioDragNumber);
 	spin->set_min(p_min);
 	spin->set_max(p_max);
 	spin->set_step(p_step);
@@ -739,8 +697,11 @@ StudioKimyaVideoTrimDialog::StudioKimyaVideoTrimDialog() {
 
 	VBoxContainer *timing = _section(box, TTR("Timing and Playback"));
 	in_spin = _spin(0, 36000, 0.01);
+	in_spin->set_default_value(0.0);
 	entry_spin = _spin(0, 3600, 0.01);
+	entry_spin->set_default_value(0.0);
 	speed_spin = _spin(0, 16, 0.01);
+	speed_spin->set_default_value(1.0);
 	_row(timing, TTR("Start Marker (s)"), in_spin);
 	_row(timing, TTR("Shot Entry Time (s)"), entry_spin);
 	_row(timing, TTR("Speed"), speed_spin);
@@ -749,6 +710,7 @@ StudioKimyaVideoTrimDialog::StudioKimyaVideoTrimDialog() {
 
 	VBoxContainer *framing = _section(box, TTR("3D Plane and Framing"));
 	width_spin = _spin(0.01, 1000, 0.01);
+	width_spin->set_default_value(4.0);
 	_row(framing, TTR("Width (m)"), width_spin);
 	billboard_option = memnew(OptionButton);
 	const char *modes[] = { "disabled", "fixed_y", "enabled" };
@@ -766,6 +728,7 @@ StudioKimyaVideoTrimDialog::StudioKimyaVideoTrimDialog() {
 
 	VBoxContainer *appearance = _section(box, TTR("Appearance"));
 	opacity_spin = _spin(0, 1, 0.01);
+	opacity_spin->set_default_value(1.0);
 	_row(appearance, TTR("Opacity"), opacity_spin);
 	lit_check = memnew(CheckBox);
 	lit_check->set_text(TTR("Affected by Lights & Shadows"));

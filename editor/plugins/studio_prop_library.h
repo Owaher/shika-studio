@@ -11,7 +11,7 @@ class EditorFileDialog;
 class HFlowContainer;
 class HSlider;
 class OptionButton;
-class SpinBox;
+class StudioDragNumber;
 class ItemList;
 class Label;
 class LineEdit;
@@ -66,15 +66,15 @@ class StudioPropLibrary : public HBoxContainer {
 	Label *model_path_label = nullptr;
 	LineEdit *model_name_edit = nullptr;
 	LineEdit *model_tags_edit = nullptr;
-	SpinBox *scale_spin[3] = {};
+	StudioDragNumber *scale_spin[3] = {};
 	CheckBox *scale_lock = nullptr;
 	OptionButton *pivot_option = nullptr;
 	CheckBox *collision_check = nullptr;
 	OptionButton *collision_mode_option = nullptr;
 	HBoxContainer *custom_size_row = nullptr;
 	HBoxContainer *custom_offset_row = nullptr;
-	SpinBox *collision_size_spin[3] = {};
-	SpinBox *collision_offset_spin[3] = {};
+	StudioDragNumber *collision_size_spin[3] = {};
+	StudioDragNumber *collision_offset_spin[3] = {};
 	ColorPickerButton *tint_button = nullptr;
 	HSlider *opacity_slider = nullptr;
 	bool updating_blueprint = false;
@@ -103,7 +103,7 @@ class StudioPropLibrary : public HBoxContainer {
 	void _collision_mode_changed(int p_mode);
 	void _scale_changed(double p_value, int p_axis);
 	void _name_tags_committed();
-	HBoxContainer *_make_vec3_row(const String &p_label, SpinBox **r_spins, double p_min, double p_max, double p_step, bool p_is_scale);
+	HBoxContainer *_make_vec3_row(const String &p_label, StudioDragNumber **r_spins, double p_min, double p_max, double p_step, bool p_is_scale);
 
 	void _refresh_entries();
 	void _rebuild_tag_buttons();

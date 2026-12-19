@@ -34,13 +34,17 @@
 #include "core/input/input_event.h"
 #include "core/io/file_access.h"
 #include "core/object/callable_mp.h"
+#include "editor/editor_string_names.h"
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
+#include "editor/plugins/studio_drag_number.h"
+#include "editor/plugins/studio_kimya_clip_inspector.h"
+#include "editor/plugins/studio_kimya_compositor.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/plugins/studio_kimya_dock.h"
 #include "editor/plugins/studio_kimya_project.h"
-#include "editor/plugins/studio_prop_viewport.h"
+#include "editor/plugins/studio_theme.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/node_3d.h"
@@ -53,10 +57,11 @@
 #include "scene/gui/label.h"
 #include "scene/gui/line_edit.h"
 #include "scene/gui/option_button.h"
+#include "scene/gui/popup.h"
 #include "scene/gui/popup_menu.h"
 #include "scene/gui/scroll_container.h"
 #include "scene/gui/separator.h"
-#include "scene/gui/spin_box.h"
+#include "scene/gui/slider.h"
 #include "scene/gui/split_container.h"
 #include "scene/gui/text_edit.h"
 #include "scene/gui/texture_rect.h"
@@ -230,7 +235,7 @@ String StudioKimyaTracks::_clip_at(const Point2 &p_position, int &r_edge) const 
 	const Array clips = _clips();
 	for (int i = 0; i < clips.size(); i++) {
 		const Dictionary clip = clips[i];
-		if (track.is_empty() || String(clip.get("track", String())) != track) {
+		if (track.is_empty() || String(clip.get("track", String())) != track || StudioKimyaSequence::is_locked(data, track)) {
 			continue;
 		}
 		const real_t left = _time_to_x(clip.get("start_sec", 0.0));
@@ -258,11 +263,15 @@ int StudioKimyaTracks::_marker_at(real_t p_x) const {
 	return hit;
 }
 
-Rect2 StudioKimyaTracks::_flag_rect(const String &p_track_id, bool p_solo) const {
-	return Rect2(_gutter() - (p_solo ? 23 : 45) * EDSCALE, _row_top(p_track_id) + 5 * EDSCALE, 19 * EDSCALE, 17 * EDSCALE);
+Rect2 StudioKimyaTracks::_flag_rect(const String &p_track_id, int p_flag) const {
+	return Rect2(_gutter() - (67 - 22 * p_flag) * EDSCALE, _row_top(p_track_id) + 5 * EDSCALE, 19 * EDSCALE, 17 * EDSCALE);
 }
 
-double StudioKimyaTracks::_snap(double p_time, const String &p_exclude) const {
+double StudioKimyaTracks::_snap(double p_time, const PackedStringArray &p_exclude) const {
+	const double frame = MAX(0.0, Math::round(p_time * fps) / fps);
+	if (!bool(data.get("snapping", true))) {
+		return frame;
+	}
 	double best = SNAP_PIXELS / pixels_per_second;
 	double result = -1.0;
 	const auto offer = [&](double p_candidate) {
@@ -276,7 +285,7 @@ double StudioKimyaTracks::_snap(double p_time, const String &p_exclude) const {
 	const Array clips = _clips();
 	for (int i = 0; i < clips.size(); i++) {
 		const Dictionary clip = clips[i];
-		if (String(clip.get("id", String())) != p_exclude) {
+		if (!p_exclude.has(clip.get("id", String()))) {
 			offer(clip.get("start_sec", 0.0));
 			offer(StudioKimyaSequence::clip_end(clip));
 		}
@@ -287,49 +296,160 @@ double StudioKimyaTracks::_snap(double p_time, const String &p_exclude) const {
 			offer(markers[i]);
 		}
 	}
-	return MAX(0.0, result >= 0.0 ? result : Math::round(p_time * fps) / fps);
+	return result >= 0.0 ? result : frame;
 }
 
-void StudioKimyaTracks::_move_target(double &r_start, String &r_track) const {
-	const double raw = double(original.get("start_sec", 0.0)) + (mouse.x - press.x) / (pixels_per_second * EDSCALE);
-	const double length = StudioKimyaSequence::clip_length(original);
-	const String id = original.get("id", String());
-	// Either end may snap to an edge or a beat; a plain whole frame doesn't count.
-	const double by_start = _snap(raw, id);
-	const double by_end = _snap(raw + length, id) - length;
-	const bool start_snapped = !Math::is_equal_approx(by_start, MAX(0.0, Math::round(raw * fps) / fps));
-	const bool end_snapped = !Math::is_equal_approx(by_end + length, MAX(0.0, Math::round((raw + length) * fps) / fps));
-	r_start = MAX(0.0, end_snapped && (!start_snapped || Math::abs(by_end - raw) < Math::abs(by_start - raw)) ? by_end : by_start);
-	r_track = original.get("track", String());
-	const String hovered = _track_at(mouse.y);
-	const int index = StudioKimyaSequence::find_track(data, hovered);
-	if (index >= 0 && String(Dictionary(_tracks()[index]).get("type", String())) == StudioKimyaSequence::track_type_for(original.get("kind", "shot"))) {
-		r_track = hovered;
+PackedStringArray StudioKimyaTracks::_with_links(const PackedStringArray &p_ids) const {
+	PackedStringArray all;
+	for (const String &id : p_ids) {
+		PackedStringArray group;
+		if (linked) {
+			group = StudioKimyaSequence::linked_clips(data, id);
+		} else if (StudioKimyaSequence::find_clip(data, id) >= 0) {
+			group.push_back(id);
+		}
+		for (const String &other : group) {
+			if (!all.has(other)) {
+				all.push_back(other);
+			}
+		}
 	}
+	return all;
 }
 
-// Trimming moves one edge; the other stays where it is on the timeline.
-void StudioKimyaTracks::_trim() {
-	const int index = StudioKimyaSequence::find_clip(data, selected_clip);
-	if (index < 0) {
+bool StudioKimyaTracks::_any_locked(const PackedStringArray &p_ids) const {
+	const Array clips = _clips();
+	for (const String &id : p_ids) {
+		const int index = StudioKimyaSequence::find_clip(data, id);
+		if (index >= 0 && StudioKimyaSequence::is_locked(data, Dictionary(clips[index]).get("track", String()))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+Rect2 StudioKimyaTracks::_marquee_rect() const {
+	return Rect2(press, mouse - press).abs();
+}
+
+void StudioKimyaTracks::_move_targets(double &r_shift, HashMap<String, String> &r_tracks) const {
+	r_shift = 0.0;
+	r_tracks.clear();
+	if (!originals.has(selected_clip)) {
 		return;
 	}
-	Dictionary clip = _clips()[index];
-	const double delta = (mouse.x - press.x) / (pixels_per_second * EDSCALE);
-	const double start = original.get("start_sec", 0.0);
-	const double in = original.get("in_sec", 0.0);
-	const double length = StudioKimyaSequence::clip_length(original);
-	if (drag == DRAG_IN) {
-		const double moved = CLAMP(_snap(start + delta, selected_clip) - start, -MIN(start, in), length - StudioKimyaSequence::MIN_CLIP);
-		clip["start_sec"] = start + moved;
-		clip["in_sec"] = in + moved;
-	} else {
-		double out = in + MAX(_snap(start + length + delta, selected_clip) - start, StudioKimyaSequence::MIN_CLIP);
-		const double source = original.get("source_sec", 0.0); // A file can't play past its end.
-		if (source > 0.0) {
-			out = MIN(out, MAX(source, in + StudioKimyaSequence::MIN_CLIP));
+	const Dictionary primary = originals[selected_clip];
+	PackedStringArray moving;
+	double earliest = 1e18;
+	for (const KeyValue<String, Dictionary> &E : originals) {
+		moving.push_back(E.key);
+		earliest = MIN(earliest, double(E.value.get("start_sec", 0.0)));
+		r_tracks[E.key] = E.value.get("track", String());
+	}
+	const double from = primary.get("start_sec", 0.0);
+	const double raw = from + (mouse.x - press.x) / (pixels_per_second * EDSCALE);
+	const double length = StudioKimyaSequence::clip_length(primary);
+	// Either end may snap to an edge or a beat; a plain whole frame doesn't count.
+	const double by_start = _snap(raw, moving);
+	const double by_end = _snap(raw + length, moving) - length;
+	const bool start_snapped = !Math::is_equal_approx(by_start, MAX(0.0, Math::round(raw * fps) / fps));
+	const bool end_snapped = !Math::is_equal_approx(by_end + length, MAX(0.0, Math::round((raw + length) * fps) / fps));
+	const double target = end_snapped && (!start_snapped || Math::abs(by_end - raw) < Math::abs(by_start - raw)) ? by_end : by_start;
+	r_shift = MAX(target - from, -earliest);
+
+	// Clips of the grabbed one's type move up or down with it, when every one has somewhere to go.
+	const String type = StudioKimyaSequence::track_type_for(primary.get("kind", "shot"));
+	PackedStringArray lanes;
+	for (const Dictionary &track : _rows()) {
+		if (String(track["type"]) == type) {
+			lanes.push_back(track["id"]);
 		}
-		clip["out_sec"] = out;
+	}
+	const int hovered = lanes.find(_track_at(mouse.y));
+	const int home = lanes.find(primary.get("track", String()));
+	if (hovered < 0 || home < 0 || hovered == home) {
+		return;
+	}
+	HashMap<String, String> moved(r_tracks);
+	for (const KeyValue<String, Dictionary> &E : originals) {
+		if (StudioKimyaSequence::track_type_for(E.value.get("kind", "shot")) != type) {
+			continue;
+		}
+		const int at = lanes.find(E.value.get("track", String())) + hovered - home;
+		if (at < 0 || at >= lanes.size() || StudioKimyaSequence::is_locked(data, lanes[at])) {
+			return;
+		}
+		moved[E.key] = lanes[at];
+	}
+	r_tracks = moved;
+}
+
+// Trimming moves one edge of the grabbed clip and of its link partners that share that edge.
+void StudioKimyaTracks::_trim() {
+	if (!originals.has(selected_clip)) {
+		return;
+	}
+	const Dictionary primary = originals[selected_clip];
+	const bool left = drag == DRAG_IN;
+	const double edge = left ? double(primary.get("start_sec", 0.0)) : StudioKimyaSequence::clip_end(primary);
+	PackedStringArray ids;
+	for (const KeyValue<String, Dictionary> &E : originals) {
+		ids.push_back(E.key);
+	}
+	double moved = _snap(edge + (mouse.x - press.x) / (pixels_per_second * EDSCALE), ids) - edge;
+	for (const KeyValue<String, Dictionary> &E : originals) {
+		const Dictionary &original = E.value;
+		const String kind = original.get("kind", "shot");
+		const double start = original.get("start_sec", 0.0);
+		const double in = original.get("in_sec", 0.0);
+		const double length = StudioKimyaSequence::clip_length(original);
+		if (left) {
+			const double lowest = kind == "image" ? -start : -MIN(start, in); // A still has no first frame.
+			moved = CLAMP(moved, lowest, length - StudioKimyaSequence::MIN_CLIP);
+		} else {
+			moved = MAX(moved, StudioKimyaSequence::MIN_CLIP - length);
+			const double source = original.get("source_sec", 0.0); // A file can't play past its end.
+			if (source > 0.0) {
+				moved = MIN(moved, MAX(source - in - length, 0.0));
+			}
+		}
+	}
+	const Array clips = _clips();
+	for (const KeyValue<String, Dictionary> &E : originals) {
+		const int index = StudioKimyaSequence::find_clip(data, E.key);
+		if (index < 0) {
+			continue;
+		}
+		Dictionary clip = clips[index];
+		const Dictionary &original = E.value;
+		const double in = original.get("in_sec", 0.0);
+		const double out = original.get("out_sec", 0.0);
+		if (!left) {
+			clip["out_sec"] = out + moved;
+			continue;
+		}
+		clip["start_sec"] = double(original.get("start_sec", 0.0)) + moved;
+		double new_in = in + moved;
+		double new_out = out;
+		if (original.has("keys")) {
+			clip["keys"] = Dictionary(original["keys"]).duplicate(true);
+		}
+		if (new_in < 0.0) { // An image grown leftwards: its own time starts earlier, so the keys move with it.
+			const double shift = -new_in;
+			new_in = 0.0;
+			new_out += shift;
+			const Dictionary keys = clip.get("keys", Dictionary());
+			const Array names = keys.keys();
+			for (int n = 0; n < names.size(); n++) {
+				const Array list = keys[names[n]];
+				for (int k = 0; k < list.size(); k++) {
+					Dictionary key = list[k];
+					key["t"] = double(key.get("t", 0.0)) + shift;
+				}
+			}
+		}
+		clip["in_sec"] = new_in;
+		clip["out_sec"] = new_out;
 	}
 }
 
@@ -344,8 +464,15 @@ void StudioKimyaTracks::set_data(const Dictionary &p_data, double p_fps) {
 	data = p_data;
 	fps = MAX(p_fps, 1.0);
 	selected_marker = MIN(selected_marker, int(_markers().size()) - 1);
-	if (StudioKimyaSequence::find_clip(data, selected_clip) < 0) {
-		selected_clip = String();
+	PackedStringArray kept;
+	for (const String &id : selection) {
+		if (StudioKimyaSequence::find_clip(data, id) >= 0) {
+			kept.push_back(id);
+		}
+	}
+	selection = kept;
+	if (!selection.has(selected_clip)) {
+		selected_clip = selection.is_empty() ? String() : selection[0];
 	}
 	queue_redraw();
 }
@@ -361,13 +488,28 @@ void StudioKimyaTracks::set_time(double p_time) {
 }
 
 void StudioKimyaTracks::select_clip(const String &p_id) {
-	selected_clip = p_id;
+	PackedStringArray ids;
+	if (!p_id.is_empty()) {
+		ids.push_back(p_id);
+	}
+	set_selection(_with_links(ids));
+	selected_clip = StudioKimyaSequence::find_clip(data, p_id) >= 0 ? p_id : String();
+}
+
+void StudioKimyaTracks::set_selection(const PackedStringArray &p_ids) {
+	selection = p_ids;
+	selected_clip = selection.is_empty() ? String() : selection[0];
 	selected_marker = -1;
-	const int index = StudioKimyaSequence::find_clip(data, p_id);
+	const int index = StudioKimyaSequence::find_clip(data, selected_clip);
 	if (index >= 0) {
 		selected_track = Dictionary(_clips()[index]).get("track", String());
 	}
 	queue_redraw();
+}
+
+void StudioKimyaTracks::set_blade(bool p_blade) {
+	blade = p_blade;
+	set_default_cursor_shape(blade ? CURSOR_CROSS : CURSOR_ARROW);
 }
 
 void StudioKimyaTracks::locate(const Point2 &p_global, double &r_time, String &r_track) const {
@@ -375,7 +517,7 @@ void StudioKimyaTracks::locate(const Point2 &p_global, double &r_time, String &r
 	r_time = -1.0;
 	r_track = String();
 	if (Rect2(Point2(), get_size()).has_point(local) && local.x >= _gutter()) {
-		r_time = _snap(_x_to_time(local.x), String());
+		r_time = _snap(_x_to_time(local.x), PackedStringArray());
 		r_track = _track_at(local.y);
 	}
 }
@@ -383,12 +525,18 @@ void StudioKimyaTracks::locate(const Point2 &p_global, double &r_time, String &r
 bool StudioKimyaTracks::delete_selection() {
 	Array markers = _markers();
 	Array clips = _clips();
-	const int clip = StudioKimyaSequence::find_clip(data, selected_clip);
+	const PackedStringArray ids = _with_links(selection);
 	if (selected_marker >= 0 && selected_marker < markers.size()) {
 		markers.remove_at(selected_marker);
 		selected_marker = -1;
-	} else if (clip >= 0) {
-		clips.remove_at(clip);
+	} else if (!ids.is_empty() && !_any_locked(ids)) {
+		for (const String &id : ids) {
+			const int index = StudioKimyaSequence::find_clip(data, id);
+			if (index >= 0) {
+				clips.remove_at(index);
+			}
+		}
+		selection.clear();
 		selected_clip = String();
 	} else {
 		return false;
@@ -409,7 +557,7 @@ void StudioKimyaTracks::set_callbacks(const Callable &p_seek, const Callable &p_
 void StudioKimyaTracks::_draw_clip(const Dictionary &p_clip, const Rect2 &p_box, bool p_selected, const Ref<Font> &p_font, int p_font_size) {
 	const String kind = p_clip.get("kind", "shot");
 	const String path = p_clip.get("path", String());
-	const Color color = kind == "shot" ? Color(0.24, 0.34, 0.55) : (kind == "video" ? Color(0.17, 0.43, 0.45) : Color(0.17, 0.32, 0.24));
+	const Color color = kind == "shot" ? Color(0.24, 0.34, 0.55) : (kind == "video" ? Color(0.17, 0.43, 0.45) : (kind == "image" ? Color(0.42, 0.3, 0.5) : Color(0.17, 0.32, 0.24)));
 	draw_rect(p_box, p_selected ? color.lightened(0.25) : color);
 	if (kind == "audio") {
 		const double source = p_clip.get("source_sec", 0.0);
@@ -422,13 +570,19 @@ void StudioKimyaTracks::_draw_clip(const Dictionary &p_clip, const Rect2 &p_box,
 			if (wave && !wave->is_empty() && source > 0.0) {
 				level = (*wave)[CLAMP(int(at / source * wave->size()), 0, wave->size() - 1)];
 			} else {
-				level = 0.25f + 0.2f * float(StudioKimyaGraph::noise(5, Math::floor(at * 8.0) + 0.5));
+				level = 0.25f + 0.2f * float(Math::sin(Math::floor(at * 8.0) * 12.9898)); // Placeholder bars, not the sound.
 			}
 			const real_t half = MAX(real_t(0.5), real_t(level) * p_box.size.y * 0.45f);
 			draw_line(Vector2(x, middle - half), Vector2(x, middle + half), Color(0.45, 0.85, 0.6, 0.75), 1.4 * EDSCALE);
 		}
 	}
 	draw_rect(p_box, p_selected ? Color(1, 1, 1) : Color(1, 1, 1, 0.25), false);
+	if (!String(p_clip.get("link_id", String())).is_empty() && p_box.size.x > 26 * EDSCALE) {
+		// Two chain rings.
+		const Vector2 at(p_box.get_end().x - 13 * EDSCALE, p_box.position.y + 8 * EDSCALE);
+		draw_arc(at, 3.5 * EDSCALE, 0, Math::TAU, 12, Color(1, 1, 1, 0.8), 1.2 * EDSCALE);
+		draw_arc(at + Vector2(5 * EDSCALE, 0), 3.5 * EDSCALE, 0, Math::TAU, 12, Color(1, 1, 1, 0.8), 1.2 * EDSCALE);
+	}
 	const real_t left = MAX(p_box.position.x, _gutter()); // The name stays readable when the start is scrolled off.
 	const real_t width = p_box.get_end().x - left - 8 * EDSCALE;
 	if (width > 12 * EDSCALE) {
@@ -457,26 +611,38 @@ void StudioKimyaTracks::_notification(int p_what) {
 		draw_rect(Rect2(0, top + 1, size.x, height - 2), String(track["type"]) == "video" ? Color(0.11, 0.13, 0.17) : Color(0.11, 0.14, 0.13));
 		for (int i = 0; i < clips.size(); i++) {
 			const Dictionary clip = clips[i];
-			if (String(clip.get("track", String())) != id || (moving && String(clip.get("id", String())) == selected_clip)) {
+			if (String(clip.get("track", String())) != id || (moving && originals.has(clip.get("id", String())))) {
 				continue;
 			}
 			const real_t left = _time_to_x(clip.get("start_sec", 0.0));
 			const real_t width = _time_to_x(StudioKimyaSequence::clip_end(clip)) - left;
-			_draw_clip(clip, Rect2(left, top + 3 * EDSCALE, MAX(width - 1, real_t(2)), height - 6 * EDSCALE), String(clip.get("id", String())) == selected_clip, font, font_size);
+			_draw_clip(clip, Rect2(left, top + 3 * EDSCALE, MAX(width - 1, real_t(2)), height - 6 * EDSCALE), selection.has(clip.get("id", String())), font, font_size);
 		}
 		if (!StudioKimyaSequence::is_audible(data, id)) {
 			draw_rect(Rect2(_gutter(), top + 1, size.x, height - 2), Color(0, 0, 0, 0.45));
 		}
+		if (bool(track.get("lock", false))) {
+			for (real_t x = _gutter(); x < size.x; x += 14 * EDSCALE) {
+				draw_line(Vector2(x, top + height - 2), Vector2(x + 10 * EDSCALE, top + 2), Color(1, 1, 1, 0.12), EDSCALE);
+			}
+		}
 		top += height;
 	}
 	if (moving) {
-		double start = 0.0;
-		String track;
-		_move_target(start, track);
-		const real_t height = (String(original.get("kind", "shot")) == "audio" ? AUDIO_ROW : VIDEO_ROW) * EDSCALE - 6 * EDSCALE;
-		const Rect2 box(_time_to_x(start), _row_top(track) + 3 * EDSCALE, MAX(real_t(StudioKimyaSequence::clip_length(original) * pixels_per_second * EDSCALE), real_t(2)), height);
-		_draw_clip(original, box, true, font, font_size);
-		draw_rect(box, Color(1.0, 0.85, 0.2), false, 2 * EDSCALE);
+		double shift = 0.0;
+		HashMap<String, String> targets;
+		_move_targets(shift, targets);
+		for (const KeyValue<String, Dictionary> &E : originals) {
+			const Dictionary &original = E.value;
+			const real_t height = (String(original.get("kind", "shot")) == "audio" ? AUDIO_ROW : VIDEO_ROW) * EDSCALE - 6 * EDSCALE;
+			const Rect2 box(_time_to_x(double(original.get("start_sec", 0.0)) + shift), _row_top(targets[E.key]) + 3 * EDSCALE, MAX(real_t(StudioKimyaSequence::clip_length(original) * pixels_per_second * EDSCALE), real_t(2)), height);
+			_draw_clip(original, box, true, font, font_size);
+			draw_rect(box, Color(1.0, 0.85, 0.2), false, 2 * EDSCALE);
+		}
+	}
+	if (drag == DRAG_MARQUEE && drag_moved) {
+		draw_rect(_marquee_rect(), Color(0.45, 0.65, 1.0, 0.18));
+		draw_rect(_marquee_rect(), Color(0.45, 0.65, 1.0, 0.9), false, EDSCALE);
 	}
 
 	// Track headers cover whatever scrolled under them.
@@ -487,12 +653,14 @@ void StudioKimyaTracks::_notification(int p_what) {
 		if (id == selected_track) {
 			draw_rect(Rect2(0, y + 1, 3 * EDSCALE, _row_height(track) - 2), Color(0.45, 0.65, 1.0));
 		}
-		draw_string(font, Vector2(8 * EDSCALE, y + 18 * EDSCALE), String(track.get("name", id)), HORIZONTAL_ALIGNMENT_LEFT, _gutter() - 58 * EDSCALE, font_size, Color(1, 1, 1, 0.85));
-		for (const bool solo : { false, true }) {
-			const Rect2 box = _flag_rect(id, solo);
-			const bool on = track.get(solo ? "solo" : "mute", false);
-			draw_rect(box, on ? (solo ? Color(0.85, 0.7, 0.2) : Color(0.8, 0.3, 0.3)) : Color(1, 1, 1, 0.1));
-			draw_string(font, Vector2(box.position.x + 5 * EDSCALE, box.position.y + 13 * EDSCALE), solo ? "S" : "M", HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color(1, 1, 1));
+		draw_string(font, Vector2(8 * EDSCALE, y + 18 * EDSCALE), String(track.get("name", id)), HORIZONTAL_ALIGNMENT_LEFT, _gutter() - 80 * EDSCALE, font_size, Color(1, 1, 1, 0.85));
+		static const char *keys[] = { "mute", "solo", "lock" };
+		static const char *letters[] = { "M", "S", "L" };
+		const Color lit[] = { Color(0.8, 0.3, 0.3), Color(0.85, 0.7, 0.2), Color(0.35, 0.55, 0.85) };
+		for (int flag = 0; flag < 3; flag++) {
+			const Rect2 box = _flag_rect(id, flag);
+			draw_rect(box, bool(track.get(keys[flag], false)) ? lit[flag] : Color(1, 1, 1, 0.1));
+			draw_string(font, Vector2(box.position.x + 5 * EDSCALE, box.position.y + 13 * EDSCALE), letters[flag], HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color(1, 1, 1));
 		}
 		draw_line(Vector2(0, y + _row_height(track)), Vector2(size.x, y + _row_height(track)), Color(1, 1, 1, 0.08));
 	}
@@ -513,7 +681,7 @@ void StudioKimyaTracks::_notification(int p_what) {
 			continue;
 		}
 		draw_line(Vector2(x, ruler - 8 * EDSCALE), Vector2(x, size.y), Color(1, 1, 1, 0.08));
-		draw_string(font, Vector2(x + 2 * EDSCALE, 11 * EDSCALE), vformat("%d:%02d", int(t) / 60, int(t) % 60), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color(1, 1, 1, 0.6));
+		draw_string(get_theme_font(SNAME("source"), EditorStringName(EditorFonts)), Vector2(x + 2 * EDSCALE, 11 * EDSCALE), vformat("%d:%02d", int(t) / 60, int(t) % 60), HORIZONTAL_ALIGNMENT_LEFT, -1, StudioTheme::value_font_size(), StudioTheme::value_color());
 	}
 	const Array markers = _markers();
 	for (int i = 0; i < markers.size(); i++) {
@@ -526,7 +694,7 @@ void StudioKimyaTracks::_notification(int p_what) {
 		const Vector<Vector2> head = { Vector2(x - 4 * EDSCALE, ruler - 7 * EDSCALE), Vector2(x + 4 * EDSCALE, ruler - 7 * EDSCALE), Vector2(x, ruler) };
 		draw_colored_polygon(head, color);
 	}
-	draw_string(font, Vector2(8 * EDSCALE, 14 * EDSCALE), TTR("Beats (M)"), HORIZONTAL_ALIGNMENT_LEFT, _gutter() - 10 * EDSCALE, font_size, Color(1.0, 0.75, 0.3, 0.8));
+	draw_string(font, Vector2(8 * EDSCALE, 14 * EDSCALE), String::utf8("▸ ") + TTR("Beats"), HORIZONTAL_ALIGNMENT_LEFT, _gutter() - 10 * EDSCALE, font_size, Color(1.0, 0.75, 0.3, 0.8));
 	if (clips.is_empty() && !rows.is_empty()) {
 		draw_string(font, Vector2(_gutter() + 8 * EDSCALE, _row_top(rows[0]["id"]) + 24 * EDSCALE), TTR("No clips yet: press + Add Clip or + New Shot Clip, or drop files here."), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color(1, 1, 1, 0.45));
 	}
@@ -581,11 +749,15 @@ void StudioKimyaTracks::gui_input(const Ref<InputEvent> &p_event) {
 			accept_event();
 			int edge = 0;
 			const String clip = position.x >= _gutter() ? _clip_at(position, edge) : String();
+			if (clip.is_empty() || !selection.has(clip)) {
+				select_clip(clip);
+			} else {
+				selected_clip = clip;
+			}
 			selected_track = _track_at(position.y);
-			selected_clip = clip;
 			selected_marker = -1;
 			queue_redraw();
-			menu_callback.call(get_screen_position() + position, _snap(_x_to_time(MAX(position.x, _gutter())), String()), selected_track, clip);
+			menu_callback.call(get_screen_position() + position, _snap(_x_to_time(MAX(position.x, _gutter())), PackedStringArray()), selected_track, clip);
 			return;
 		}
 		if (index != MouseButton::LEFT) {
@@ -597,19 +769,31 @@ void StudioKimyaTracks::gui_input(const Ref<InputEvent> &p_event) {
 			mouse = position;
 			const int clip_index = StudioKimyaSequence::find_clip(data, selected_clip);
 			if (finished == DRAG_CLIP && drag_moved && clip_index >= 0) {
-				double start = 0.0;
-				String track;
-				_move_target(start, track);
-				Dictionary clip = _clips()[clip_index];
-				clip["start_sec"] = start;
-				clip["track"] = track;
-				selected_track = track;
-				StudioKimyaSequence::overwrite(data, selected_clip);
+				double shift = 0.0;
+				HashMap<String, String> targets;
+				_move_targets(shift, targets);
+				const Array clips = _clips();
+				for (const KeyValue<String, Dictionary> &E : originals) {
+					const int index = StudioKimyaSequence::find_clip(data, E.key);
+					if (index >= 0) {
+						Dictionary clip = clips[index];
+						clip["start_sec"] = double(E.value.get("start_sec", 0.0)) + shift;
+						clip["track"] = targets[E.key];
+					}
+				}
+				selected_track = targets[selected_clip];
+				for (const KeyValue<String, Dictionary> &E : originals) {
+					StudioKimyaSequence::overwrite(data, E.key);
+				}
 				_changed();
 			} else if ((finished == DRAG_IN || finished == DRAG_OUT) && drag_moved && clip_index >= 0) {
-				StudioKimyaSequence::overwrite(data, selected_clip);
+				for (const KeyValue<String, Dictionary> &E : originals) {
+					StudioKimyaSequence::overwrite(data, E.key);
+				}
 				_changed();
 				resized_callback.call(selected_clip);
+			} else if (finished == DRAG_MARQUEE && !drag_moved) {
+				seek_callback.call(MAX(0.0, _x_to_time(position.x))); // A plain click on empty space.
 			} else if (finished == DRAG_MARKER && drag_moved) {
 				data["beat_markers"] = StudioKimyaSequence::normalize(data)["beat_markers"]; // Back in order.
 				selected_marker = -1;
@@ -624,16 +808,20 @@ void StudioKimyaTracks::gui_input(const Ref<InputEvent> &p_event) {
 		press = mouse = position;
 		drag_moved = false;
 		if (position.x < _gutter()) {
+			if (position.y < ruler) {
+				beats_callback.call(get_screen_position() + Vector2(0, ruler));
+				return;
+			}
 			const String track = _track_at(position.y);
 			if (track.is_empty()) {
 				return;
 			}
 			selected_track = track;
-			for (const bool solo : { false, true }) {
-				if (_flag_rect(track, solo).has_point(position)) {
+			static const char *keys[] = { "mute", "solo", "lock" };
+			for (int flag = 0; flag < 3; flag++) {
+				if (_flag_rect(track, flag).has_point(position)) {
 					Dictionary entry = _tracks()[StudioKimyaSequence::find_track(data, track)];
-					const char *key = solo ? "solo" : "mute";
-					entry[key] = !bool(entry.get(key, false));
+					entry[keys[flag]] = !bool(entry.get(keys[flag], false));
 					_changed();
 					return;
 				}
@@ -647,28 +835,74 @@ void StudioKimyaTracks::gui_input(const Ref<InputEvent> &p_event) {
 		selected_marker = position.y < ruler ? _marker_at(position.x) : -1;
 		if (selected_marker >= 0) {
 			drag = DRAG_MARKER;
-			selected_clip = String();
-			queue_redraw();
+			set_selection(PackedStringArray());
+			selected_marker = _marker_at(position.x);
+			return;
+		}
+		if (position.y < ruler) {
+			drag = DRAG_PLAYHEAD;
+			seek_callback.call(MAX(0.0, _x_to_time(position.x)));
 			return;
 		}
 		int edge = 0;
 		const String clip = _clip_at(position, edge);
-		if (position.y >= ruler) {
-			selected_clip = clip;
+		selected_track = _track_at(position.y);
+		if (clip.is_empty()) {
+			marquee_base = button->is_shift_pressed() ? selection : PackedStringArray();
+			set_selection(marquee_base);
 			selected_track = _track_at(position.y);
-		}
-		if (!clip.is_empty()) {
-			if (button->is_double_click()) {
-				open_callback.call(clip);
-				return;
-			}
-			original = Dictionary(_clips()[StudioKimyaSequence::find_clip(data, clip)]).duplicate();
-			drag = edge < 0 ? DRAG_IN : (edge > 0 ? DRAG_OUT : DRAG_CLIP);
-			queue_redraw();
+			drag = DRAG_MARQUEE;
 			return;
 		}
-		drag = DRAG_PLAYHEAD;
-		seek_callback.call(MAX(0.0, _x_to_time(position.x)));
+		PackedStringArray one;
+		one.push_back(clip);
+		const PackedStringArray group = _with_links(one);
+		if (blade) {
+			if (!_any_locked(group) && StudioKimyaSequence::split_clips(data, group, _snap(_x_to_time(position.x), PackedStringArray())) > 0) {
+				_changed();
+			}
+			return;
+		}
+		if (button->is_double_click()) {
+			open_callback.call(clip);
+			return;
+		}
+		if (button->is_shift_pressed()) {
+			PackedStringArray next = selection;
+			const bool drop = next.has(clip);
+			for (const String &id : group) {
+				if (drop) {
+					next.erase(id);
+				} else if (!next.has(id)) {
+					next.push_back(id);
+				}
+			}
+			set_selection(next);
+			return;
+		}
+		if (!selection.has(clip)) {
+			set_selection(group);
+		}
+		selected_clip = clip;
+		selected_track = _track_at(position.y);
+		drag = edge < 0 ? DRAG_IN : (edge > 0 ? DRAG_OUT : DRAG_CLIP);
+		originals.clear();
+		PackedStringArray dragged = drag == DRAG_CLIP ? _with_links(selection) : group;
+		if (_any_locked(dragged)) {
+			drag = DRAG_NONE;
+		} else {
+			const Dictionary grabbed = _clips()[StudioKimyaSequence::find_clip(data, clip)];
+			const double grabbed_edge = drag == DRAG_IN ? double(grabbed.get("start_sec", 0.0)) : StudioKimyaSequence::clip_end(grabbed);
+			for (const String &id : dragged) {
+				const Dictionary other = _clips()[StudioKimyaSequence::find_clip(data, id)];
+				// A partner trimmed apart (a J or L cut) keeps its own edge.
+				const double other_edge = drag == DRAG_IN ? double(other.get("start_sec", 0.0)) : StudioKimyaSequence::clip_end(other);
+				if (drag == DRAG_CLIP || Math::abs(other_edge - grabbed_edge) < 0.001) {
+					originals[id] = other.duplicate(true);
+				}
+			}
+		}
+		queue_redraw();
 		return;
 	}
 	const Ref<InputEventMouseMotion> motion = p_event;
@@ -678,7 +912,8 @@ void StudioKimyaTracks::gui_input(const Ref<InputEvent> &p_event) {
 	mouse = motion->get_position();
 	if (drag == DRAG_NONE) {
 		int edge = 0;
-		set_default_cursor_shape(mouse.x >= _gutter() && !_clip_at(mouse, edge).is_empty() && edge != 0 ? CURSOR_HSIZE : CURSOR_ARROW);
+		const bool over = mouse.x >= _gutter() && !_clip_at(mouse, edge).is_empty() && edge != 0;
+		set_default_cursor_shape(blade ? CURSOR_CROSS : (over ? CURSOR_HSIZE : CURSOR_ARROW));
 		return;
 	}
 	drag_moved = drag_moved || mouse.distance_to(press) > 3 * EDSCALE;
@@ -687,6 +922,24 @@ void StudioKimyaTracks::gui_input(const Ref<InputEvent> &p_event) {
 	} else if (drag == DRAG_PAN) {
 		view_start = MAX(0.0, view_start - motion->get_relative().x / (pixels_per_second * EDSCALE));
 		queue_redraw();
+	} else if (drag == DRAG_MARQUEE && drag_moved) {
+		const Rect2 box = _marquee_rect();
+		PackedStringArray hit = marquee_base;
+		const Array clips = _clips();
+		for (int i = 0; i < clips.size(); i++) {
+			const Dictionary clip = clips[i];
+			const String track = clip.get("track", String());
+			if (StudioKimyaSequence::is_locked(data, track)) {
+				continue;
+			}
+			const real_t left = _time_to_x(clip.get("start_sec", 0.0));
+			const int index = StudioKimyaSequence::find_track(data, track);
+			const Rect2 area(left, _row_top(track), _time_to_x(StudioKimyaSequence::clip_end(clip)) - left, _row_height(_tracks()[index]));
+			if (box.intersects(area) && !hit.has(clip.get("id", String()))) {
+				hit.push_back(clip.get("id", String()));
+			}
+		}
+		set_selection(_with_links(hit));
 	} else if (drag == DRAG_CLIP) {
 		queue_redraw();
 	} else if (drag_moved && (drag == DRAG_IN || drag == DRAG_OUT)) {
@@ -708,7 +961,7 @@ StudioKimyaTracks::StudioKimyaTracks() {
 	set_h_size_flags(SIZE_EXPAND_FILL);
 	set_v_size_flags(SIZE_EXPAND_FILL);
 	set_custom_minimum_size(Size2(GUTTER + 120, RULER + VIDEO_ROW + AUDIO_ROW * 2) * EDSCALE);
-	set_tooltip_text(TTR("Drag clips to move them, their edges to trim; a drop over another clip overwrites it. Right-click for more. Double-click opens a shot. Wheel zooms (over the headers: scrolls), Shift+wheel or middle-drag pans. M drops a beat marker."));
+	set_tooltip_text(TTR("Drag clips to move them, their edges to trim; a drop over another clip overwrites it. Drag empty space for a box, Shift+click adds. B is the blade, A the selection tool, S snapping. Double-click opens a shot. Wheel zooms, Shift+wheel or middle-drag pans."));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -717,7 +970,7 @@ StudioKimyaTracks::StudioKimyaTracks() {
 enum {
 	MENU_ADD_SHOT = 1,
 	MENU_NEW_SHOT,
-	MENU_ADD_AUDIO,
+	MENU_ADD_MEDIA,
 	MENU_SPLIT,
 	MENU_CUT,
 	MENU_COPY,
@@ -729,6 +982,9 @@ enum {
 	MENU_AUDIO_TRACK,
 	MENU_RENAME_TRACK,
 	MENU_DELETE_TRACK,
+	MENU_LINK,
+	MENU_UNLINK,
+	MENU_SEND,
 };
 
 void StudioKimyaTimelinePage::_load() {
@@ -785,8 +1041,7 @@ void StudioKimyaTimelinePage::_step_history(Vector<Dictionary> &r_from, Vector<D
 	r_to.push_back(back);
 	data = Dictionary(step["data"]).duplicate(true);
 	committed = data.duplicate(true);
-	shots.clear();
-	live_path = String();
+	compositor->forget();
 	tracks->set_data(data, fps);
 	_refresh_fields();
 	_load_media();
@@ -822,20 +1077,45 @@ void StudioKimyaTimelinePage::_redo() {
 // The selected clip when the playhead is over it, else the picture's clip.
 void StudioKimyaTimelinePage::_split_pressed() {
 	const double at = playing ? clock : time;
-	int index = StudioKimyaSequence::find_clip(data, tracks->get_selected_clip());
 	const Array clips = data["clips"];
-	if (index < 0 || at <= double(Dictionary(clips[index]).get("start_sec", 0.0)) || at >= StudioKimyaSequence::clip_end(clips[index])) {
-		double source = 0.0;
-		index = StudioKimyaSequence::video_clip_at(data, at, source);
+	const auto under = [&](const String &p_id) {
+		const int index = StudioKimyaSequence::find_clip(data, p_id);
+		return index >= 0 && at > double(Dictionary(clips[index]).get("start_sec", 0.0)) && at < StudioKimyaSequence::clip_end(clips[index]);
+	};
+	PackedStringArray ids;
+	for (const String &id : tracks->get_selection()) {
+		if (under(id)) {
+			ids.push_back(id);
+		}
 	}
-	String error;
-	if (StudioKimyaSequence::split_clip(data, index, at, error) < 0) {
-		status_label->set_text(error);
+	if (ids.is_empty()) { // Nothing selected there: the picture's clip.
+		double source = 0.0;
+		const int index = StudioKimyaSequence::video_clip_at(data, at, source);
+		if (index >= 0) {
+			const String id = Dictionary(clips[index]).get("id", String());
+			PackedStringArray group;
+			if (tracks->is_linked()) {
+				group = StudioKimyaSequence::linked_clips(data, id);
+			} else {
+				group.push_back(id);
+			}
+			ids = group;
+		}
+	}
+	for (const String &id : ids) {
+		const int index = StudioKimyaSequence::find_clip(data, id);
+		if (StudioKimyaSequence::is_locked(data, Dictionary(clips[index]).get("track", String()))) {
+			status_label->set_text(TTR("A track there is locked."));
+			return;
+		}
+	}
+	if (StudioKimyaSequence::split_clips(data, ids, at) == 0) {
+		status_label->set_text(TTR("Put the playhead inside a clip to split it."));
 		return;
 	}
 	tracks->set_data(data, fps);
 	_tracks_changed();
-	status_label->set_text(TTR("Split the clip."));
+	status_label->set_text(TTR("Split."));
 }
 
 void StudioKimyaTimelinePage::_clip_resized(const String &p_clip_id) {
@@ -857,8 +1137,7 @@ void StudioKimyaTimelinePage::_clip_resized(const String &p_clip_id) {
 		pending_durations[path] = current;
 	}
 	set_duration_callback.call(path, wanted);
-	shots.erase(path);
-	live_path = String();
+	compositor->forget();
 	_seek(time);
 	status_label->set_text(vformat(TTR("%s is now %s s long."), path.get_file().get_basename(), String::num(wanted, 2)));
 }
@@ -877,10 +1156,8 @@ void StudioKimyaTimelinePage::_refresh_view() {
 			shot_option->select(i);
 		}
 	}
-	shots.clear(); // Saved edits on the Nodes page show.
-	live_path = String();
-	video.close();
-	video_path = String();
+	compositor->forget(); // Saved edits on the Nodes page show.
+	compositor->set_live(true);
 	mixer->forget();
 	tracks->clear_peaks();
 	_refresh_fields();
@@ -895,7 +1172,9 @@ void StudioKimyaTimelinePage::refresh_output() {
 	String error;
 	const Dictionary output = StudioKimyaProject::read_output(error);
 	fps = MAX(1.0, double(output.get("fps", 12)));
-	viewer_frame->set_ratio(MAX(double(output.get("width", 1920)), 1.0) / MAX(double(output.get("height", 1080)), 1.0));
+	const Size2i size(MAX(int(output.get("width", 1920)), 1), MAX(int(output.get("height", 1080)), 1));
+	viewer_frame->set_ratio(double(size.x) / size.y);
+	compositor->set_output(size, 1280); // The preview is drawn no larger than this.
 	tracks->set_data(data, fps);
 	_seek(MIN(time, _length()));
 }
@@ -939,6 +1218,7 @@ void StudioKimyaTimelinePage::set_shot_callbacks(const Callable &p_create, const
 void StudioKimyaTimelinePage::_refresh_fields() {
 	bpm_spin->set_value_no_signal(data.get("bpm", 120.0));
 	snap_check->set_pressed_no_signal(data.get("snap_to_beats", true));
+	snap_button->set_pressed_no_signal(data.get("snapping", true));
 }
 
 void StudioKimyaTimelinePage::_set_dirty() {
@@ -975,7 +1255,6 @@ bool StudioKimyaTimelinePage::save_if_dirty(String &r_summary) {
 void StudioKimyaTimelinePage::_tracks_changed() {
 	_set_dirty();
 	_load_media();
-	live_path = String();
 	_seek(MIN(time, _length()));
 }
 
@@ -1028,91 +1307,65 @@ void StudioKimyaTimelinePage::_show_time() {
 	const int frame = int(Math::floor(time * fps + 1e-6));
 	time_label->set_text(vformat(TTR("Frame %d  |  %.2f s / %.2f s  |  %d fps"), frame, time, _length(), int(fps)));
 	_apply_preview();
+	_refresh_inspector();
 }
 
 void StudioKimyaTimelinePage::_apply_preview() {
-	double source = 0.0;
-	const int index = StudioKimyaSequence::video_clip_at(data, time, source);
-	const Array clips = data.get("clips", Array());
-	const Dictionary clip = index >= 0 ? Dictionary(clips[index]) : Dictionary();
-	const String kind = clip.get("kind", String());
-	const String path = clip.get("path", String());
-
-	video_backdrop->set_visible(kind != "shot");
-	video_view->set_visible(kind == "video");
-	if (kind == "shot") {
-		_apply_shot(path, source);
-	} else if (kind == "video") {
-		String problem;
-		const String ogv = StudioKimyaVideo::resolve(path, problem);
-		if (ogv != video_path) {
-			video_path = ogv;
-			video.close();
-			if (!ogv.is_empty()) {
-				video.open(ogv);
-			}
-		}
-		if (video.is_open()) {
-			video.show_time(source);
-			video_view->set_texture(video.get_texture());
-		} else {
-			video_view->set_texture(Ref<Texture2D>());
-			status_label->set_text(problem);
-		}
+	String problem;
+	if (!compositor->show_timeline(data, time, fps, problem)) {
+		status_label->set_text(problem);
 	}
-	if (index < 0) {
+	const Vector<StudioKimyaSequence::Layer> layers = StudioKimyaSequence::layers_at(data, time);
+	if (layers.is_empty()) {
 		clip_label->set_text(_length() > 0.0 ? TTR("Gap (black).") : TTR("No clips."));
-	} else {
-		const int track = StudioKimyaSequence::find_track(data, clip.get("track", String()));
-		const String name = track >= 0 ? String(Dictionary(Array(data["tracks"])[track]).get("name", String())) : String();
-		clip_label->set_text(vformat(TTR("%s: %s at %s s"), name, path.get_file().get_basename(), String::num(source, 2)));
+		return;
 	}
+	const StudioKimyaSequence::Layer &top = layers[layers.size() - 1];
+	const Dictionary clip = Array(data["clips"])[top.clip];
+	const int track = StudioKimyaSequence::find_track(data, clip.get("track", String()));
+	const String name = track >= 0 ? String(Dictionary(Array(data["tracks"])[track]).get("name", String())) : String();
+	clip_label->set_text(vformat(TTR("%s: %s at %s s"), name, String(clip.get("path", String())).get_file().get_basename(), String::num(top.source_time, 2)));
 }
 
-void StudioKimyaTimelinePage::_apply_shot(const String &p_path, double p_shot_time) {
-	if (p_path != live_path) {
-		live_path = p_path;
-		live_shot = Dictionary();
-		String error;
-		if (!p_path.is_empty()) {
-			if (!shots.has(p_path)) {
-				shots[p_path] = StudioKimyaGraph::read_shot(p_path, error);
-			}
-			live_shot = shots[p_path];
-		}
-		StudioKimyaGraph::Build fresh;
-		if (!live_shot.is_empty()) {
-			fresh = StudioKimyaGraph::build(live_shot);
-		}
-		live = StudioKimyaGraph::Build(); // Drop the old pointers before the viewport frees the old tree.
-		viewport->set_prop(fresh.root);
-		live = fresh;
-		bool has_light = false;
-		for (const KeyValue<String, Vector<Node3D *>> &E : live.nodes) {
-			has_light = has_light || String(StudioKimyaGraph::find_node(live_shot, E.key).get("type", String())) == "light";
-		}
-		viewport->set_default_sun_enabled(!has_light);
-		if (live.environment.is_valid()) {
-			viewport->set_environment_override(live.environment);
-		} else {
-			viewport->clear_environment_override();
-		}
-		if (!p_path.is_empty()) {
-			status_label->set_text(live_shot.is_empty() ? (error.is_empty() ? vformat(TTR("%s can't be read."), p_path) : error) : String(" | ").join(live.problems));
-		}
+void StudioKimyaTimelinePage::_refresh_inspector() {
+	inspected = tracks->get_selected_clip();
+	const int index = StudioKimyaSequence::find_clip(data, inspected);
+	if (index < 0) {
+		inspector->show_clip(Dictionary(), 0.0, fps);
+		return;
 	}
+	const Dictionary clip = Array(data["clips"])[index];
+	const double local = CLAMP(time - double(clip.get("start_sec", 0.0)), 0.0, StudioKimyaSequence::clip_length(clip));
+	inspector->show_clip(clip, double(clip.get("in_sec", 0.0)) + local, fps);
+}
 
-	if (live.root) {
-		StudioKimyaGraph::apply(live_shot, live, p_shot_time, fps);
-	}
-	if (live.camera && live.camera->is_inside_tree()) {
-		const Node3D *holder = live.camera->get_parent_node_3d();
-		Transform3D view = holder->get_global_transform();
-		view.basis.orthonormalize();
-		viewport->set_camera_override(view, live.camera->get_fov());
-	} else if (viewport->is_camera_overridden()) {
-		viewport->clear_camera_override();
-	}
+void StudioKimyaTimelinePage::_inspector_changed() {
+	_set_dirty();
+	_apply_preview();
+}
+
+void StudioKimyaTimelinePage::_set_blade(bool p_blade) {
+	select_button->set_pressed_no_signal(!p_blade);
+	blade_button->set_pressed_no_signal(p_blade);
+	tracks->set_blade(p_blade);
+}
+
+void StudioKimyaTimelinePage::_snapping_toggled(bool p_on) {
+	data["snapping"] = p_on;
+	snap_button->set_pressed_no_signal(p_on);
+	tracks->set_data(data, fps);
+	_set_dirty();
+}
+
+void StudioKimyaTimelinePage::_link_toggled(bool p_on) {
+	tracks->set_linked(p_on);
+	status_label->set_text(p_on ? TTR("Linked clips are edited together.") : TTR("Linked clips are edited one by one."));
+}
+
+void StudioKimyaTimelinePage::_show_beats(const Vector2 &p_position) {
+	beats_popup->set_position(p_position);
+	beats_popup->reset_size();
+	beats_popup->popup();
 }
 
 void StudioKimyaTimelinePage::_play_pressed() {
@@ -1168,7 +1421,12 @@ double StudioKimyaTimelinePage::_track_end(const String &p_track) const {
 }
 
 void StudioKimyaTimelinePage::_place(const Dictionary &p_clip) {
+	if (StudioKimyaSequence::is_locked(data, p_clip.get("track", String()))) {
+		status_label->set_text(TTR("That track is locked."));
+		return;
+	}
 	const String id = p_clip["id"];
+	StudioKimyaSequence::fill_clip_defaults(p_clip);
 	Array clips = data["clips"];
 	clips.push_back(p_clip);
 	StudioKimyaSequence::overwrite(data, id);
@@ -1189,6 +1447,8 @@ static Dictionary _new_clip(const Dictionary &p_data, const String &p_track, con
 	return clip;
 }
 
+static String _free_audio_track(Dictionary &r_data, double p_start, double p_end);
+
 void StudioKimyaTimelinePage::_add_shot(const String &p_path, const String &p_track, double p_start) {
 	String error;
 	const Dictionary shot = StudioKimyaGraph::read_shot(p_path, error);
@@ -1200,23 +1460,51 @@ void StudioKimyaTimelinePage::_add_shot(const String &p_path, const String &p_tr
 	_place(_new_clip(data, _target_track("video", p_track), "shot", p_path, p_start, 0.0, duration > 0.0 ? duration : double(shot.get("duration", 5.0))));
 }
 
-bool StudioKimyaTimelinePage::_add_media(const String &p_path, const String &p_track, double p_start) {
+double StudioKimyaTimelinePage::_add_media(const String &p_path, const String &p_track, double p_start) {
 	const String kind = StudioKimyaSequence::kind_of_file(p_path);
 	if (kind.is_empty()) {
-		return false;
+		return -1.0;
 	}
-	const double length = StudioKimyaSequence::media_length(p_path);
+	double length = kind == "image" ? StudioKimyaSequence::IMAGE_SECONDS : StudioKimyaSequence::media_length(p_path);
 	if (length <= 0.0 && kind == "audio") {
 		status_label->set_text(vformat(TTR("Can't load %s as audio."), p_path));
-		return false;
+		return -1.0;
 	}
-	// A video FFmpeg couldn't measure starts at 10 s; trim it on the track.
-	Dictionary clip = _new_clip(data, _target_track(StudioKimyaSequence::track_type_for(kind), p_track), kind, p_path, p_start, 0.0, length > 0.0 ? length : 10.0);
-	if (length > 0.0) {
+	const String track = _target_track(StudioKimyaSequence::track_type_for(kind), p_track);
+	if (StudioKimyaSequence::is_locked(data, track)) {
+		status_label->set_text(TTR("That track is locked."));
+		return -1.0;
+	}
+	const bool measured = length > 0.0;
+	if (!measured) {
+		length = 10.0; // A video FFmpeg couldn't measure; trim it on the track.
+	}
+	Dictionary clip = _new_clip(data, track, kind, p_path, p_start, 0.0, length);
+	if (measured && kind != "image") {
 		clip["source_sec"] = length;
 	}
+	// A video with sound brings it along, linked.
+	String wav;
+	String problem;
+	if (kind == "video") {
+		wav = StudioKimyaVideo::extract_audio(p_path, problem);
+	}
+	const double sound_length = wav.is_empty() ? 0.0 : StudioKimyaSequence::media_length(wav);
+	if (sound_length > 0.0) {
+		clip["link_id"] = StudioKimyaSequence::make_link_id(data);
+	}
 	_place(clip);
-	return true;
+	if (sound_length > 0.0) {
+		const double out = MIN(length, sound_length);
+		Dictionary sound = _new_clip(data, _free_audio_track(data, p_start, p_start + out), "audio", wav, p_start, 0.0, out);
+		sound["source_sec"] = sound_length;
+		sound["link_id"] = clip["link_id"];
+		_place(sound);
+		tracks->select_clip(clip["id"]);
+	} else if (!problem.is_empty()) {
+		status_label->set_text(vformat(TTR("Added without sound. %s"), problem));
+	}
+	return p_start + length;
 }
 
 void StudioKimyaTimelinePage::_add_clip_pressed() {
@@ -1237,7 +1525,6 @@ void StudioKimyaTimelinePage::_new_shot_clip(const String &p_track, double p_sta
 	shot_option->add_item(path.get_file().get_basename());
 	shot_option->set_item_metadata(item, path);
 	shot_option->select(item);
-	shots.erase(path);
 	_add_shot(path, p_track, p_start);
 	status_label->set_text(vformat(TTR("Made %s. Double-click its clip to build it in Nodes."), path));
 }
@@ -1251,40 +1538,128 @@ void StudioKimyaTimelinePage::_delete_pressed() {
 	tracks->delete_selection();
 }
 
+Array StudioKimyaTimelinePage::_selected_clips() const {
+	const Array clips = data["clips"];
+	Array chosen;
+	for (const String &id : tracks->get_selection()) {
+		const int index = StudioKimyaSequence::find_clip(data, id);
+		if (index >= 0) {
+			chosen.push_back(Dictionary(clips[index]).duplicate(true));
+		}
+	}
+	return chosen;
+}
+
+void StudioKimyaTimelinePage::_insert_clips(const Array &p_clips, double p_at, const String &p_track) {
+	if (p_clips.is_empty()) {
+		return;
+	}
+	double first = 1e18;
+	for (int i = 0; i < p_clips.size(); i++) {
+		first = MIN(first, double(Dictionary(p_clips[i]).get("start_sec", 0.0)));
+	}
+	Array placed;
+	for (int i = 0; i < p_clips.size(); i++) {
+		Dictionary clip = Dictionary(p_clips[i]).duplicate(true);
+		const String type = StudioKimyaSequence::track_type_for(clip.get("kind", "shot"));
+		String track = clip.get("track", String());
+		if (p_clips.size() == 1) {
+			track = _target_track(type, p_track);
+		} else if (StudioKimyaSequence::find_track(data, track) < 0) {
+			track = StudioKimyaSequence::first_track(data, type);
+		}
+		if (StudioKimyaSequence::is_locked(data, track)) {
+			status_label->set_text(TTR("A track there is locked."));
+			return;
+		}
+		clip["track"] = track;
+		clip["start_sec"] = MAX(0.0, p_at + double(clip.get("start_sec", 0.0)) - first);
+		placed.push_back(clip);
+	}
+	Array clips = data["clips"];
+	HashMap<String, String> links; // Old link -> the copies' own.
+	PackedStringArray ids;
+	for (int i = 0; i < placed.size(); i++) {
+		Dictionary clip = placed[i];
+		clip["id"] = StudioKimyaSequence::make_clip_id(data);
+		const String link = clip.get("link_id", String());
+		if (!link.is_empty()) {
+			if (!links.has(link)) {
+				links[link] = StudioKimyaSequence::make_link_id(data);
+			}
+			clip["link_id"] = links[link];
+		}
+		clips.push_back(clip);
+		ids.push_back(clip["id"]);
+	}
+	for (const String &id : ids) {
+		StudioKimyaSequence::overwrite(data, id);
+		clips = data["clips"];
+	}
+	tracks->set_data(data, fps);
+	tracks->set_selection(ids);
+	_tracks_changed();
+}
+
+void StudioKimyaTimelinePage::_link_selected(bool p_link) {
+	const Array clips = data["clips"];
+	PackedStringArray ids = tracks->get_selection();
+	if (p_link) {
+		if (ids.size() < 2) {
+			status_label->set_text(TTR("Select two or more clips to link."));
+			return;
+		}
+	} else {
+		for (const String &id : tracks->get_selection()) {
+			for (const String &other : StudioKimyaSequence::linked_clips(data, id)) {
+				if (!ids.has(other)) {
+					ids.push_back(other);
+				}
+			}
+		}
+	}
+	const String link = p_link ? StudioKimyaSequence::make_link_id(data) : String();
+	for (const String &id : ids) {
+		const int index = StudioKimyaSequence::find_clip(data, id);
+		if (index < 0) {
+			continue;
+		}
+		Dictionary clip = clips[index];
+		if (p_link) {
+			clip["link_id"] = link;
+		} else {
+			clip.erase("link_id");
+		}
+	}
+	tracks->set_data(data, fps);
+	_tracks_changed();
+}
+
 void StudioKimyaTimelinePage::_copy() {
-	const int index = StudioKimyaSequence::find_clip(data, tracks->get_selected_clip());
-	if (index >= 0) {
-		clipboard = Dictionary(Array(data["clips"])[index]).duplicate(true);
+	const Array chosen = _selected_clips();
+	if (!chosen.is_empty()) {
+		clipboard = chosen;
 	}
 }
 
 void StudioKimyaTimelinePage::_cut() {
-	if (StudioKimyaSequence::find_clip(data, tracks->get_selected_clip()) >= 0) {
+	if (!tracks->get_selection().is_empty()) {
 		_copy();
 		tracks->delete_selection();
 	}
 }
 
 void StudioKimyaTimelinePage::_paste(const String &p_track, double p_start) {
-	if (clipboard.is_empty()) {
-		return;
-	}
-	Dictionary clip = clipboard.duplicate(true);
-	clip["id"] = StudioKimyaSequence::make_clip_id(data);
-	clip["track"] = _target_track(StudioKimyaSequence::track_type_for(clip.get("kind", "shot")), p_track);
-	clip["start_sec"] = MAX(0.0, p_start);
-	_place(clip);
+	_insert_clips(clipboard, p_start, p_track);
 }
 
 void StudioKimyaTimelinePage::_duplicate() {
-	const int index = StudioKimyaSequence::find_clip(data, tracks->get_selected_clip());
-	if (index < 0) {
-		return;
+	const Array chosen = _selected_clips();
+	double end = 0.0;
+	for (int i = 0; i < chosen.size(); i++) {
+		end = MAX(end, StudioKimyaSequence::clip_end(chosen[i]));
 	}
-	Dictionary clip = Dictionary(Array(data["clips"])[index]).duplicate(true);
-	clip["start_sec"] = StudioKimyaSequence::clip_end(clip);
-	clip["id"] = StudioKimyaSequence::make_clip_id(data);
-	_place(clip);
+	_insert_clips(chosen, end, chosen.size() == 1 ? String(Dictionary(chosen[0]).get("track", String())) : String());
 }
 
 // Audio from a video goes on the first audio track with room, else a new one, so no music is overwritten.
@@ -1293,7 +1668,7 @@ static String _free_audio_track(Dictionary &r_data, double p_start, double p_end
 	for (int i = 0; i < all.size(); i++) {
 		const Dictionary track = all[i];
 		const String id = track.get("id", String());
-		if (String(track.get("type", String())) == "audio" && StudioKimyaSequence::is_free(r_data, id, p_start, p_end)) {
+		if (String(track.get("type", String())) == "audio" && !StudioKimyaSequence::is_locked(r_data, id) && StudioKimyaSequence::is_free(r_data, id, p_start, p_end)) {
 			return id;
 		}
 	}
@@ -1376,29 +1751,28 @@ bool StudioKimyaTimelinePage::drop_files(const PackedStringArray &p_files, const
 	PackedStringArray skipped;
 	int added = 0;
 	for (const String &file : p_files) {
-		if (StudioKimyaSequence::kind_of_file(file).is_empty()) {
+		const String kind = StudioKimyaSequence::kind_of_file(file);
+		if (kind.is_empty()) {
 			skipped.push_back(file.get_file());
 			continue;
 		}
 		String error;
-		const String path = StudioKimyaProject::import_media(file, error);
+		const String path = StudioKimyaProject::import_media(file, error, kind == "image" ? String() : String("media"));
 		if (path.is_empty()) {
 			status_label->set_text(error);
 			continue;
 		}
-		if (_add_media(path, track, at)) {
+		const double end = _add_media(path, track, at);
+		if (end >= 0.0) {
 			added++;
-			const int index = StudioKimyaSequence::find_clip(data, tracks->get_selected_clip());
-			if (index >= 0) {
-				at = StudioKimyaSequence::clip_end(Array(data["clips"])[index]); // The next file follows.
-			}
+			at = end; // The next file follows.
 		}
 	}
 	if (EditorFileSystem::get_singleton()) {
 		EditorFileSystem::get_singleton()->scan_changes();
 	}
 	if (!skipped.is_empty()) {
-		status_label->set_text(vformat(TTR("Added %d. The Timeline takes audio and video only: %s"), added, String(", ").join(skipped)));
+		status_label->set_text(vformat(TTR("Added %d. The Timeline takes video, image and audio files only: %s"), added, String(", ").join(skipped)));
 	}
 	return true;
 }
@@ -1416,7 +1790,16 @@ void StudioKimyaTimelinePage::_add_audio_pressed() {
 }
 
 void StudioKimyaTimelinePage::_audio_chosen(const String &p_path) {
-	_add_media(p_path, menu_track, menu_time);
+	String error;
+	const String path = StudioKimyaProject::import_media(p_path, error, StudioKimyaSequence::kind_of_file(p_path) == "image" ? String() : String("media"));
+	if (path.is_empty()) {
+		status_label->set_text(error);
+		return;
+	}
+	_add_media(path, menu_track, menu_time);
+	if (EditorFileSystem::get_singleton()) {
+		EditorFileSystem::get_singleton()->scan_changes();
+	}
 }
 
 void StudioKimyaTimelinePage::_show_menu(const Vector2 &p_position, double p_time, const String &p_track, const String &p_clip) {
@@ -1428,9 +1811,9 @@ void StudioKimyaTimelinePage::_show_menu(const Vector2 &p_position, double p_tim
 	menu->clear();
 	menu->add_item(TTR("Add Shot"), MENU_ADD_SHOT);
 	menu->add_item(TTR("New Shot Clip"), MENU_NEW_SHOT);
-	menu->add_item(TTR("Add Audio..."), MENU_ADD_AUDIO);
+	menu->add_item(TTR("Add Media..."), MENU_ADD_MEDIA);
 	menu->add_separator();
-	menu->add_item(TTR("Split at Playhead (S)"), MENU_SPLIT);
+	menu->add_item(TTR("Split at Playhead (Ctrl+B)"), MENU_SPLIT);
 	menu->add_item(TTR("Cut (Ctrl+X)"), MENU_CUT);
 	menu->add_item(TTR("Copy (Ctrl+C)"), MENU_COPY);
 	menu->add_item(TTR("Paste (Ctrl+V)"), MENU_PASTE);
@@ -1438,6 +1821,14 @@ void StudioKimyaTimelinePage::_show_menu(const Vector2 &p_position, double p_tim
 	menu->add_item(TTR("Delete (Del)"), MENU_DELETE);
 	if (kind == "video") {
 		menu->add_item(TTR("Extract Audio to Timeline"), MENU_EXTRACT_AUDIO);
+	}
+	if (kind == "video" || kind == "image") {
+		menu->add_item(TTR("Send to Nodes Shot..."), MENU_SEND);
+	}
+	if (clip_index >= 0) {
+		menu->add_item(TTR("Link"), MENU_LINK);
+		menu->add_item(TTR("Unlink"), MENU_UNLINK);
+		menu->set_item_disabled(menu->get_item_index(MENU_LINK), tracks->get_selection().size() < 2);
 	}
 	menu->add_separator();
 	menu->add_item(TTR("Add Video Track"), MENU_VIDEO_TRACK);
@@ -1472,7 +1863,19 @@ void StudioKimyaTimelinePage::_menu_pressed(int p_id) {
 		case MENU_NEW_SHOT: {
 			_new_shot_clip(menu_track, menu_time);
 		} break;
-		case MENU_ADD_AUDIO: {
+		case MENU_LINK: {
+			_link_selected(true);
+		} break;
+		case MENU_UNLINK: {
+			_link_selected(false);
+		} break;
+		case MENU_SEND: {
+			const int index = StudioKimyaSequence::find_clip(data, menu_clip);
+			if (index >= 0 && send_callback.is_valid()) {
+				send_callback.call_deferred(Dictionary(Array(data["clips"])[index]).get("path", String()));
+			}
+		} break;
+		case MENU_ADD_MEDIA: {
 			audio_dialog->popup_file_dialog();
 		} break;
 		case MENU_SPLIT: {
@@ -1581,6 +1984,13 @@ void StudioKimyaTimelinePage::_clear_markers_pressed() {
 	_set_dirty();
 }
 
+// Left / Right: exactly one frame at the playback rate, inside the timeline.
+void StudioKimyaTimelinePage::_step_frame(int p_direction) {
+	const double current = playing ? clock : time;
+	const double frame = Math::round(current * fps) + p_direction;
+	_scrub(CLAMP(frame / fps, 0.0, _length()));
+}
+
 void StudioKimyaTimelinePage::_bpm_changed(double p_value) {
 	data["bpm"] = p_value;
 	_set_dirty();
@@ -1607,8 +2017,11 @@ void StudioKimyaTimelinePage::_open_clip(const String &p_clip_id) {
 		return;
 	}
 	if (open_shot_callback.is_valid()) {
+		// The shot's time under the playhead, else where the clip starts.
+		const double local = time - double(clip.get("start_sec", 0.0));
+		const double in = clip.get("in_sec", 0.0);
 		// Deferred: switching pages in the middle of this control's input would cut it short.
-		open_shot_callback.call_deferred(path, p_clip_id);
+		open_shot_callback.call_deferred(path, p_clip_id, local >= 0.0 && local < StudioKimyaSequence::clip_length(clip) ? in + local : in);
 	}
 }
 
@@ -1629,6 +2042,15 @@ void StudioKimyaTimelinePage::input(const Ref<InputEvent> &p_event) {
 		}
 		return;
 	}
+	if ((key->get_keycode() == Key::LEFT || key->get_keycode() == Key::RIGHT) && !key->is_command_or_control_pressed() && !key->is_shift_pressed() && !key->is_meta_pressed()) {
+		// Not while typing (LineEdit, TextEdit, StudioDragNumber, CodeEdit, a rename box), in a list or slider, or with a dialog open.
+		if (StudioUI::arrow_steps(this)) {
+			accept_event();
+			get_viewport()->set_input_as_handled();
+			_step_frame(key->get_keycode() == Key::LEFT ? -1 : 1);
+		}
+		return;
+	}
 	if (key->get_keycode() == Key::F && !key->is_command_or_control_pressed() && !key->is_shift_pressed() && !key->is_meta_pressed()) {
 		if (StudioUI::space_plays(this)) { // Not while typing or in a dialog.
 			get_viewport()->set_input_as_handled();
@@ -1646,7 +2068,7 @@ void StudioKimyaTimelinePage::input(const Ref<InputEvent> &p_event) {
 		return; // Nothing is edited while only the picture shows.
 	}
 	Control *focus = get_viewport()->gui_get_focus_owner();
-	if (Object::cast_to<LineEdit>(focus) || Object::cast_to<TextEdit>(focus) || Object::cast_to<SpinBox>(focus) || (focus && focus != this && !is_ancestor_of(focus))) {
+	if (Object::cast_to<LineEdit>(focus) || Object::cast_to<TextEdit>(focus) || Object::cast_to<StudioDragNumber>(focus) || (focus && focus != this && !is_ancestor_of(focus))) {
 		return;
 	}
 	const Key code = key->get_keycode();
@@ -1654,10 +2076,11 @@ void StudioKimyaTimelinePage::input(const Ref<InputEvent> &p_event) {
 	const bool shift = key->is_shift_pressed();
 	const bool undo = command && !shift && code == Key::Z;
 	const bool redo = command && ((shift && code == Key::Z) || (!shift && code == Key::Y));
-	const bool split = (command && !shift && code == Key::B) || (!command && !shift && code == Key::S);
+	const bool split = command && !shift && code == Key::B;
+	const bool tool = !command && !shift && (code == Key::A || code == Key::B || code == Key::S);
 	const bool clip_keys = command && !shift && (code == Key::C || code == Key::X || code == Key::V || code == Key::D);
 	const bool plain = !command && (code == Key::M || code == Key::KEY_DELETE || code == Key::BACKSPACE);
-	if (!undo && !redo && !split && !clip_keys && !plain) {
+	if (!undo && !redo && !split && !clip_keys && !plain && !tool) {
 		return;
 	}
 	get_viewport()->set_input_as_handled();
@@ -1670,6 +2093,12 @@ void StudioKimyaTimelinePage::input(const Ref<InputEvent> &p_event) {
 		_redo();
 	} else if (split) {
 		_split_pressed();
+	} else if (tool) {
+		if (code == Key::S) {
+			_snapping_toggled(!bool(data.get("snapping", true)));
+		} else {
+			_set_blade(code == Key::B);
+		}
 	} else if (clip_keys) {
 		if (code == Key::C) {
 			_copy();
@@ -1726,6 +2155,7 @@ void StudioKimyaTimelinePage::_notification(int p_what) {
 		if (is_visible_in_tree()) {
 			_refresh_view();
 		} else {
+			compositor->set_live(false);
 			if (fullscreen) {
 				callable_mp(this, &StudioKimyaTimelinePage::_set_fullscreen).call_deferred(false);
 			}
@@ -1738,11 +2168,13 @@ void StudioKimyaTimelinePage::_notification(int p_what) {
 		if (history_pending && !Input::get_singleton()->is_mouse_button_pressed(MouseButton::LEFT)) {
 			_commit_history(); // A whole drag is one undo step.
 		}
+		if (tracks->get_selected_clip() != inspected) {
+			_refresh_inspector();
+		}
 		const int generation = StudioKimyaVideo::poll();
 		if (generation != video_generation) {
 			video_generation = generation;
-			live_path = String(); // Rebuild: a converted video can be shown now.
-			video_path = String();
+			compositor->rebuild(); // A converted video can be shown now.
 			_apply_preview();
 		}
 		if (!playing) {
@@ -1809,10 +2241,28 @@ StudioKimyaTimelinePage::StudioKimyaTimelinePage() {
 	toolbar->add_child(memnew(VSeparator));
 	_button(toolbar, TTR("+ Video Track"), TTR("A new video track on top."), callable_mp(this, &StudioKimyaTimelinePage::_add_track_pressed).bind("video"));
 	_button(toolbar, TTR("+ Audio Track"), TTR("A new audio track."), callable_mp(this, &StudioKimyaTimelinePage::_add_track_pressed).bind("audio"));
-	_button(toolbar, TTR("Add Audio..."), TTR("Put an audio file on the selected audio track at the playhead."), callable_mp(this, &StudioKimyaTimelinePage::_add_audio_pressed));
+	_button(toolbar, TTR("+ Add Media..."), TTR("Put a video, image or audio file on the selected track at the playhead."), callable_mp(this, &StudioKimyaTimelinePage::_add_audio_pressed));
+	toolbar->add_child(memnew(VSeparator));
+	const auto toggle = [&](const String &p_text, const String &p_tooltip, bool p_on) {
+		Button *button = memnew(Button);
+		button->set_text(p_text);
+		button->set_tooltip_text(p_tooltip);
+		button->set_toggle_mode(true);
+		button->set_pressed_no_signal(p_on);
+		toolbar->add_child(button);
+		return button;
+	};
+	select_button = toggle(String::utf8("↖"), TTR("Selection tool (A)."), true);
+	select_button->connect(SceneStringName(pressed), callable_mp(this, &StudioKimyaTimelinePage::_set_blade).bind(false));
+	blade_button = toggle(String::utf8("✂"), TTR("Blade tool: click a clip to cut it (B)."), false);
+	blade_button->connect(SceneStringName(pressed), callable_mp(this, &StudioKimyaTimelinePage::_set_blade).bind(true));
+	snap_button = toggle(String::utf8("⌗"), TTR("Snapping to the playhead, clip edges and markers (S)."), true);
+	snap_button->connect(SceneStringName(toggled), callable_mp(this, &StudioKimyaTimelinePage::_snapping_toggled));
+	link_button = toggle(String::utf8("∞"), TTR("Linked selection: linked video and audio are edited together."), true);
+	link_button->connect(SceneStringName(toggled), callable_mp(this, &StudioKimyaTimelinePage::_link_toggled));
 	toolbar->add_child(memnew(VSeparator));
 	_button(toolbar, TTR("Delete"), TTR("Remove the selected clip or beat marker (Delete)."), callable_mp(this, &StudioKimyaTimelinePage::_delete_pressed));
-	_button(toolbar, TTR("Split at Playhead"), TTR("Split the clip under the playhead in two (S or Ctrl+B)."), callable_mp(this, &StudioKimyaTimelinePage::_split_pressed));
+	_button(toolbar, TTR("Split at Playhead"), TTR("Split the clip under the playhead in two (Ctrl+B)."), callable_mp(this, &StudioKimyaTimelinePage::_split_pressed));
 	_button(toolbar, TTR("+ Marker"), TTR("A beat marker at the playhead (M)."), callable_mp(this, &StudioKimyaTimelinePage::_marker_pressed));
 	status_label = memnew(Label);
 	status_label->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_ELLIPSIS);
@@ -1833,23 +2283,14 @@ StudioKimyaTimelinePage::StudioKimyaTimelinePage() {
 	viewer_frame->set_ratio(16.0 / 9.0);
 	viewer_frame->set_h_size_flags(SIZE_EXPAND_FILL);
 	viewer_frame->set_v_size_flags(SIZE_EXPAND_FILL);
-	viewport = memnew(StudioPropViewport);
-	viewport->set_h_size_flags(SIZE_EXPAND_FILL);
-	viewport->set_v_size_flags(SIZE_EXPAND_FILL);
-	viewport->set_grid_visible(false);
-	viewport->set_navigation_enabled(false);
-	viewer_frame->add_child(viewport);
-	video_backdrop = memnew(ColorRect);
-	video_backdrop->set_color(Color(0, 0, 0));
-	video_backdrop->set_mouse_filter(MOUSE_FILTER_IGNORE);
-	video_backdrop->hide();
-	viewer_frame->add_child(video_backdrop);
-	video_view = memnew(TextureRect);
-	video_view->set_expand_mode(TextureRect::EXPAND_IGNORE_SIZE);
-	video_view->set_stretch_mode(TextureRect::STRETCH_KEEP_ASPECT_CENTERED);
-	video_view->set_mouse_filter(MOUSE_FILTER_IGNORE);
-	video_view->hide();
-	viewer_frame->add_child(video_view);
+	compositor = memnew(StudioKimyaCompositor);
+	add_child(compositor);
+	picture = memnew(TextureRect);
+	picture->set_expand_mode(TextureRect::EXPAND_IGNORE_SIZE);
+	picture->set_stretch_mode(TextureRect::STRETCH_KEEP_ASPECT_CENTERED);
+	picture->set_mouse_filter(MOUSE_FILTER_IGNORE);
+	picture->set_texture(compositor->get_texture());
+	viewer_frame->add_child(picture);
 
 	ScrollContainer *side_scroll = memnew(ScrollContainer);
 	side_scroll->set_custom_minimum_size(Size2(140, 0) * EDSCALE);
@@ -1858,29 +2299,41 @@ StudioKimyaTimelinePage::StudioKimyaTimelinePage() {
 	side_scroll->add_child(side);
 	clip_label = _label(side, String());
 	clip_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-	side->add_child(memnew(HSeparator));
-	_label(side, TTR("BPM:"));
-	bpm_spin = memnew(SpinBox);
+	inspector = memnew(StudioKimyaClipInspector);
+	inspector->set_changed_callback(callable_mp(this, &StudioKimyaTimelinePage::_inspector_changed));
+	side->add_child(inspector);
+
+	// Tempo and beats, opened from the ruler's Beats label.
+	beats_popup = memnew(PopupPanel);
+	add_child(beats_popup);
+	VBoxContainer *beats = memnew(VBoxContainer);
+	beats_popup->add_child(beats);
+	_label(beats, TTR("BPM:"));
+	bpm_spin = memnew(StudioDragNumber);
 	bpm_spin->set_min(1);
 	bpm_spin->set_max(999);
 	bpm_spin->set_step(0.01);
+	bpm_spin->set_default_value(120.0);
 	bpm_spin->set_value_no_signal(120.0);
+	bpm_spin->set_custom_minimum_size(Size2(160, 0) * EDSCALE);
 	bpm_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioKimyaTimelinePage::_bpm_changed));
-	side->add_child(bpm_spin);
-	_button(side, TTR("Make Beat Grid"), TTR("Replaces the markers with one per beat, starting where the music starts."), callable_mp(this, &StudioKimyaTimelinePage::_grid_pressed));
-	_button(side, TTR("Clear Markers"), TTR("Remove every beat marker."), callable_mp(this, &StudioKimyaTimelinePage::_clear_markers_pressed));
+	beats->add_child(bpm_spin);
+	_button(beats, TTR("Make Beat Grid"), TTR("Replaces the markers with one per beat, starting where the music starts."), callable_mp(this, &StudioKimyaTimelinePage::_grid_pressed));
+	_button(beats, TTR("Clear Markers"), TTR("Remove every beat marker."), callable_mp(this, &StudioKimyaTimelinePage::_clear_markers_pressed));
 	snap_check = memnew(CheckBox);
 	snap_check->set_text(TTR("Snap to Beats"));
 	snap_check->set_pressed_no_signal(true);
-	snap_check->set_tooltip_text(TTR("Moving and trimming clips also snaps to beat markers."));
+	snap_check->set_tooltip_text(TTR("While snapping is on, moving and trimming clips also snaps to beat markers."));
 	snap_check->connect(SceneStringName(toggled), callable_mp(this, &StudioKimyaTimelinePage::_snap_toggled));
-	side->add_child(snap_check);
+	beats->add_child(snap_check);
 
 	tracks = memnew(StudioKimyaTracks);
 	tracks->set_callbacks(callable_mp(this, &StudioKimyaTimelinePage::_scrub), callable_mp(this, &StudioKimyaTimelinePage::_tracks_changed), callable_mp(this, &StudioKimyaTimelinePage::_open_clip), callable_mp(this, &StudioKimyaTimelinePage::_show_menu), callable_mp(this, &StudioKimyaTimelinePage::_clip_resized), callable_mp(this, &StudioKimyaTimelinePage::_ask_rename));
-	dock->add_panel("preview", TTR("Preview"), viewer_frame, Rect2(0, 0, 0.74, 0.6));
-	dock->add_panel("inspector", TTR("Clip / Track Inspector"), side_scroll, Rect2(0.74, 0, 0.26, 0.6));
-	dock->add_panel("tracks", TTR("Tracks"), tracks, Rect2(0, 0.6, 1, 0.4));
+	tracks->set_beats_callback(callable_mp(this, &StudioKimyaTimelinePage::_show_beats));
+	// "clip_inspector" is new, so a layout saved before it falls back to this one.
+	dock->add_panel("preview", TTR("Preview"), viewer_frame, Rect2(0, 0, 0.72, 0.58));
+	dock->add_panel("clip_inspector", TTR("Clip Inspector"), side_scroll, Rect2(0.72, 0, 0.28, 1));
+	dock->add_panel("tracks", TTR("Tracks"), tracks, Rect2(0, 0.58, 0.72, 0.42));
 	dock->load();
 
 	mixer = memnew(StudioKimyaMixer);
@@ -1897,9 +2350,9 @@ StudioKimyaTimelinePage::StudioKimyaTimelinePage() {
 	add_child(rename_dialog);
 	audio_dialog = memnew(EditorFileDialog);
 	audio_dialog->set_file_mode(FileDialog::FILE_MODE_OPEN_FILE);
-	audio_dialog->set_access(FileDialog::ACCESS_RESOURCES);
-	audio_dialog->add_filter("*.wav, *.ogg, *.mp3", TTR("Audio"));
-	audio_dialog->set_title(TTR("Add Audio"));
+	audio_dialog->set_access(FileDialog::ACCESS_FILESYSTEM);
+	audio_dialog->add_filter("*.mp4, *.mov, *.webm, *.mkv, *.ogv, *.png, *.jpg, *.jpeg, *.webp, *.wav, *.ogg, *.mp3", TTR("Media"));
+	audio_dialog->set_title(TTR("Add Media"));
 	audio_dialog->connect("file_selected", callable_mp(this, &StudioKimyaTimelinePage::_audio_chosen));
 	add_child(audio_dialog);
 

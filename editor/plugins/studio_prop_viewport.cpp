@@ -42,7 +42,6 @@ void StudioPropViewport::_look(real_t p_yaw_delta, real_t p_pitch_delta) {
 
 void StudioPropViewport::_start_fly() {
 	fly_active = true;
-	fly_restore_position = get_viewport()->get_mouse_position();
 	Input::get_singleton()->set_mouse_mode(InputClassEnums::MOUSE_MODE_CAPTURED);
 	set_process(true);
 }
@@ -56,13 +55,9 @@ void StudioPropViewport::_stop_fly(bool p_restore_cursor) {
 	}
 	fly_active = false;
 	Input::get_singleton()->set_mouse_mode(InputClassEnums::MOUSE_MODE_VISIBLE);
-<<<<<<< HEAD
-	get_viewport()->warp_mouse(fly_restore_position); // Releasing the capture leaves it elsewhere.
-=======
 	if (p_restore_cursor && is_inside_tree() && is_visible_in_tree()) {
 		warp_mouse(right_press_position);
 	}
->>>>>>> origin/main
 	set_process(false);
 }
 
@@ -392,6 +387,11 @@ void StudioPropViewport::frame_prop() {
 
 Vector3 StudioPropViewport::get_ray_origin(const Point2 &p_pos) const {
 	return camera->project_ray_origin(p_pos);
+}
+
+Point2 StudioPropViewport::project_point(const Vector3 &p_world, bool &r_behind) const {
+	r_behind = camera->is_position_behind(p_world);
+	return camera->unproject_position(p_world);
 }
 
 Vector3 StudioPropViewport::get_ray_direction(const Point2 &p_pos) const {
