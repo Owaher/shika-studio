@@ -357,6 +357,7 @@ StudioScene3DEnvPanel::StudioScene3DEnvPanel(Mode p_mode) {
 		_add_row("distance_fade", "begin", TTR("Fade Begin (m)"), ROW_NUMBER, 40.0, 0, 4096, 0.1);
 		_add_row("distance_fade", "length", TTR("Fade Length (m)"), ROW_NUMBER, 10.0, 0, 4096, 0.1);
 		_add_row("", "cull_mask", TTR("Cull Mask (layer bits)"), ROW_NUMBER, 1048575.0, 0, 1048575, 1, "", TTR("Which render layers receive the decal. Everything is on layer 1 today, sprites included."));
+		_add_row("", "affect_sprites", TTR("Affect Sprites"), ROW_BOOL, false, 0, 1, 1, "", TTR("Off: cutouts, characters, their blob shadows and balloons (render layer 20) are never painted."));
 		return;
 	}
 

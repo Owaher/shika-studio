@@ -322,6 +322,10 @@ Dictionary _describe(const Item &p_item, const PackedStringArray &p_include, con
 		for (const char *key : { "size", "albedo_path", "normal_path", "orm_path", "emission_path", "emission_energy", "modulate", "albedo_mix", "normal_fade", "upper_fade", "lower_fade", "distance_fade", "cull_mask" }) {
 			decal[key] = p_item.object.get(key, Variant());
 		}
+		const bool affect = p_item.object.get("affect_sprites", false).booleanize();
+		decal["affect_sprites"] = affect;
+		int64_t mask = p_item.object.get("cull_mask", 1048575);
+		decal["effective_cull_mask"] = affect ? mask : (mask & ~int64_t(StudioScene3D::SPRITE_LAYER));
 		result["decal"] = decal;
 	}
 	result["kind"] = p_item.kind;
@@ -363,6 +367,8 @@ Dictionary _describe(const Item &p_item, const PackedStringArray &p_include, con
 		sprite["width"] = p_item.local.size.x;
 		sprite["height"] = p_item.local.size.y;
 		sprite["feet"] = _xyz(transform.origin);
+		sprite["settings"] = StudioScene3D::sprite_settings(p_item.object, StudioScene3D::character_record(p_item.object));
+		sprite["render_layer"] = 20;
 		result["sprite"] = sprite;
 	}
 	if (p_include.has("resources")) {

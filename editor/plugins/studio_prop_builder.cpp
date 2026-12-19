@@ -1240,7 +1240,9 @@ void StudioPropBuilder::apply_sprite_opacity(Sprite3D *p_sprite, real_t p_opacit
 	Color modulate = p_sprite->get_modulate();
 	modulate.a = CLAMP(p_opacity, real_t(0), real_t(1));
 	p_sprite->set_modulate(modulate);
-	p_sprite->set_alpha_cut_mode(p_opacity >= FULL_OPACITY ? SpriteBase3D::ALPHA_CUT_DISCARD : SpriteBase3D::ALPHA_CUT_DISABLED);
+	// A see-through sprite blends; back at full opacity it gets its configured "alpha_cut" again.
+	const int configured = p_sprite->get_meta("studio_alpha_cut", int(SpriteBase3D::ALPHA_CUT_DISCARD));
+	p_sprite->set_alpha_cut_mode(p_opacity >= FULL_OPACITY ? SpriteBase3D::AlphaCutMode(configured) : SpriteBase3D::ALPHA_CUT_DISABLED);
 }
 
 // A see-through copy of p_material (a plain white one when there is none), so the shared original stays opaque.

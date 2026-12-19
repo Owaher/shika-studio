@@ -1420,3 +1420,12 @@ Baseline on the pre-Phase-4 binary: everything passed except 4 checks in `ai_dec
 - **Compatibility renderer:** foliage uses alpha scissor and `BACKLIGHT` only; heavy scatters with backlight are slower there and should be checked by eye. The captures run on Forward+ only.
 - Not done: no Foliage section in the Prop Maker (optional in the plan); a prop part's `foliage` block is edited as JSON.
 - Manual checklist: Add > Add Vegetation Scatter; move, resize, change source / seed / count and undo; turn on Scene Wind and toggle Preview Wind; select a prop standing inside grass; point a scatter at a prop; a vine drape on a wall; backlit leaves against the sun; walk through grass in Play.
+
+## Phase 5: pixel-art sprites and interactables (branch phase5-pixel-art-sprites)
+
+- Sprites, blob shadows and balloons moved to render layer 20; decals strip it unless `affect_sprites`. Existing decals therefore stop painting sprites.
+- One sprite setup in each builder (`configure_sprite` + `anchor_sprite`) used by scene objects, the walking player and crowd walkers; optional keys and the `characters.json` `sprite3d` block; outline overlay shader.
+- `apply_sprite_opacity` and the per-frame depth writes restore the configured `alpha_cut`.
+- Editor: inspector rows, "Affect Sprites" on the Decal panel, "3D Sprite" tab on the Characters page, billboard-aware click picking.
+- Tests: `runtime/tests/ai_sprites_test.gd`; `ai_decals_test.gd` now requires that decals skip sprites.
+- C++ needs a rebuild; its validator, schema and inspect checks are skipped on older editor builds.

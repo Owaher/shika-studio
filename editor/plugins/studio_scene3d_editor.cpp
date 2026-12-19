@@ -184,6 +184,18 @@ static const StudioScene3DFieldRow FIELD_ROWS[] = {
 	{ 3, "media_loop", TTRC("Loop"), 3, 0, 0, 0, "", CLS_BIT(CLS_MEDIA_SPRITE) },
 	{ 3, "billboard_mode", TTRC("Billboard"), 5, 0, 0, 0, "disabled:Disabled,fixed_y:Fixed Y,enabled:Billboard", MASK_SPRITES },
 	{ 3, "filter_nearest", TTRC("Nearest Filter"), 3, 0, 0, 0, "", MASK_SPRITES },
+	{ 3, "mipmaps", TTRC("Mipmaps (Nearest)"), 3, 0, 0, 0, "", MASK_SPRITES },
+	{ 3, "billboard_pivot", TTRC("Billboard Pivot"), 5, 0, 0, 0, "center:Center,feet:Feet", MASK_SPRITES },
+	{ 3, "ground_offset_px", TTRC("Ground Offset (px, + sinks)"), 2, -512, 512, 1, "", MASK_SPRITES },
+	{ 3, "shaded", TTRC("Shaded"), 3, 0, 0, 0, "", MASK_SPRITES },
+	{ 3, "cast_shadow", TTRC("Cast Shadow"), 3, 0, 0, 0, "", MASK_SPRITES },
+	{ 3, "double_sided", TTRC("Double Sided"), 3, 0, 0, 0, "", MASK_SPRITES },
+	{ 3, "alpha_cut", TTRC("Alpha Cut"), 5, 0, 0, 0, "discard:Discard,opaque_prepass:Opaque Prepass,disabled:Disabled (Blend)", MASK_SPRITES },
+	{ 3, "alpha_threshold", TTRC("Alpha Threshold"), 1, 0, 1, 0.01, "", MASK_SPRITES },
+	{ 3, "render_priority", TTRC("Render Priority (blended)"), 2, -128, 127, 1, "", MASK_SPRITES },
+	{ 3, "sorting_offset", TTRC("Sorting Offset (blended)"), 1, -1000, 1000, 0.1, "", MASK_SPRITES },
+	{ 3, "highlight", TTRC("Outline"), 5, 0, 0, 0, "none:None,hover:Pointer Over,interact:In Reach,always:Always", MASK_SPRITES },
+	{ 3, "highlight_color", TTRC("Outline Color"), 4, 0, 0, 0, "", MASK_SPRITES },
 	{ 3, "trigger_type", TTRC("Trigger Type"), 5, 0, 0, 0, "event:Event,exit:Exit,area:Area", CLS_BIT(CLS_TRIGGER) },
 	{ 3, "activation", TTRC("Activation"), 5, 0, 0, 0, "touch:Touch,action:Action Key,autorun:Autorun (On Enter)", CLS_BIT(CLS_TRIGGER) },
 	{ 3, "once", TTRC("Once"), 3, 0, 0, 0, "", CLS_BIT(CLS_TRIGGER) | CLS_BIT(CLS_NPC) },
@@ -747,6 +759,22 @@ void StudioScene3DEditor::_convert_confirmed() {
 // ---------------------------------------------------------------------------------------------
 // World and selection.
 
+// The box a click tests. A billboard turns to the camera, so its thin box is given the depth it can turn through
+// (walk limits keep using the object's own bounds).
+AABB StudioScene3DEditor::_pick_bounds(const Dictionary &p_object) const {
+	AABB bounds = _object_bounds(p_object);
+	const String kind = p_object.get("kind", "");
+	const String billboard = p_object.get("billboard_mode", "fixed_y");
+	if ((kind == "sprite_2d" || kind == "npc" || kind == "player_spawn") && billboard != "disabled") {
+		const real_t half = billboard == "enabled" ? MAX(bounds.size.x, bounds.size.y) * 0.5 : bounds.size.x * 0.5;
+		bounds.position.z = -half;
+		bounds.size.z = half * 2;
+		bounds.position.x = -half;
+		bounds.size.x = half * 2;
+	}
+	return bounds;
+}
+
 AABB StudioScene3DEditor::_object_bounds(const Dictionary &p_object) const {
 	if (is_box_kind(String(p_object.get("kind", "")))) {
 		return object_local_bounds(p_object);
@@ -755,7 +783,7 @@ AABB StudioScene3DEditor::_object_bounds(const Dictionary &p_object) const {
 		bounds_generation = StudioPropBuilder::get_cache_generation();
 		bounds_cache.clear(); // A prop changed on disk.
 	}
-	const String key = vformat("%s|%s|%s|%s|%s|%s|%d", String(p_object.get("kind", "")), String(p_object.get("prop_id", "")), String(p_object.get("texture_path", "")), vformat("%s/%s/%s", String(p_object.get("pixel_size", "")), String(p_object.get("media_hframes", "")), String(p_object.get("media_vframes", ""))), String(p_object.get("character_id", "")), uses_rpg_sheet(scene) ? "rpg" : "side", int64_t(p_object.get("prop", Variant()).hash()));
+	const String key = vformat("%s|%s|%s|%s|%s|%s|%d", String(p_object.get("kind", "")), String(p_object.get("prop_id", "")), String(p_object.get("texture_path", "")), vformat("%s/%s/%s", String(p_object.get("pixel_size", "")), String(p_object.get("media_hframes", "")), vformat("%s/%s", String(p_object.get("media_vframes", "")), String(p_object.get("ground_offset_px", "")))), String(p_object.get("character_id", "")), uses_rpg_sheet(scene) ? "rpg" : "side", int64_t(p_object.get("prop", Variant()).hash()));
 	if (bounds_cache.has(key)) {
 		return bounds_cache[key];
 	}
@@ -1126,7 +1154,7 @@ bool StudioScene3DEditor::_pick(const Point2 &p_pos, SelectionType &r_type, int 
 		if (String(object.get("kind", "")) == "scatter_3d") {
 			test_box(object_transform(object), AABB(Vector3(-0.2, -0.2, -0.2), Vector3(0.4, 0.4, 0.4)), SEL_OBJECT, i);
 		} else if (String(object.get("kind", "")) != "crowd_zone_3d" && String(object.get("kind", "")) != "reflection_probe") {
-			test_box(object_transform(object), _object_bounds(object), SEL_OBJECT, i);
+			test_box(object_transform(object), _pick_bounds(object), SEL_OBJECT, i);
 		}
 	}
 	const Array lights = _array("lights");
@@ -2781,6 +2809,13 @@ void StudioScene3DEditor::_fill_fields() {
 		Variant value = info.get(spec.key, Variant());
 		if (value.get_type() == Variant::NIL && is_item && cls == CLS_PROP && spec.type == F_NUMBER && StudioPropBuilder::get_physics_keys().has(spec.key)) {
 			value = StudioPropBuilder::resolve_physics(object_prop(info))[spec.key]; // Not overridden: the prop's value.
+		}
+		if (value.get_type() == Variant::NIL && is_item && spec.classes == MASK_SPRITES) {
+			// Not set on the object: what the character's "sprite3d" block or the default gives it.
+			value = sprite_settings(info, character_record(info)).get(spec.key, Variant());
+		}
+		if (String(spec.key) == "ground_offset_px") {
+			field.row->set_tooltip_text(TTR("Texture pixels the art moves down. Positive sinks it (to close transparent padding under the feet); negative raises it."));
 		}
 		switch (spec.type) {
 			case F_TEXT:

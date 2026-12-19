@@ -861,6 +861,33 @@ Story camera guides (resolved 2026-11-28, Stage 4D Part 1)
 - Crafting and trading beyond shops
 - Blur and other heavy effects on low-spec machines
 
+## Pixel-art sprites in 3D areas (Phase 5)
+
+Code: `StudioScene3D` (`sprite_settings`, `configure_sprite`, `anchor_sprite`) and `studio_sprite_outline.*`; twins `runtime/core/scene3d_builder.gd` and `runtime/core/sprite_outline.gd`. Every key is optional and none is added to existing files.
+
+- **Render layer:** sprites, blob shadows and balloons are on layer 20 (`524288`) only. Cameras, lights and probes include it by default.
+- **Object keys** (`sprite_2d`, `npc`, `player_spawn`), also allowed in a `characters.json` record's `sprite3d` block (the object wins):
+
+| Key | Default | Values |
+|---|---|---|
+| `shaded`, `cast_shadow`, `double_sided` | true | bool |
+| `mipmaps` | false | bool (Nearest only; the texture must be imported with mipmaps) |
+| `alpha_cut` | `discard` | `discard`, `opaque_prepass`, `disabled` |
+| `alpha_threshold` | 0.5 | 0..1 |
+| `render_priority` | 0 | -128..127 (see-through sprites only) |
+| `sorting_offset` | 0 | -1000..1000 (see-through sprites only) |
+| `ground_offset_px` | 0 | -512..512 texture pixels; **positive moves the art down** (closes padding under the feet), negative raises it |
+| `billboard_pivot` | `center` | `center`, `feet` (an `enabled` billboard turns about its feet) |
+| `highlight` | `none` | `none`, `hover` (pointer over an NPC), `interact` (player within `interact_radius`), `always` |
+| `highlight_color` | `#ffe66dff` | RGBA |
+
+- **Opacity:** below 1 a sprite blends (`alpha_cut` disabled); back at 1 it gets its configured `alpha_cut`.
+- **Outline:** a `material_overlay` on the sprite painting transparent texels next to opaque ones inside the current frame. Art touching a frame's edge is not outlined there; leave 1 px of padding.
+- **Interactables:** an `npc` with a `texture_path` and no `character_id`.
+- **Validator:** `INVALID_SPRITE`, `SPRITE_VALUE_CLAMPED`, `SPRITE_HIGHLIGHT_IGNORED`, `SPRITE_TEXTURE_VRAM_COMPRESSED`, `SPRITE_MIPMAPS_MISSING` (`.import` files are only read).
+- **Deferred:** per-sprite fog exemption (Sprite3D has no such flag; it needs a custom material). Fog, SSAO and DOF apply to sprites as to any geometry; `shaded: false` keeps lights from pushing a sprite over the glow threshold.
+- **Compatibility renderer:** no decals there; check the outline and glow by eye.
+
 ## Out of scope for v0.1
 
 - Combat and battle system (minigames only, later)
@@ -1228,5 +1255,5 @@ A Scene3D object of `"kind": "decal_3d"`: a box (`size`, 0.01..500) that project
 
 - A missing albedo file shows magenta; other missing maps are left out. The validator reports both.
 - No collision, support or sightline, and no part in automatic walk limits. `opacity` is 0 so builds before 3B draw nothing for it.
-- **Sprites:** decals do project onto `Sprite3D` cutouts inside the box (checked in a Forward+ capture). `cull_mask` can't separate them today: everything is on render layer 1. Keep boxes clear of sprites; separate layers are Phase 5.
+- **Sprites:** decals skip cutouts, characters, blob shadows and balloons (render layer 20, Phase 5) unless the decal has `"affect_sprites": true`. The mask used is `cull_mask & ~524288`; the saved `cull_mask` is never rewritten.
 - **Renderer:** nothing is drawn with Compatibility (`RENDERER_UNSUPPORTED`). Texture filtering follows the project-wide decal filter setting, not the material settings.

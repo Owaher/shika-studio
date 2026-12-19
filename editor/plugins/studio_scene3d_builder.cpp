@@ -11,6 +11,7 @@
 #include "editor/plugins/studio_prop_builder.h"
 #include "editor/plugins/studio_prop_shapes.h"
 #include "editor/plugins/studio_sprite_media.h"
+#include "editor/plugins/studio_sprite_outline.h"
 #include "editor/plugins/studio_tiles_3d.h"
 #include "editor/plugins/studio_weather_3d.h"
 #include "scene/3d/camera_3d.h"
@@ -601,7 +602,11 @@ static Decal *_make_decal(const Dictionary &p_object, const Vector3 &p_size) {
 	decal->set_enable_distance_fade(fade.get("enabled", false).booleanize());
 	decal->set_distance_fade_begin(_setting(fade, "begin", 40.0, 0.0, 4096.0));
 	decal->set_distance_fade_length(_setting(fade, "length", 10.0, 0.0, 4096.0));
-	decal->set_cull_mask(uint32_t(_setting(p_object, "cull_mask", 1048575.0, 0.0, 1048575.0)));
+	uint32_t mask = uint32_t(_setting(p_object, "cull_mask", 1048575.0, 0.0, 1048575.0));
+	if (!p_object.get("affect_sprites", false).booleanize()) {
+		mask &= ~StudioScene3D::SPRITE_LAYER; // The saved mask is left as it is.
+	}
+	decal->set_cull_mask(mask);
 	return decal;
 }
 
@@ -1142,17 +1147,18 @@ AABB StudioScene3D::object_local_bounds(const Dictionary &p_object, const Dictio
 		return StudioTiles::local_bounds(p_object);
 	}
 	if (_is_sprite_kind(kind)) {
-		const double pixel = MAX(double(p_object.get("pixel_size", SPRITE_PIXEL_SIZE)), 0.0001);
+		const double pixel = sprite_pixel_size(p_object);
+		const real_t sink = real_t(sprite_settings(p_object, character_record(p_object))["ground_offset_px"]) * pixel;
 		Ref<Texture2D> sheet;
 		Rect2 region;
 		bool mirror = false;
 		if (_npc_frame(p_object, p_scene, sheet, region, mirror)) {
-			return AABB(Vector3(-region.size.x * pixel * 0.5, 0, -0.02), Vector3(region.size.x * pixel, region.size.y * pixel, 0.04));
+			return AABB(Vector3(-region.size.x * pixel * 0.5, -sink, -0.02), Vector3(region.size.x * pixel, region.size.y * pixel, 0.04));
 		}
 		bool placeholder = false;
 		const Ref<Texture2D> texture = _object_texture(p_object, placeholder);
 		const Vector2 size = texture.is_valid() ? Vector2(_media_cell_size(p_object, Size2(texture->get_width(), texture->get_height()))) * pixel : Vector2(1, 1.8);
-		return AABB(Vector3(-size.x * 0.5, 0, -0.02), Vector3(size.x, size.y, 0.04)); // Anchored at the feet.
+		return AABB(Vector3(-size.x * 0.5, -sink, -0.02), Vector3(size.x, size.y, 0.04)); // Anchored at the feet.
 	}
 	AABB bounds;
 	if (has_inline_prop(p_object)) {
@@ -1827,10 +1833,100 @@ void StudioScene3D::set_god_ray_color(Node3D *p_light, const Color &p_color) {
 	StudioGodRays::set_color(p_light, p_color);
 }
 
-void StudioScene3D::configure_sprite(Sprite3D *p_sprite, bool p_nearest) {
+static constexpr const char *SPRITE_KEYS[] = { "shaded", "cast_shadow", "double_sided", "alpha_cut", "alpha_threshold", "mipmaps", "render_priority", "sorting_offset", "ground_offset_px", "billboard_pivot", "highlight", "highlight_color" };
+
+static double _sprite_number(const Dictionary &p_settings, const char *p_key, double p_default, double p_min, double p_max) {
+	const Variant value = p_settings.get(p_key, p_default);
+	const double number = (value.get_type() == Variant::INT || value.get_type() == Variant::FLOAT) ? double(value) : p_default;
+	return CLAMP(number, p_min, p_max);
+}
+
+static String _sprite_choice(const Dictionary &p_settings, const char *p_key, const Vector<String> &p_choices) {
+	const String value = String(p_settings.get(p_key, p_choices[0]));
+	return p_choices.has(value) ? value : p_choices[0];
+}
+
+Dictionary StudioScene3D::sprite_settings(const Dictionary &p_object, const Dictionary &p_record) {
+	const Variant block = p_record.get("sprite3d", Variant());
+	const Dictionary record = block.get_type() == Variant::DICTIONARY ? Dictionary(block) : Dictionary();
+	Dictionary merged;
+	for (const char *key : SPRITE_KEYS) {
+		if (p_object.has(key)) {
+			merged[key] = p_object[key];
+		} else if (record.has(key)) {
+			merged[key] = record[key];
+		}
+	}
+	Dictionary settings;
+	settings["shaded"] = merged.get("shaded", true).booleanize();
+	settings["cast_shadow"] = merged.get("cast_shadow", true).booleanize();
+	settings["double_sided"] = merged.get("double_sided", true).booleanize();
+	settings["mipmaps"] = merged.get("mipmaps", false).booleanize();
+	settings["alpha_cut"] = _sprite_choice(merged, "alpha_cut", { "discard", "opaque_prepass", "disabled" });
+	settings["alpha_threshold"] = _sprite_number(merged, "alpha_threshold", 0.5, 0.0, 1.0);
+	settings["render_priority"] = int(_sprite_number(merged, "render_priority", 0, -128, 127));
+	settings["sorting_offset"] = _sprite_number(merged, "sorting_offset", 0.0, -1000.0, 1000.0);
+	settings["ground_offset_px"] = _sprite_number(merged, "ground_offset_px", 0.0, -512.0, 512.0);
+	settings["billboard_pivot"] = _sprite_choice(merged, "billboard_pivot", { "center", "feet" });
+	settings["highlight"] = _sprite_choice(merged, "highlight", { "none", "hover", "interact", "always" });
+	settings["highlight_color"] = String(merged.get("highlight_color", "#ffe66dff"));
+	return settings;
+}
+
+Dictionary StudioScene3D::character_record(const Dictionary &p_object) {
+	const String id = String(p_object.get("character_id", ""));
+	if (id.is_empty()) {
+		return Dictionary();
+	}
+	const Variant record = load_characters().get(id, Variant());
+	return record.get_type() == Variant::DICTIONARY ? Dictionary(record) : Dictionary();
+}
+
+double StudioScene3D::sprite_pixel_size(const Dictionary &p_object) {
+	const Variant value = p_object.get("pixel_size", Variant());
+	double size = SPRITE_PIXEL_SIZE;
+	if (value.get_type() == Variant::INT || value.get_type() == Variant::FLOAT) {
+		size = double(value);
+	} else if (value.get_type() == Variant::STRING && String(value).is_valid_float()) {
+		size = String(value).to_float();
+	}
+	return MAX(size, 0.0001);
+}
+
+void StudioScene3D::configure_sprite(Sprite3D *p_sprite, bool p_nearest, const Dictionary &p_settings) {
+	const Dictionary settings = p_settings.is_empty() ? sprite_settings(Dictionary()) : p_settings;
+	const String cut = settings["alpha_cut"];
+	const SpriteBase3D::AlphaCutMode mode = cut == "disabled" ? SpriteBase3D::ALPHA_CUT_DISABLED : (cut == "opaque_prepass" ? SpriteBase3D::ALPHA_CUT_OPAQUE_PREPASS : SpriteBase3D::ALPHA_CUT_DISCARD);
+	p_sprite->set_meta("studio_alpha_cut", int(mode));
+	p_sprite->set_meta("studio_ground_offset_px", settings["ground_offset_px"]);
+	p_sprite->set_meta("studio_pivot_feet", String(settings["billboard_pivot"]) == "feet");
+	p_sprite->set_layer_mask(SPRITE_LAYER);
 	// Opaque pixels write depth, so god rays fade against them; the rest of the quad is thrown away.
-	p_sprite->set_alpha_cut_mode(SpriteBase3D::ALPHA_CUT_DISCARD);
-	p_sprite->set_texture_filter(p_nearest ? StandardMaterial3D::TEXTURE_FILTER_NEAREST : StandardMaterial3D::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS);
+	p_sprite->set_alpha_cut_mode(mode);
+	p_sprite->set_alpha_scissor_threshold(settings["alpha_threshold"]);
+	const bool mipmaps = settings["mipmaps"];
+	p_sprite->set_texture_filter(p_nearest ? (mipmaps ? StandardMaterial3D::TEXTURE_FILTER_NEAREST_WITH_MIPMAPS : StandardMaterial3D::TEXTURE_FILTER_NEAREST) : StandardMaterial3D::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS);
+	p_sprite->set_draw_flag(SpriteBase3D::FLAG_SHADED, settings["shaded"]);
+	p_sprite->set_draw_flag(SpriteBase3D::FLAG_DOUBLE_SIDED, settings["double_sided"]);
+	p_sprite->set_cast_shadows_setting(bool(settings["cast_shadow"]) ? GeometryInstance3D::SHADOW_CASTING_SETTING_ON : GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+	p_sprite->set_render_priority(settings["render_priority"]);
+	p_sprite->set_sorting_offset(settings["sorting_offset"]);
+	StudioSpriteOutline::apply(p_sprite, settings["highlight"], Color::from_string(settings["highlight_color"], Color(1, 0.9, 0.43)));
+}
+
+void StudioScene3D::anchor_sprite(Sprite3D *p_sprite, real_t p_height_px, const Vector3 &p_base) {
+	const real_t sink = p_sprite->get_meta("studio_ground_offset_px", 0.0);
+	if (bool(p_sprite->get_meta("studio_pivot_feet", false))) {
+		p_sprite->set_offset(Point2(0, p_height_px * 0.5 - sink));
+		p_sprite->set_position(p_base);
+	} else {
+		p_sprite->set_offset(Point2());
+		p_sprite->set_position(p_base + Vector3(0, (p_height_px * 0.5 - sink) * p_sprite->get_pixel_size(), 0));
+	}
+}
+
+SpriteBase3D::AlphaCutMode StudioScene3D::configured_alpha_cut(const Sprite3D *p_sprite) {
+	return SpriteBase3D::AlphaCutMode(int(p_sprite->get_meta("studio_alpha_cut", int(SpriteBase3D::ALPHA_CUT_DISCARD))));
 }
 
 static constexpr int SHADOW_PIXELS = 16;
@@ -1864,6 +1960,7 @@ MeshInstance3D *StudioScene3D::make_character_shadow() {
 	quad->set_orientation(PlaneMesh::FACE_Y);
 	MeshInstance3D *shadow = memnew(MeshInstance3D);
 	shadow->set_name("Shadow");
+	shadow->set_layer_mask(SPRITE_LAYER); // With the sprites: decals skip it.
 	shadow->set_mesh(quad);
 	shadow->set_material_override(material);
 	shadow->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
@@ -2032,7 +2129,7 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 	} else {
 		bool placeholder = false;
 		const Ref<Texture2D> texture = _object_texture(p_object, placeholder);
-		const double pixel = MAX(double(p_object.get("pixel_size", SPRITE_PIXEL_SIZE)), 0.0001);
+		const double pixel = StudioScene3D::sprite_pixel_size(p_object);
 		Sprite3D *sprite = nullptr;
 		if (StudioScene3D::is_sprite_media(p_object)) {
 			StudioSpriteMedia *animated = memnew(StudioSpriteMedia);
@@ -2046,10 +2143,9 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 		sprite->set_pixel_size(pixel);
 		const String billboard = String(p_object.get("billboard_mode", "fixed_y"));
 		sprite->set_billboard_mode(billboard == "enabled" ? StandardMaterial3D::BILLBOARD_ENABLED : (billboard == "fixed_y" ? StandardMaterial3D::BILLBOARD_FIXED_Y : StandardMaterial3D::BILLBOARD_DISABLED));
-		StudioScene3D::configure_sprite(sprite, bool(p_object.get("filter_nearest", true)));
-		sprite->set_draw_flag(SpriteBase3D::FLAG_SHADED, true);
+		StudioScene3D::configure_sprite(sprite, bool(p_object.get("filter_nearest", true)), StudioScene3D::sprite_settings(p_object, StudioScene3D::character_record(p_object)));
 		sprite->set_centered(true);
-		sprite->set_position(Vector3(0, _media_cell_size(p_object, Size2(texture->get_width(), texture->get_height())).y * pixel * 0.5, 0)); // Feet at the object's origin.
+		StudioScene3D::anchor_sprite(sprite, _media_cell_size(p_object, Size2(texture->get_width(), texture->get_height())).y); // Feet at the object's origin.
 		// Milestone 3 QoL: an NPC without a texture shows its character's idle frame.
 		Ref<Texture2D> sheet;
 		Rect2 region;
@@ -2059,7 +2155,7 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 			sprite->set_region_enabled(true);
 			sprite->set_region_rect(region);
 			sprite->set_flip_h(mirror);
-			sprite->set_position(Vector3(0, region.size.y * pixel * 0.5, 0));
+			StudioScene3D::anchor_sprite(sprite, region.size.y);
 		}
 		holder->add_child(sprite);
 		if ((kind == "npc" || kind == "player_spawn") && StudioScene3D::has_character_shadows(p_scene)) {

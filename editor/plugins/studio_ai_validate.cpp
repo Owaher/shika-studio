@@ -363,6 +363,50 @@ void _check_foliage(Report &r_report, const Dictionary &p_material, const String
 	}
 }
 
+// The optional 3D sprite keys, and what the sprite's texture import would do to pixel art.
+void _check_sprite(Report &r_report, const Dictionary &p_object, const Dictionary &p_raw, const Dictionary &p_scene, const String &p_id) {
+	const struct {
+		const char *key;
+		double min;
+		double max;
+	} ranges[] = { { "alpha_threshold", 0, 1 }, { "render_priority", -128, 127 }, { "sorting_offset", -1000, 1000 }, { "ground_offset_px", -512, 512 } };
+	for (const auto &range : ranges) {
+		const Variant value = p_raw.get(range.key, Variant());
+		if (value.get_type() != Variant::NIL && (!_is_number(value) || double(value) < range.min || double(value) > range.max)) {
+			r_report.add(false, "SPRITE_VALUE_CLAMPED", vformat("\"%s\" is used within %s to %s.", range.key, range.min, range.max), p_id);
+		}
+	}
+	const struct {
+		const char *key;
+		const char *values;
+	} choices[] = { { "alpha_cut", "discard|opaque_prepass|disabled" }, { "billboard_pivot", "center|feet" }, { "highlight", "none|hover|interact|always" } };
+	for (const auto &choice : choices) {
+		if (p_raw.has(choice.key) && !String(choice.values).split("|").has(String(p_raw[choice.key]))) {
+			r_report.add(false, "INVALID_SPRITE", vformat("\"%s\" is one of %s; the default is used.", choice.key, choice.values), p_id);
+		}
+	}
+	const Dictionary record = StudioScene3D::character_record(p_object);
+	const Dictionary settings = StudioScene3D::sprite_settings(p_object, record);
+	const String highlight = settings["highlight"];
+	if (String(p_object.get("kind", "")) != "npc" && (highlight == "hover" || highlight == "interact")) {
+		r_report.add(false, "SPRITE_HIGHLIGHT_IGNORED", vformat("Only an npc is hovered or interacted with: \"%s\" never shows here (use \"always\").", highlight), p_id);
+	}
+	String path = p_object.get("texture_path", "");
+	if (path.is_empty()) {
+		path = StudioScene3D::uses_rpg_sheet(p_scene) && !String(record.get("rpg_sprite_sheet", "")).is_empty() ? String(record.get("rpg_sprite_sheet", "")) : String(record.get("sprite_sheet", ""));
+	}
+	if (path.is_empty() || !FileAccess::exists(path + ".import")) {
+		return;
+	}
+	const String import = FileAccess::get_file_as_string(path + ".import"); // Only read.
+	if (import.contains("\ncompress/mode=2") || import.contains("\ncompress/mode=4")) {
+		r_report.add(false, "SPRITE_TEXTURE_VRAM_COMPRESSED", vformat("%s is imported VRAM-compressed, which smears pixel art: set Compress > Mode to Lossless and reimport.", path), p_id);
+	}
+	if (bool(settings["mipmaps"]) && import.contains("\nmipmaps/generate=false")) {
+		r_report.add(false, "SPRITE_MIPMAPS_MISSING", vformat("\"mipmaps\" is on but %s is imported without them (Mipmaps > Generate).", path), p_id);
+	}
+}
+
 void _check_scatter(Report &r_report, const Dictionary &p_object, const String &p_id, const String &p_renderer, HashMap<String, String> &r_statuses) {
 	const Dictionary settings = StudioFoliage::scatter_settings(p_object);
 	const Vector3 size = StudioScene3D::get_vec3(p_object, "size", Vector3(6, 2, 6));
@@ -617,7 +661,15 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 		const Dictionary raw = i < raw_objects.size() ? _dict(raw_objects[i]) : Dictionary();
 		const String kind = object.get("kind", String());
 		const String id = object.get("id", String());
-		const Dictionary known = StudioScene3D::default_object(kind);
+		Dictionary known = StudioScene3D::default_object(kind);
+		const bool is_sprite = kind == "sprite_2d" || kind == "npc" || kind == "player_spawn";
+		if (is_sprite) {
+			for (const Variant &key : StudioScene3D::sprite_settings(Dictionary()).keys()) {
+				known[key] = true;
+			}
+		} else if (kind == "decal_3d") {
+			known["affect_sprites"] = false;
+		}
 		_unknown_fields(r_report, raw, known, "folder_id,editor_locked,condition_switch,collision_override,prop,physics_mode,mass,friction,bounce,gravity_scale,push_impulse,media_type,media_hframes,media_vframes,media_frames,media_fps,media_loop,pixel_size", id, id);
 		_check_vector(r_report, raw, "position", id);
 		_check_vector(r_report, raw, "rotation_deg", id);
@@ -636,6 +688,9 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 			r_report.add(true, "INVALID_TRANSFORM", "Scale or size is zero on an axis.", id);
 		}
 		_check_asset(r_report, object.get("texture_path", String()), id, "Texture", statuses);
+		if (is_sprite) {
+			_check_sprite(r_report, object, raw, scene, id);
+		}
 		if (object.has("media_type")) {
 			const int columns = object.get("media_hframes", 1);
 			const int rows = object.get("media_vframes", 1);
@@ -685,8 +740,12 @@ void _check_3d_area(Report &r_report, const Dictionary &p_raw, bool p_map) {
 			range(object, "cull_mask", "cull_mask", 0, 1048575);
 			range(fade, "begin", "distance_fade.begin", 0, 4096);
 			range(fade, "length", "distance_fade.length", 0, 4096);
-			if (int64_t(object.get("cull_mask", 1048575)) == 0) {
-				r_report.add(false, "DECAL_CULL_MASK_EMPTY", "cull_mask 0 means no surface receives the decal.", id);
+			int64_t mask = object.get("cull_mask", 1048575);
+			if (!object.get("affect_sprites", false).booleanize()) {
+				mask &= ~int64_t(StudioScene3D::SPRITE_LAYER);
+			}
+			if (mask == 0) {
+				r_report.add(false, "DECAL_CULL_MASK_EMPTY", "cull_mask (without the sprite layer unless \"affect_sprites\" is on) is 0: no surface receives the decal.", id);
 			}
 			if (renderer == "gl_compatibility") {
 				r_report.add(false, "RENDERER_UNSUPPORTED", "Decals don't render with the Compatibility renderer; use Forward+.", id);

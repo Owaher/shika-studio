@@ -231,6 +231,44 @@ void _set_range(Dictionary &r_fields, const String &p_path, double p_min, double
 	field["max"] = p_max;
 }
 
+// The optional 3D sprite keys (also the "sprite3d" block of a characters.json record, where the object's own
+// key wins). None is added by normalize().
+void _add_sprite_fields(Dictionary &r_fields) {
+	const Dictionary defaults = StudioScene3D::sprite_settings(Dictionary());
+	for (const Variant &key : defaults.keys()) {
+		const String name = key;
+		const Variant value = defaults[key];
+		Dictionary field;
+		field["type"] = _type_name(value);
+		field["default"] = value;
+		field["required"] = false;
+		field["optional"] = true;
+		field["scope"] = "runtime";
+		r_fields[name] = field;
+	}
+	const auto choices = [&](const char *p_name, const char *p_values) {
+		Dictionary field = r_fields[p_name];
+		field["enum"] = String(p_values).split("|");
+	};
+	const auto note = [&](const char *p_name, const char *p_text) {
+		Dictionary field = r_fields[p_name];
+		field["note"] = p_text;
+	};
+	choices("alpha_cut", "discard|opaque_prepass|disabled");
+	choices("billboard_pivot", "center|feet");
+	choices("highlight", "none|hover|interact|always");
+	_set_range(r_fields, "alpha_threshold", 0.0, 1.0);
+	_set_range(r_fields, "render_priority", -128.0, 127.0);
+	_set_range(r_fields, "sorting_offset", -1000.0, 1000.0);
+	_set_range(r_fields, "ground_offset_px", -512.0, 512.0);
+	note("ground_offset_px", "Texture pixels the art moves down: positive sinks it (closes transparent padding under the feet), negative raises it.");
+	note("billboard_pivot", "feet: an \"enabled\" billboard turns about its feet instead of its centre.");
+	note("highlight", "Outline: hover (pointer over an npc), interact (player within its interact_radius), always (any sprite).");
+	note("mipmaps", "Nearest with mipmaps; the texture's import needs Mipmaps > Generate.");
+	note("render_priority", "Only orders see-through sprites (alpha_cut disabled or opacity below 1).");
+	note("sorting_offset", "Only orders see-through sprites.");
+}
+
 Dictionary _schema(const String &p_name, const Dictionary &p_fields) {
 	Dictionary schema;
 	schema["ok"] = true;
@@ -342,6 +380,17 @@ Dictionary _area_schema(const String &p_name, const Dictionary &p_defaults) {
 			_set_range(object_fields, "distance_fade.begin", 0.0, 4096.0);
 			_set_range(object_fields, "distance_fade.length", 0.0, 4096.0);
 			_set_range(object_fields, "cull_mask", 0.0, 1048575.0);
+			Dictionary affect;
+			affect["type"] = "boolean";
+			affect["default"] = false;
+			affect["required"] = false;
+			affect["optional"] = true;
+			affect["scope"] = "runtime";
+			affect["note"] = "Off: render layer 20 (cutouts, characters, blob shadows, balloons) is removed from cull_mask at build time; the saved cull_mask is not rewritten.";
+			object_fields["affect_sprites"] = affect;
+		}
+		if (String(kind) == "sprite_2d" || String(kind) == "npc" || String(kind) == "player_spawn") {
+			_add_sprite_fields(object_fields);
 		}
 		if (String(kind) == "scatter_3d") {
 			_add_scatter_fields(object_fields);

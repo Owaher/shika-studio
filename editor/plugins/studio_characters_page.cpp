@@ -47,6 +47,7 @@
 #include "scene/gui/button.h"
 #include "scene/gui/center_container.h"
 #include "scene/gui/check_box.h"
+#include "scene/gui/color_picker.h"
 #include "scene/gui/control.h"
 #include "scene/gui/dialogs.h"
 #include "scene/gui/grid_container.h"
@@ -528,7 +529,153 @@ void StudioCharactersPage::_select_character(int p_index) {
 		_fill_sheet(s);
 	}
 	_fill_portraits();
+	_fill_sprite3d();
 	_show_active_sheet();
+}
+
+// The character's optional "sprite3d" block: how its cutouts look in 3D areas. A scene object's own key wins.
+// A value left at its default is not written, so untouched records stay as they are.
+struct StudioSprite3DRow {
+	const char *key;
+	const char *label;
+	Variant::Type type; // BOOL, FLOAT, INT, STRING (options) or COLOR.
+	double fallback; // BOOL and numbers.
+	double min;
+	double max;
+	const char *options; // "value:Label,..."; the first is the default.
+};
+
+static const StudioSprite3DRow SPRITE3D_ROWS[] = {
+	{ "shaded", TTRC("Shaded"), Variant::BOOL, 1, 0, 0, "" },
+	{ "cast_shadow", TTRC("Cast Shadow"), Variant::BOOL, 1, 0, 0, "" },
+	{ "double_sided", TTRC("Double Sided"), Variant::BOOL, 1, 0, 0, "" },
+	{ "mipmaps", TTRC("Mipmaps (Nearest)"), Variant::BOOL, 0, 0, 0, "" },
+	{ "alpha_cut", TTRC("Alpha Cut"), Variant::STRING, 0, 0, 0, "discard:Discard,opaque_prepass:Opaque Prepass,disabled:Disabled (Blend)" },
+	{ "alpha_threshold", TTRC("Alpha Threshold"), Variant::FLOAT, 0.5, 0, 1, "" },
+	{ "billboard_pivot", TTRC("Billboard Pivot"), Variant::STRING, 0, 0, 0, "center:Center,feet:Feet" },
+	{ "ground_offset_px", TTRC("Ground Offset (px, + sinks)"), Variant::INT, 0, -512, 512, "" },
+	{ "render_priority", TTRC("Render Priority (blended)"), Variant::INT, 0, -128, 127, "" },
+	{ "sorting_offset", TTRC("Sorting Offset (blended)"), Variant::FLOAT, 0, -1000, 1000, "" },
+	{ "highlight", TTRC("Outline"), Variant::STRING, 0, 0, 0, "none:None,hover:Pointer Over,interact:In Reach,always:Always" },
+	{ "highlight_color", TTRC("Outline Color"), Variant::COLOR, 0, 0, 0, "" },
+};
+
+static constexpr const char *SPRITE3D_HIGHLIGHT_COLOR = "#ffe66dff";
+
+void StudioCharactersPage::_build_sprite3d_tab() {
+	ScrollContainer *scroll = memnew(ScrollContainer);
+	scroll->set_name(TTRC("3D Sprite"));
+	scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
+	tabs->add_child(scroll);
+	GridContainer *grid = memnew(GridContainer);
+	grid->set_columns(2);
+	grid->set_h_size_flags(SIZE_EXPAND_FILL);
+	scroll->add_child(grid);
+	sprite3d_controls.clear();
+	for (int i = 0; i < int(std::size(SPRITE3D_ROWS)); i++) {
+		const StudioSprite3DRow &row = SPRITE3D_ROWS[i];
+		Control *control = nullptr;
+		if (row.type == Variant::BOOL) {
+			CheckBox *check = memnew(CheckBox);
+			check->connect(SceneStringName(toggled), callable_mp(this, &StudioCharactersPage::_sprite3d_toggled).bind(i));
+			control = check;
+		} else if (row.type == Variant::STRING) {
+			OptionButton *option = memnew(OptionButton);
+			for (const String &entry : String(row.options).split(",")) {
+				option->add_item(entry.get_slicec(':', 1));
+			}
+			option->connect(SceneStringName(item_selected), callable_mp(this, &StudioCharactersPage::_sprite3d_picked).bind(i));
+			control = option;
+		} else if (row.type == Variant::COLOR) {
+			ColorPickerButton *picker = memnew(ColorPickerButton);
+			picker->set_custom_minimum_size(Size2(0, 24) * EDSCALE);
+			picker->connect("color_changed", callable_mp(this, &StudioCharactersPage::_sprite3d_colored).bind(i));
+			control = picker;
+		} else {
+			SpinBox *spin = memnew(SpinBox);
+			spin->set_min(row.min);
+			spin->set_max(row.max);
+			spin->set_step(row.type == Variant::INT ? 1.0 : 0.01);
+			spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioCharactersPage::_sprite3d_number).bind(i));
+			control = spin;
+		}
+		if (String(row.key) == "ground_offset_px") {
+			control->set_tooltip_text(TTRC("Texture pixels the art moves down. Positive sinks it (to close transparent padding under the feet); negative raises it."));
+		}
+		control->set_h_size_flags(SIZE_EXPAND_FILL);
+		Label *label = memnew(Label);
+		label->set_text(row.label);
+		grid->add_child(label);
+		grid->add_child(control);
+		sprite3d_controls.push_back(control);
+	}
+}
+
+void StudioCharactersPage::_fill_sprite3d() {
+	const Variant stored = _get_current_character().get("sprite3d", Variant());
+	const Dictionary block = stored.get_type() == Variant::DICTIONARY ? Dictionary(stored) : Dictionary();
+	updating_fields = true;
+	for (int i = 0; i < sprite3d_controls.size(); i++) {
+		const StudioSprite3DRow &row = SPRITE3D_ROWS[i];
+		if (CheckBox *check = Object::cast_to<CheckBox>(sprite3d_controls[i])) {
+			check->set_pressed_no_signal(block.get(row.key, row.fallback != 0).booleanize());
+		} else if (OptionButton *option = Object::cast_to<OptionButton>(sprite3d_controls[i])) {
+			const PackedStringArray entries = String(row.options).split(",");
+			int at = 0;
+			for (int e = 0; e < entries.size(); e++) {
+				if (entries[e].get_slicec(':', 0) == String(block.get(row.key, ""))) {
+					at = e;
+				}
+			}
+			option->select(at);
+		} else if (ColorPickerButton *picker = Object::cast_to<ColorPickerButton>(sprite3d_controls[i])) {
+			picker->set_pick_color(Color::from_string(block.get(row.key, SPRITE3D_HIGHLIGHT_COLOR), Color(1, 0.9, 0.43)));
+		} else if (SpinBox *spin = Object::cast_to<SpinBox>(sprite3d_controls[i])) {
+			spin->set_value_no_signal(double(block.get(row.key, row.fallback)));
+		}
+	}
+	updating_fields = false;
+}
+
+// p_value NIL: back to the default, so the key (and an emptied block) is removed.
+void StudioCharactersPage::_set_sprite3d(int p_row, const Variant &p_value) {
+	Dictionary character = _get_current_character();
+	if (updating_fields || character.is_empty()) {
+		return;
+	}
+	const Variant stored = character.get("sprite3d", Variant());
+	Dictionary block = stored.get_type() == Variant::DICTIONARY ? Dictionary(stored) : Dictionary();
+	if (p_value.get_type() == Variant::NIL) {
+		block.erase(SPRITE3D_ROWS[p_row].key);
+	} else {
+		block[SPRITE3D_ROWS[p_row].key] = p_value;
+	}
+	if (block.is_empty()) {
+		character.erase("sprite3d");
+	} else {
+		character["sprite3d"] = block;
+	}
+	_set_dirty(true);
+}
+
+void StudioCharactersPage::_sprite3d_toggled(bool p_pressed, int p_row) {
+	_set_sprite3d(p_row, p_pressed == (SPRITE3D_ROWS[p_row].fallback != 0) ? Variant() : Variant(p_pressed));
+}
+
+void StudioCharactersPage::_sprite3d_number(double p_value, int p_row) {
+	const StudioSprite3DRow &row = SPRITE3D_ROWS[p_row];
+	const Variant value = row.type == Variant::INT ? Variant(int(p_value)) : Variant(p_value);
+	_set_sprite3d(p_row, Math::is_equal_approx(p_value, row.fallback) ? Variant() : value);
+}
+
+void StudioCharactersPage::_sprite3d_picked(int p_index, int p_row) {
+	const String value = String(SPRITE3D_ROWS[p_row].options).split(",")[p_index].get_slicec(':', 0);
+	_set_sprite3d(p_row, p_index == 0 ? Variant() : Variant(value));
+}
+
+void StudioCharactersPage::_sprite3d_colored(const Color &p_color, int p_row) {
+	const String value = "#" + p_color.to_html(true);
+	_set_sprite3d(p_row, value == SPRITE3D_HIGHLIGHT_COLOR ? Variant() : Variant(value));
 }
 
 void StudioCharactersPage::_character_selected(int p_index) {
@@ -1781,6 +1928,7 @@ StudioCharactersPage::StudioCharactersPage() {
 	portrait_scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
 	tabs->add_child(portrait_scroll);
 	tabs->set_tab_title(TAB_PORTRAITS, TTRC("Portraits & Voices"));
+	_build_sprite3d_tab();
 	VBoxContainer *portrait_box = memnew(VBoxContainer);
 	portrait_box->set_h_size_flags(SIZE_EXPAND_FILL);
 	portrait_scroll->add_child(portrait_box);

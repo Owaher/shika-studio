@@ -30,6 +30,8 @@
 
 #include "studio_play_page.h"
 
+#include "editor/plugins/studio_sprite_outline.h"
+
 #include "editor/plugins/studio_scene3d_builder.h"
 
 #include "core/input/input.h"
@@ -4605,7 +4607,7 @@ bool StudioPlayPage::_enter_area_3d(const String &p_kind, const String &p_id, co
 				has_spawn = true;
 				spawn_node_3d = node;
 				spawn_character = _get_string(object, "character_id");
-				player_pixel_size = MAX(real_t(_get_float(object, "pixel_size", 0.01)), real_t(0.0001));
+				player_pixel_size = real_t(StudioScene3D::sprite_pixel_size(object));
 			} else if (node) {
 				node->set_visible(false);
 			}
@@ -5161,6 +5163,32 @@ void StudioPlayPage::_update_camera_3d(double p_delta) {
 	world_3d->set_camera_override(view, shot.fov);
 }
 
+// Tells each NPC's outline ("highlight": "hover" / "interact") whether the pointer is on it and whether the
+// interact key would reach it.
+void StudioPlayPage::_update_sprite_highlights_3d() {
+	const Array objects = _get_array(area, "objects");
+	int hovered = -1;
+	bool looked = false;
+	for (const Npc3D &npc : npcs_3d) {
+		const Actor *actor = actors.getptr(npc.handle);
+		if (!actor || actor->object_id != npc.object_id || !actor->sprite_3d || !actor->sprite_3d->has_node(NodePath("Outline"))) {
+			continue;
+		}
+		if (!looked) {
+			looked = true;
+			if (_can_point_and_click()) {
+				const HoverTarget target = _pick_3d(hud_layer->get_local_mouse_position());
+				if (target.kind == HOVER_NPC_3D) {
+					hovered = target.index;
+				}
+			}
+		}
+		const Vector2 apart(actor->feet_3d.x - player_position_3d.x, actor->feet_3d.z - player_position_3d.z);
+		const real_t radius = _get_float(Dictionary(objects[npc.index]), "interact_radius", 1.2);
+		StudioSpriteOutline::set_state(actor->sprite_3d, npc.index == hovered, _is_npc_active_3d(npc) && apart.length() <= radius);
+	}
+}
+
 void StudioPlayPage::_sync_sprites_3d() {
 	if (player_node_3d) {
 		player_node_3d->set_position(player_position_3d);
@@ -5187,6 +5215,7 @@ void StudioPlayPage::_sync_sprites_3d() {
 		StudioScene3D::place_character_shadow(actor.node_3d, walk_solids_3d, floor_height_3d);
 	}
 	_sync_balloons_3d();
+	_update_sprite_highlights_3d();
 	_update_god_ray_boxes_3d();
 }
 
@@ -5212,7 +5241,7 @@ void StudioPlayPage::_update_god_ray_boxes_3d() {
 			return;
 		}
 		// A see-through sprite (opacity below 1) keeps blending.
-		const SpriteBase3D::AlphaCutMode cut = p_opaque && p_sprite->get_modulate().a >= 0.999 ? SpriteBase3D::ALPHA_CUT_DISCARD : SpriteBase3D::ALPHA_CUT_DISABLED;
+		const SpriteBase3D::AlphaCutMode cut = p_opaque && p_sprite->get_modulate().a >= 0.999 ? StudioScene3D::configured_alpha_cut(p_sprite) : SpriteBase3D::ALPHA_CUT_DISABLED;
 		if (p_sprite->get_alpha_cut_mode() != cut) {
 			p_sprite->set_alpha_cut_mode(cut);
 		}
@@ -5274,7 +5303,7 @@ void StudioPlayPage::_apply_sprite_frame(Sprite3D *p_sprite, const String &p_cha
 	p_sprite->set_region_rect(region);
 	p_sprite->set_flip_h(mirror);
 	p_sprite->set_centered(true);
-	p_sprite->set_position(Vector3(0, region.size.y * p_sprite->get_pixel_size() * 0.5, 0)); // Feet at the node's origin.
+	StudioScene3D::anchor_sprite(p_sprite, region.size.y); // Feet at the node's origin.
 }
 
 Vector3 StudioPlayPage::_who_position_3d(const String &p_who_key) const {
@@ -5520,8 +5549,16 @@ void StudioPlayPage::_build_player_3d() {
 	player_sprite_3d->set_name("Sprite");
 	player_sprite_3d->set_pixel_size(player_pixel_size);
 	player_sprite_3d->set_billboard_mode(StandardMaterial3D::BILLBOARD_FIXED_Y);
-	StudioScene3D::configure_sprite(player_sprite_3d, true);
-	player_sprite_3d->set_draw_flag(SpriteBase3D::FLAG_SHADED, true);
+	Dictionary spawn_object;
+	for (const Variant &entry : _get_array(area, "objects")) {
+		if (entry.get_type() == Variant::DICTIONARY && _get_string(Dictionary(entry), "kind") == "player_spawn") {
+			spawn_object = entry;
+			break;
+		}
+	}
+	Dictionary who;
+	who["character_id"] = player_id;
+	StudioScene3D::configure_sprite(player_sprite_3d, bool(spawn_object.get("filter_nearest", true)), StudioScene3D::sprite_settings(spawn_object, StudioScene3D::character_record(who)));
 	player_node_3d->add_child(player_sprite_3d);
 	if (StudioScene3D::has_character_shadows(area)) {
 		player_node_3d->add_child(StudioScene3D::make_character_shadow());
@@ -6144,8 +6181,9 @@ bool StudioPlayPage::_make_walker_3d(Walker3D &r_walker, int p_zone, const Dicti
 	r_walker.sprite = memnew(Sprite3D);
 	r_walker.sprite->set_pixel_size(real_t(0.01) * real_t(Math::random(_get_float(preset, "scale_min", 1.0), _get_float(preset, "scale_max", 1.0))));
 	r_walker.sprite->set_billboard_mode(StandardMaterial3D::BILLBOARD_FIXED_Y);
-	StudioScene3D::configure_sprite(r_walker.sprite, true);
-	r_walker.sprite->set_draw_flag(SpriteBase3D::FLAG_SHADED, true);
+	Dictionary who;
+	who["character_id"] = r_walker.character_id;
+	StudioScene3D::configure_sprite(r_walker.sprite, true, StudioScene3D::sprite_settings(Dictionary(), StudioScene3D::character_record(who)));
 	r_walker.sprite->set_texture(r_walker.sheet);
 	r_walker.sprite->set_region_enabled(true);
 	world_3d_root->add_child(r_walker.sprite);
@@ -6168,7 +6206,7 @@ void StudioPlayPage::_apply_walker_3d(Walker3D &r_walker, const Transform3D &p_z
 	const real_t shown = CLAMP(r_walker.alpha, real_t(0), real_t(1)) * r_walker.opacity;
 	r_walker.sprite->set_modulate(Color(r_walker.tint, shown));
 	const Vector3 feet = p_zone.xform(r_walker.feet);
-	r_walker.sprite->set_position(feet + Vector3(0, region.size.y * r_walker.sprite->get_pixel_size() * 0.5, 0));
+	StudioScene3D::anchor_sprite(r_walker.sprite, region.size.y, feet);
 	// Discard would hide a walker fading in or out, so it blends until opaque.
 	const SpriteBase3D::AlphaCutMode cut = shown >= 0.99 ? SpriteBase3D::ALPHA_CUT_DISCARD : SpriteBase3D::ALPHA_CUT_DISABLED;
 	if (r_walker.sprite->get_alpha_cut_mode() != cut) {

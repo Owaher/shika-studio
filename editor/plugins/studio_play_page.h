@@ -797,6 +797,7 @@ class StudioPlayPage : public HBoxContainer {
 	void _update_actors_3d(double p_delta);
 	void _update_camera_3d(double p_delta);
 	void _sync_sprites_3d();
+	void _update_sprite_highlights_3d();
 	Vector3 _who_position_3d(const String &p_who_key) const;
 	void _camera_zoom_3d(real_t p_factor, real_t p_seconds);
 	void _camera_reset_3d(real_t p_seconds);

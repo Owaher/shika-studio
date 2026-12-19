@@ -354,6 +354,7 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	void _after_edit(bool p_rebuild_tree);
 	void _sync_start();
 	AABB _object_bounds(const Dictionary &p_object) const;
+	AABB _pick_bounds(const Dictionary &p_object) const;
 	AABB _world_bounds(SelectionType p_type, int p_index) const;
 	real_t _grid() const;
 	real_t _angle_snap() const;

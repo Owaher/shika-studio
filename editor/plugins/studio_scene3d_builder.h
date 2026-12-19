@@ -5,6 +5,7 @@
 #include "core/math/transform_3d.h"
 #include "core/string/ustring.h"
 #include "core/templates/vector.h"
+#include "scene/3d/sprite_3d.h"
 #include "core/variant/dictionary.h"
 #include "scene/resources/camera_attributes.h"
 #include "scene/resources/environment.h"
@@ -109,9 +110,27 @@ Node3D *editable_object_node(Node3D *p_root, const Dictionary &p_object);
 // that sheet's frame size, which depends on p_scene's sprite_sheet / movement.
 AABB object_local_bounds(const Dictionary &p_object, const Dictionary &p_scene = Dictionary());
 
-// The setup every cutout and character sprite shares: transparent pixels are discarded (so a quad never
-// depth-sorts against god rays or fog), and pixel art (p_nearest) samples without mipmaps.
-void configure_sprite(Sprite3D *p_sprite, bool p_nearest);
+// The render layer (20) of cutout and character sprites, their blob shadows and balloons. Cameras, lights and
+// probes see it by default; a decal skips it unless its "affect_sprites" is on.
+static constexpr uint32_t SPRITE_LAYER = 1u << 19;
+
+// The 3D sprite keys of an object laid over its character record's "sprite3d" block (the object wins), with
+// every default filled in and every value clamped. All optional in the JSON.
+Dictionary sprite_settings(const Dictionary &p_object, const Dictionary &p_record = Dictionary());
+// p_object's character record from characters.json, or {}.
+Dictionary character_record(const Dictionary &p_object);
+// "pixel_size" in metres (a number or a numeric string), else 0.01.
+double sprite_pixel_size(const Dictionary &p_object);
+
+// The setup every cutout and character sprite shares: by default transparent pixels are discarded (so a quad
+// never depth-sorts against god rays or fog) and pixel art (p_nearest) samples without mipmaps. p_settings:
+// sprite_settings(), or {} for the defaults.
+void configure_sprite(Sprite3D *p_sprite, bool p_nearest, const Dictionary &p_settings = Dictionary());
+// Puts a p_height_px tall frame's feet at p_base. A positive "ground_offset_px" moves the art down by that
+// many texture pixels; with "billboard_pivot" "feet" the sprite turns about its feet instead of its centre.
+void anchor_sprite(Sprite3D *p_sprite, real_t p_height_px, const Vector3 &p_base = Vector3());
+// The "alpha_cut" configure_sprite() gave the sprite (discard when it never ran).
+SpriteBase3D::AlphaCutMode configured_alpha_cut(const Sprite3D *p_sprite);
 
 // Side Scroll: a character that has just stopped after walking shows its main idle unmirrored, whichever
 // way it walked. Facing set any other way (placed, Set Position, turning to talk) still mirrors.

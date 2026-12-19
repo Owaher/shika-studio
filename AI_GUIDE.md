@@ -114,7 +114,11 @@ Prop parts can be `frame`, `tube`, `elbow`, `arch`, `stairs` and `railing` besid
 
 A prop part `"shape": "path"` extrudes a profile (circle, rect, l_molding, custom) along `shape_params.points` (`{"p","in","out"}`): use it for rails, pipes, cables, moldings and curbs. Points are metres, `scale` multiplies them, `profile_size` is in metres. `validate_prop` warns `PATH_TIGHT_BEND`, `PATH_PROFILE_INVALID`, `PATH_NOT_CLOSED` and `INVALID_PATH`.
 
-A scene object `"kind": "decal_3d"` projects textures along its -Y inside its `size` box: stains, signs, cracks, markings. Always give `albedo_path`. Keep the box away from sprites, which it would paint too. `validate_scene` reports `DECAL_NEEDS_ALBEDO`, `DECAL_EMPTY`, `DECAL_VALUE_CLAMPED`, `DECAL_CULL_MASK_EMPTY`, `INVALID_DECAL` and `TOO_MANY_DECALS`.
+A scene object `"kind": "decal_3d"` projects textures along its -Y inside its `size` box: stains, signs, cracks, markings. Always give `albedo_path`. Decals skip sprites and characters unless `"affect_sprites": true`. `validate_scene` reports `DECAL_NEEDS_ALBEDO`, `DECAL_EMPTY`, `DECAL_VALUE_CLAMPED`, `DECAL_CULL_MASK_EMPTY`, `INVALID_DECAL` and `TOO_MANY_DECALS`.
+
+## Sprites in 3D
+
+`sprite_2d`, `npc` and `player_spawn` take optional `shaded`, `cast_shadow`, `double_sided`, `mipmaps`, `alpha_cut`, `alpha_threshold`, `render_priority`, `sorting_offset`, `ground_offset_px` (texture pixels, positive moves the art down), `billboard_pivot` (`center`/`feet`) and `highlight` (`none`/`hover`/`interact`/`always`) with `highlight_color`. Shared per character: a `sprite3d` block in `characters.json`. An interactable object is an `npc` with a `texture_path` and an `event_id`. Import sprite textures Lossless.
 
 ## Vegetation, wind and scatter
 
