@@ -8,6 +8,7 @@
 #include "core/templates/hash_set.h"
 #include "editor/plugins/studio_god_rays.h"
 #include "editor/plugins/studio_prop_builder.h"
+#include "editor/plugins/studio_prop_shapes.h"
 #include "editor/plugins/studio_sprite_media.h"
 #include "editor/plugins/studio_tiles_3d.h"
 #include "editor/plugins/studio_weather_3d.h"
@@ -1315,7 +1316,19 @@ static void _append_prop_solids(const Dictionary &p_object, const Dictionary &p_
 		const Transform3D part_xf = to_object * StudioPropBuilder::part_transform(part);
 		const double see_through = double(Dictionary(part.get("material", Dictionary())).get("alpha", 1.0)) * StudioPropBuilder::read_opacity(part) * StudioPropBuilder::read_opacity(prop) * StudioPropBuilder::read_opacity(p_object);
 		const bool occludes = see_through >= 0.5; // God rays pass through faint parts.
-		if (shape == "wedge") {
+		const Variant shape_params = part.get("shape_params", Variant());
+		if (shape != "box" && StudioPropShapes::handles(shape, half * 2, shape_params)) {
+			// The same convex pieces the physics shapes use, so doorways and arches can be walked through.
+			for (const StudioPropShapes::Piece &piece : StudioPropShapes::pieces(shape, half * 2, shape_params)) {
+				if (piece.type == StudioPropShapes::Piece::BOX) {
+					_add_walk_solid(_box_faces(AABB(piece.center - piece.size * 0.5, piece.size)), part_xf, true, r_solids, occludes);
+				} else if (piece.type == StudioPropShapes::Piece::CYLINDER) {
+					_add_walk_solid(_cylinder_faces(piece.size * 0.5), part_xf * Transform3D(Basis(), piece.center), true, r_solids, occludes);
+				} else {
+					_add_walk_solid(piece.faces, part_xf, true, r_solids, occludes);
+				}
+			}
+		} else if (shape == "wedge") {
 			_add_walk_solid(_wedge_faces(half), part_xf, true, r_solids, occludes);
 		} else if (shape == "cylinder") {
 			_add_walk_solid(_cylinder_faces(half), part_xf, true, r_solids, occludes);

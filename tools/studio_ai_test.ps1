@@ -10,6 +10,8 @@ them as skipped. Run one at a time.
 param(
 	[Parameter(Mandatory = $true)][string]$Project,
 	[string]$Godot,
+	# Legacy geometry recorded before a change to the builders (see runtime/tests/ai_geometry_test.gd).
+	[string]$Baseline,
 	[switch]$SkipRender
 )
 
@@ -58,6 +60,12 @@ if ($SkipRender) { $materialArgs += "--skip-render" }
 if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI materials test FAILED" }
 & $Godot --headless --path $scratch -s res://runtime/tests/ai_environment_test.gd -- @materialArgs
 if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI environment test FAILED" }
+
+if (-not $Baseline) { $Baseline = Join-Path $Project ".tmp\phase3a_geometry_baseline.json" }
+$geometryArgs = @("--scratch")
+if (Test-Path -LiteralPath $Baseline) { $geometryArgs += "--baseline=" + (Resolve-Path -LiteralPath $Baseline).Path.Replace("\", "/") }
+& $Godot --headless --path $scratch -s res://runtime/tests/ai_geometry_test.gd -- @geometryArgs
+if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "AI geometry test FAILED" }
 
 # Headless checks first, then the ones that open windows, one at a time so they don't share GPU memory.
 & $Godot --headless --path $scratch -s res://runtime/tests/ai_inspect_test.gd -- --scratch

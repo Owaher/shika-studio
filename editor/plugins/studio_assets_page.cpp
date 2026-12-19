@@ -16,6 +16,7 @@
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/plugins/studio_god_rays.h"
 #include "editor/plugins/studio_prop_builder.h"
+#include "editor/plugins/studio_prop_shapes.h"
 #include "editor/plugins/studio_prop_tools.h"
 #include "editor/plugins/studio_prop_viewport.h"
 #include "editor/plugins/studio_scene3d_builder.h" // Walk solids, for ray occlusion.
@@ -50,7 +51,7 @@ static constexpr double GRID_SNAPS[] = { 0.05, 0.1, 0.25 };
 static constexpr double ROTATION_SNAPS[] = { 15.0, 45.0 };
 static constexpr int UNDO_LIMIT = 100;
 static constexpr uint64_t UNDO_COALESCE_MSEC = 800;
-static constexpr const char *SHAPE_LABELS[] = { TTRC("Box"), TTRC("Wedge"), TTRC("Cylinder"), TTRC("Sphere"), TTRC("Cone"), TTRC("Quad") };
+static constexpr const char *SHAPE_LABELS[] = { TTRC("Box"), TTRC("Wedge"), TTRC("Cylinder"), TTRC("Sphere"), TTRC("Cone"), TTRC("Quad"), TTRC("Frame"), TTRC("Tube"), TTRC("Elbow"), TTRC("Arch"), TTRC("Stairs"), TTRC("Railing") };
 static constexpr const char *PIVOT_LABELS[] = { TTRC("Bottom-Center"), TTRC("Center"), TTRC("Back-Center") };
 static constexpr const char *PIVOT_VALUES[] = { "bottom_center", "center", "back_center" };
 
@@ -78,7 +79,7 @@ static void _set_vec3(Dictionary &r_dict, const String &p_key, const Vector3 &p_
 }
 
 static bool _is_round_shape(const String &p_shape) {
-	return p_shape == "cylinder" || p_shape == "sphere" || p_shape == "cone";
+	return p_shape == "cylinder" || p_shape == "sphere" || p_shape == "cone" || StudioPropShapes::is_round(p_shape);
 }
 
 static Ref<StandardMaterial3D> _make_overlay_material(const Color &p_color, bool p_vertex_color) {
@@ -905,6 +906,16 @@ int StudioAssetsPage::_pick_part(const Point2 &p_pos) const {
 			continue; // Clicks go through locked parts.
 		}
 		const Dictionary candidate = parts[i];
+		if (StudioPropShapes::get_shapes().has(String(candidate.get("shape", "box")))) {
+			// Its real pieces, not its box: a click goes through a doorway.
+			real_t hit_distance = 0;
+			Vector3 hit_normal;
+			if (StudioPropTools::raycast_part(candidate, ray_origin, ray_dir, hit_distance, hit_normal) && hit_distance < best_distance) {
+				best_distance = hit_distance;
+				best = i;
+			}
+			continue;
+		}
 		const Transform3D inverse = StudioPropBuilder::part_transform(candidate).affine_inverse();
 		const Vector3 local_origin = inverse.xform(ray_origin);
 		const Vector3 local_dir = inverse.basis.xform(ray_dir);
@@ -936,6 +947,16 @@ Vector3 StudioAssetsPage::_surface_point_at(const Point2 &p_pos) const {
 		const Transform3D inverse = xform.affine_inverse();
 		Vector3 clip;
 		bool inside = false;
+		if (StudioPropShapes::get_shapes().has(String(candidate.get("shape", "box")))) {
+			real_t hit_distance = 0;
+			Vector3 hit_normal;
+			if (StudioPropTools::raycast_part(candidate, ray_origin, ray_dir, hit_distance, hit_normal) && hit_distance < best_distance) {
+				best_distance = hit_distance;
+				hit = ray_origin + ray_dir * hit_distance;
+				found = true;
+			}
+			continue;
+		}
 		if (StudioPropBuilder::part_local_aabb(candidate).find_intersects_ray(inverse.xform(ray_origin), inverse.basis.xform(ray_dir), inside, &clip)) {
 			const Vector3 world_hit = xform.xform(clip);
 			const real_t distance = ray_origin.distance_to(world_hit);
@@ -1239,7 +1260,7 @@ void StudioAssetsPage::_snap_to_floor() {
 
 void StudioAssetsPage::_fill_add_items(PopupMenu *p_menu) {
 	const PackedStringArray shapes = StudioPropBuilder::get_shapes();
-	for (int i = 0; i < shapes.size() && i <= MENU_ADD_QUAD - MENU_ADD_BOX; i++) {
+	for (int i = 0; i < shapes.size() && i <= MENU_ADD_RAILING - MENU_ADD_BOX; i++) {
 		p_menu->add_item(vformat(TTR("Add %s"), TTRGET(SHAPE_LABELS[i])), MENU_ADD_BOX + i);
 	}
 	p_menu->add_separator();
@@ -1294,7 +1315,7 @@ void StudioAssetsPage::_popup_context_menu(const Vector2 &p_screen_position) {
 }
 
 void StudioAssetsPage::_menu_id_pressed(int p_id) {
-	if (p_id >= MENU_ADD_BOX && p_id <= MENU_ADD_QUAD) {
+	if (p_id >= MENU_ADD_BOX && p_id <= MENU_ADD_RAILING) {
 		const PackedStringArray shapes = StudioPropBuilder::get_shapes();
 		const int shape_index = p_id - MENU_ADD_BOX;
 		if (shape_index < shapes.size()) {
@@ -1393,6 +1414,7 @@ void StudioAssetsPage::_fill_part_fields() {
 		const String shape = part["shape"];
 		part_name_edit->set_text(part["name"]);
 		shape_label->set_text(shape.capitalize());
+		_fill_shape_fields(part);
 		const char *keys[3] = { "position", "rotation_deg", "scale" };
 		for (int group = 0; group < 3; group++) {
 			const Vector3 v = _get_vec3(part, keys[group]);
@@ -2024,6 +2046,7 @@ StudioAssetsPage::StudioAssetsPage() {
 	part_opacity_spin->set_tooltip_text(TTRC("How solid this part looks. Collision doesn't change."));
 	part_opacity_spin->connect(SceneStringName(value_changed), callable_mp(this, &StudioAssetsPage::_part_opacity_changed));
 	_add_row(part_grid, TTRC("Opacity"), part_opacity_spin);
+	_build_shape_fields(part_content);
 
 	Label *material_heading = memnew(Label);
 	material_heading->set_text(TTRC("Material"));

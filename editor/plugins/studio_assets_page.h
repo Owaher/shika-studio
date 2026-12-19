@@ -1,6 +1,8 @@
 
 #pragma once
 
+#include "core/templates/hash_map.h"
+
 #include "core/math/aabb.h"
 #include "core/math/basis.h"
 #include "core/math/vector2.h"
@@ -54,6 +56,12 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 		MENU_ADD_SPHERE,
 		MENU_ADD_CONE,
 		MENU_ADD_QUAD,
+		MENU_ADD_FRAME,
+		MENU_ADD_TUBE,
+		MENU_ADD_ELBOW,
+		MENU_ADD_ARCH,
+		MENU_ADD_STAIRS,
+		MENU_ADD_RAILING,
 		MENU_MIRROR_X,
 		MENU_MIRROR_Y,
 		MENU_MIRROR_Z,
@@ -160,6 +168,11 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 	Control *part_box = nullptr;
 	LineEdit *part_name_edit = nullptr;
 	Label *shape_label = nullptr;
+	// The selected part's "shape_params" rows (studio_assets_page_shapes.cpp), rebuilt when the shape changes.
+	GridContainer *shape_grid = nullptr;
+	Control *shape_frame = nullptr;
+	String shape_fields_for;
+	HashMap<String, Control *> shape_controls;
 	SpinBox *vec_spins[3][3] = {};
 	LineEdit *texture_edit = nullptr;
 	LineEdit *normal_edit = nullptr; // Triplanar normal map (texture_dialog_face -2).
@@ -427,6 +440,12 @@ class StudioAssetsPage : public VBoxContainer, public StudioGizmo3D::Host {
 	// Inspector.
 	void _rebuild_tree();
 	void _fill_part_fields();
+	void _build_shape_fields(Control *p_parent);
+	void _fill_shape_fields(const Dictionary &p_part);
+	void _shape_number_changed(double p_value, const String &p_key);
+	void _shape_toggled(bool p_pressed, const String &p_key);
+	void _shape_option_selected(int p_index, const String &p_key);
+	void _set_shape_param(const String &p_key, const Variant &p_value);
 	void _name_changed(const String &p_text);
 	void _id_changed(const String &p_text);
 	void _tags_changed(const String &p_text);

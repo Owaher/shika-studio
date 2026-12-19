@@ -36,6 +36,7 @@
 #include "editor/plugins/studio_camera_director.h"
 #include "editor/plugins/studio_lighting_presets.h"
 #include "editor/plugins/studio_prop_builder.h"
+#include "editor/plugins/studio_prop_shapes.h"
 #include "editor/plugins/studio_scene3d_builder.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/resources/material.h"
@@ -198,6 +199,61 @@ void _collect_materials(Node *p_node, Array &r_materials) {
 	}
 }
 
+// The drawn mesh of a built part (position, normal and UV per vertex, surface after surface).
+void _collect_part_meshes(Node *p_node, HashMap<int, PackedFloat32Array> &r_meshes) {
+	MeshInstance3D *instance = Object::cast_to<MeshInstance3D>(p_node);
+	if (instance && instance->has_meta("part_index") && instance->get_mesh().is_valid()) {
+		PackedFloat32Array numbers;
+		const Ref<Mesh> mesh = instance->get_mesh();
+		for (int s = 0; s < mesh->get_surface_count(); s++) {
+			const Array arrays = mesh->surface_get_arrays(s);
+			const PackedVector3Array vertices = arrays[Mesh::ARRAY_VERTEX];
+			const PackedVector3Array normals = arrays[Mesh::ARRAY_NORMAL];
+			const PackedVector2Array uvs = arrays[Mesh::ARRAY_TEX_UV];
+			for (int v = 0; v < vertices.size() && v < normals.size() && v < uvs.size(); v++) {
+				for (const real_t number : { vertices[v].x, vertices[v].y, vertices[v].z, normals[v].x, normals[v].y, normals[v].z, uvs[v].x, uvs[v].y }) {
+					numbers.push_back(number);
+				}
+			}
+		}
+		r_meshes[int(instance->get_meta("part_index"))] = numbers;
+	}
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		_collect_part_meshes(p_node->get_child(i), r_meshes);
+	}
+}
+
+// include "geometry": each part of a prop_3d as built, for comparing with the runtime's builder. "collision"
+// is the corners of a procedural part's convex pieces, in the part's space (empty for the other shapes).
+Array _part_geometry(const Item &p_item) {
+	HashMap<int, PackedFloat32Array> meshes;
+	_collect_part_meshes(p_item.node, meshes);
+	Array result;
+	const Array parts = StudioScene3D::object_prop(p_item.object).get("parts", Array());
+	for (int i = 0; i < parts.size(); i++) {
+		const Dictionary part = parts[i];
+		const String shape = part.get("shape", "box");
+		const Vector3 size = StudioPropBuilder::part_size(part);
+		const Variant shape_params = part.get("shape_params", Variant());
+		PackedFloat32Array collision;
+		if (StudioPropShapes::handles(shape, size, shape_params)) {
+			for (const StudioPropShapes::Piece &piece : StudioPropShapes::pieces(shape, size, shape_params)) {
+				for (const Vector3 &point : StudioPropShapes::piece_points(piece)) {
+					collision.push_back(point.x);
+					collision.push_back(point.y);
+					collision.push_back(point.z);
+				}
+			}
+		}
+		Dictionary entry;
+		entry["name"] = part.get("name", String());
+		entry["mesh"] = meshes.has(i) ? meshes[i] : PackedFloat32Array();
+		entry["collision"] = collision;
+		result.push_back(entry);
+	}
+	return result;
+}
+
 Dictionary _describe(const Item &p_item, const PackedStringArray &p_include, const Vector<Plane> &p_frustum) {
 	Dictionary result;
 	result["id"] = p_item.id;
@@ -229,6 +285,9 @@ Dictionary _describe(const Item &p_item, const PackedStringArray &p_include, con
 		if (!preset_ids.is_empty()) {
 			result["material_presets"] = preset_ids;
 		}
+	}
+	if (p_include.has("geometry") && p_item.kind == "prop_3d" && p_item.node) {
+		result["geometry"] = _part_geometry(p_item);
 	}
 	if (p_include.has("collision")) {
 		Vector<StudioScene3D::WalkSolid> solids;

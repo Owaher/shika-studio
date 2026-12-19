@@ -1148,3 +1148,32 @@ Inspection, preview and reload (1C; how to use them: AI_GUIDE.md):
 - Saving a scene or map that changed on disk since it was opened or saved asks: Overwrite, Reload from Disk or Cancel. Save All reports it as not saved.
 - Prop files are no longer hashed by the catalog; `verify_checksums` reads them again. Models and textures are still checked.
 - Tests: `ai_inspect_test.gd`, `ai_preview_test.gd` and `ai_reload_test.gd` (in the headless editor, through a throwaway plugin) are part of `tools/studio_ai_test.ps1`.
+
+### Procedural part shapes (Phase 3A)
+
+A prop part's `shape` may also be `frame`, `tube`, `elbow`, `arch`, `stairs` or `railing`, and a `box` may be beveled. Settings live in an optional `shape_params` object that only holds values differing from the default; a part without any keeps the JSON it had. C++ is `StudioPropShapes` (`studio_prop_shapes.*`), the twin is `runtime/core/prop_shapes.gd`.
+
+Every shape fills its part's `scale` box, centred on the part's origin, with +Z at the back, so pivots, gizmos and floor snap work as for the six older shapes. Sizes in `shape_params` are metres and don't scale with the gizmo.
+
+| Shape | `scale` | Parameters: default (limits) |
+|---|---|---|
+| `box` | size | `bevel` 0 (0..10), `bevel_segments` 1 (1..4) |
+| `frame` | outer width, height, depth | `border` 0.1 (0.005..10), `sill` true, `panel` 0 (0..10) |
+| `tube` | diameter, length, diameter (z is forced to x) | `wall` 0.05 (0.005..10), `sides` 16 (6..32), `collision` solid / shell |
+| `elbow` | footprint x, pipe diameter, footprint z | `wall` 0.05, `bend_deg` 90 (15..180), `sides` 16 (6..24), `segments` 8 (4..24), `collision` solid / shell |
+| `arch` | width, height, depth | `thickness` 0.2 (0.005..10), `rise` 0 (0..100), `segments` 16 (4..32) |
+| `stairs` | width, rise, run toward +Z | `steps` 8 (1..64), `style` solid / open, `collision` auto / ramp / steps |
+| `railing` | length, height, post depth | `post_spacing` 1.0 (0.1..100), `rails` 2 (1..6), `rail_size` 0.06, `baluster_spacing` 0.15 (0..10, 0 = none), `baluster_size` 0.025 |
+
+Rules:
+
+- **Bevel:** used as `min(bevel, smallest side / 2 - 0.001)` when the mesh is built; the file keeps what was typed. Under 0.0005 m the box is the ordinary box. One segment is a flat chamfer; 2..4 are rows on each face's half of a round, smooth across the round with flat faces kept flat. The six face slots stay (each face takes half of every adjoining edge). Collision is the plain box.
+- **Frame:** the border is used as `min(border, 0.45 x min(width, height))`. `panel` is the thickness of a back panel, flush with the back face (+Z), clamped to the depth; 0 leaves it open. `sill: false` leaves the bottom open (a doorway).
+- **Tube:** outer radius = scale x / 2. A wall at least as thick as the radius gives a solid rod. `solid` collision is one cylinder; `shell` is at most 12 wall pieces, so the bore is open.
+- **Elbow:** pipe radius = `min(y / 2, x / 3, z / 3)`. The centerline is an arc of an ellipse in the XZ plane: it starts at the -Z face heading +Z and turns toward +X by `bend_deg`. Its two radii are solved (fixed iteration) so the swept pipe's outline touches all four sides of the x-z footprint at any bend. `solid` collision is at most 8 pieces; `shell` at most 4 slices x 4 walls = 16. A very small footprint with a thick pipe can pinch the inside of the bend.
+- **Arch:** a half ellipse, width x `rise` (0 = half the width, clamped to the height), of the given thickness (at most 0.9 x the smaller of half-width and rise). Whenever height > rise it stands on two solid piers reaching the bottom; otherwise it is the curve alone. Collision: the piers and at most 8 curve pieces.
+- **Stairs:** `open` is treads (up to 5 cm thick) between two sloped side stringers. `collision`: `auto` is a ramp up to 45 degrees and steps above; an explicit `ramp` or `steps` is always honoured. A ramp is one wedge under the whole flight. Steps collide as boxes to the floor (`solid`) or as the treads (`open`). The player climbs at most 0.45 m per step and slopes up to 50 degrees.
+- **Railing:** posts at both ends, then evenly so no span exceeds `post_spacing` (at most 31 spans); rails between posts, the top one flush with the top; at most 128 balusters. Collision is one box of the whole `scale`.
+- **Walking:** an opening needs to be wider than 0.5 m and taller than 1.6 m.
+- New shapes have no face slots; materials, linked presets and triplanar apply to the whole part. New meshes carry tangents and UVs in metres.
+- Studio builds before Phase 3A read a new shape as a box, and saving there drops it.

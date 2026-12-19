@@ -10,6 +10,7 @@
 #include "core/templates/hash_set.h"
 #include "editor/plugins/studio_god_rays.h"
 #include "editor/plugins/studio_material_presets.h"
+#include "editor/plugins/studio_prop_shapes.h"
 #include "scene/3d/light_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/physics/collision_shape_3d.h"
@@ -31,7 +32,8 @@
 #include "scene/resources/surface_tool.h"
 #include "scene/resources/texture.h"
 
-static constexpr const char *PROP_SHAPES[] = { "box", "wedge", "cylinder", "sphere", "cone", "quad" };
+// The last five are procedural (studio_prop_shapes.h).
+static constexpr const char *PROP_SHAPES[] = { "box", "wedge", "cylinder", "sphere", "cone", "quad", "frame", "tube", "elbow", "arch", "stairs", "railing" };
 static constexpr const char *PROP_PIVOTS[] = { "bottom_center", "center", "back_center" };
 static constexpr const char *PROP_FOLDER = "res://props";
 static constexpr double QUAD_THICKNESS = 0.02;
@@ -41,7 +43,7 @@ static constexpr double MIN_PART_SIZE = 0.01;
 // Reading helpers.
 
 static bool _is_round(const String &p_shape) {
-	return p_shape == "cylinder" || p_shape == "sphere" || p_shape == "cone";
+	return p_shape == "cylinder" || p_shape == "sphere" || p_shape == "cone" || StudioPropShapes::is_round(p_shape);
 }
 
 static double _num(const Variant &p_value, double p_default) {
@@ -242,9 +244,10 @@ Dictionary StudioPropBuilder::default_part(const String &p_shape, const String &
 	Dictionary part;
 	part["name"] = p_name;
 	part["shape"] = p_shape;
-	part["position"] = _vec3_array(Vector3(0, 0.5, 0));
+	const Vector3 size = StudioPropShapes::default_size(p_shape);
+	part["position"] = _vec3_array(Vector3(0, size.y * 0.5, 0));
 	part["rotation_deg"] = _vec3_array(Vector3());
-	part["scale"] = _vec3_array(Vector3(1, 1, 1));
+	part["scale"] = _vec3_array(size);
 	part["material"] = default_material();
 	part["opacity"] = 1.0;
 	part["editor_locked"] = false;
@@ -421,6 +424,11 @@ static Dictionary _normalize_part(const Variant &p_source) {
 	part["material"] = StudioPropBuilder::normalize_material(source.get("material", Variant()));
 	part["opacity"] = CLAMP(_num(source.get("opacity", Variant()), 1.0), 0.0, 1.0);
 	part["editor_locked"] = source.get("editor_locked", false).booleanize();
+	// Stored only when something differs from the shape's defaults.
+	const Dictionary shape_params = StudioPropShapes::normalize_params(shape, source.get("shape_params", Variant()));
+	if (!shape_params.is_empty()) {
+		part["shape_params"] = shape_params;
+	}
 	return part;
 }
 
@@ -580,6 +588,7 @@ void StudioPropBuilder::clear_prop_cache() {
 	_prop_index.clear();
 	_prop_index_valid = false;
 	_prop_generation++;
+	StudioPropShapes::clear_cache();
 	StudioMaterialPresets::clear_cache(); // Also on shutdown, while the parsed Dictionaries can still be freed.
 }
 
@@ -1588,8 +1597,16 @@ Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_opti
 		for (const String &face : faces) {
 			has_face_texture = has_face_texture || !_str(face_textures.get(face, Variant())).is_empty() || face_presets.has(face);
 		}
-		const bool faceted = shape == "wedge" || (shape == "box" && has_face_texture);
-		Ref<Mesh> mesh = faceted ? Ref<Mesh>(_make_faceted_mesh(shape, size)) : _make_simple_mesh(shape, size);
+		// A procedural shape, or a beveled box; a box without a bevel takes the code it always did.
+		const Variant shape_params = part.get("shape_params", Variant());
+		const bool procedural = StudioPropShapes::handles(shape, size, shape_params);
+		const bool faceted = shape == "wedge" || (shape == "box" && (has_face_texture || procedural));
+		Ref<Mesh> mesh;
+		if (procedural) {
+			mesh = StudioPropShapes::mesh(shape, size, shape_params);
+		} else {
+			mesh = faceted ? Ref<Mesh>(_make_faceted_mesh(shape, size)) : _make_simple_mesh(shape, size);
+		}
 
 		MeshInstance3D *instance = memnew(MeshInstance3D);
 		instance->set_name(String(part["name"]));
@@ -1610,6 +1627,57 @@ Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_opti
 			instance->set_surface_override_material(0, base);
 		}
 		apply_opacity(instance, read_opacity(prop) * read_opacity(part));
+
+		// A procedural shape is solid as its convex pieces (a doorway stays open). A beveled box is one box.
+		if (procedural && shape != "box") {
+			const Vector<StudioPropShapes::Piece> pieces = StudioPropShapes::pieces(shape, size, shape_params);
+			if (rigid) {
+				for (const StudioPropShapes::Piece &piece : pieces) {
+					Vector<Vector3> points;
+					for (const Vector3 &point : StudioPropShapes::piece_points(piece)) {
+						points.push_back(content->get_position() + xf.xform(point) * body_scale);
+					}
+					Ref<ConvexPolygonShape3D> hull;
+					hull.instantiate();
+					hull->set_points(points);
+					CollisionShape3D *piece_collision = memnew(CollisionShape3D);
+					piece_collision->set_shape(hull);
+					rigid->add_child(piece_collision, true);
+				}
+			}
+			if (has_collision && (p_options.collision || p_options.wireframe)) {
+				for (const StudioPropShapes::Piece &piece : pieces) {
+					Vector3 offset;
+					const Ref<Shape3D> piece_resource = StudioPropShapes::piece_shape(piece, offset);
+					const Transform3D piece_xf = xf * Transform3D(Basis(), offset);
+					if (p_options.collision && !rigid) {
+						if (!body) {
+							body = memnew(StaticBody3D);
+							body->set_name("Collision");
+							content->add_child(body);
+						}
+						CollisionShape3D *collision_shape = memnew(CollisionShape3D);
+						collision_shape->set_shape(piece_resource);
+						collision_shape->set_transform(piece_xf);
+						body->add_child(collision_shape, true);
+					}
+					if (p_options.wireframe) {
+						if (!debug_root) {
+							debug_root = memnew(Node3D);
+							debug_root->set_name("CollisionDebug");
+							content->add_child(debug_root);
+						}
+						MeshInstance3D *lines = memnew(MeshInstance3D);
+						lines->set_mesh(piece_resource->get_debug_mesh());
+						lines->set_material_override(_make_debug_material(Color(0.25, 1.0, 0.45)));
+						lines->set_transform(piece_xf);
+						lines->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+						debug_root->add_child(lines);
+					}
+				}
+			}
+			continue;
+		}
 
 		if (rigid) {
 			// A moving prop always collides: one shape per part, straight under the body.

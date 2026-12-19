@@ -37,6 +37,7 @@
 #include "studio_problem_checker.h"
 #include "studio_material_presets.h"
 #include "studio_prop_builder.h"
+#include "studio_prop_shapes.h"
 #include "studio_scene3d_builder.h"
 
 #include "core/config/project_settings.h"
@@ -279,12 +280,55 @@ void _check_preset_links(Report &r_report, const Dictionary &p_part, const Strin
 	}
 }
 
+// "shape_params" as written: normalize() would quietly drop or clamp a wrong value.
+void _check_shape_params(Report &r_report, const Dictionary &p_part, const String &p_object) {
+	const String shape = p_part.get("shape", String());
+	const Variant stored = p_part.get("shape_params", Variant());
+	const String part_name = p_part.get("name", String());
+	if (stored.get_type() != Variant::NIL && stored.get_type() != Variant::DICTIONARY) {
+		r_report.add(true, "INVALID_SHAPE_PARAMS", vformat("Part \"%s\": shape_params is an object.", part_name), p_object);
+		return;
+	}
+	const Dictionary params = _dict(stored);
+	int count = 0;
+	const StudioPropShapes::Spec *specs = StudioPropShapes::get_specs(shape, count);
+	const Dictionary full = StudioPropShapes::params(shape, params);
+	for (const Variant &key : params.keys()) {
+		if (!full.has(key)) {
+			r_report.add(false, "UNKNOWN_SHAPE_PARAM", vformat("Part \"%s\": a %s has no \"%s\" parameter.", part_name, shape, String(key)), p_object);
+		}
+	}
+	for (int i = 0; i < count; i++) {
+		if (!params.has(specs[i].key)) {
+			continue;
+		}
+		const Variant written = params[specs[i].key];
+		// JSON numbers arrive as floats, so numbers are compared by value.
+		const bool numbers = (written.get_type() == Variant::INT || written.get_type() == Variant::FLOAT) && (specs[i].type == StudioPropShapes::PARAM_INT || specs[i].type == StudioPropShapes::PARAM_FLOAT);
+		if (numbers ? !Math::is_equal_approx(double(written), double(full[specs[i].key])) : written != full[specs[i].key]) {
+			const String limits = specs[i].type == StudioPropShapes::PARAM_ENUM ? String(specs[i].options) : (specs[i].type == StudioPropShapes::PARAM_BOOL ? String("true or false") : vformat("%s to %s", specs[i].min, specs[i].max));
+			r_report.add(false, "SHAPE_PARAM_CLAMPED", vformat("Part \"%s\": \"%s\" is used as %s (%s).", part_name, specs[i].key, String(Variant(full[specs[i].key])), limits), p_object);
+		}
+	}
+	if (shape == "stairs") {
+		const Vector3 size = StudioPropBuilder::part_size(p_part);
+		if (StudioPropShapes::stairs_collision(size, params) == "ramp") {
+			if (size.y > size.z + 0.0001) {
+				r_report.add(false, "STAIRS_STEEP_RAMP", vformat("Part \"%s\": a ramp over 45 degrees is hard or impossible to walk up.", part_name), p_object);
+			}
+		} else if (double(size.y) / double(full["steps"]) > 0.45) {
+			r_report.add(false, "STAIRS_STEP_TOO_HIGH", vformat("Part \"%s\": steps over 0.45 m can't be walked up. Add steps.", part_name), p_object);
+		}
+	}
+}
+
 // On the file as written: normalize() would quietly turn a wrong value into "auto".
 void _check_material_enums(Report &r_report, const Dictionary &p_prop, const String &p_object) {
 	for (const Variant &value : _array(p_prop.get("parts", Variant()))) {
 		const Dictionary part = _dict(value);
 		const Dictionary material = _dict(part.get("material", Variant()));
 		const String part_name = part.get("name", String());
+		_check_shape_params(r_report, part, p_object);
 		if (material.has("transparency") && !StudioPropBuilder::get_transparency_modes().has(String(material["transparency"]))) {
 			r_report.add(true, "INVALID_TRANSPARENCY", vformat("Part \"%s\": transparency is one of %s.", part_name, String(", ").join(StudioPropBuilder::get_transparency_modes())), p_object);
 		}

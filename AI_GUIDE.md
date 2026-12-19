@@ -105,3 +105,7 @@ reload_scene_live path=res://scenes/my_scene.json dry_run=true
 - `reload_scene_live` reloads scenes and maps. For props and assets it refreshes caches and the 3D views; a prop
   open in the Prop Maker isn't reloaded.
 - No path finding check.
+
+## Procedural part shapes
+
+Prop parts can be `frame`, `tube`, `elbow`, `arch`, `stairs` and `railing` besides the six basic shapes, and a `box` can be beveled, through the part's optional `shape_params`. `get_prop_schema` lists every parameter with its default and limits. `scale` is always the part's outer box. Leave `shape_params` out, or write only the values you change. `validate_prop` warns about unknown or out-of-range parameters and stairs that can't be climbed (`STAIRS_STEEP_RAMP`, `STAIRS_STEP_TOO_HIGH`). `inspect_scene_3d` with `include: ["geometry"]` returns each part's mesh and collision numbers (large: ask for one object).

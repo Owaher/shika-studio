@@ -1379,3 +1379,15 @@ Branch `phase2b-2c-lighting-post` from `phase2a-materials-lighting` (game runtim
 - Tests: smoke checks and `ai_environment_test.gd`; `studio_folders.json` added to the authored-file check.
 - Manual checklist after the build: folders fold, Expand All and stay folded after a restart; Kelvin writes a hex colour; depth of field in Camera Mode, sharp in Free Roam, back again; applying an old preset keeps SSR and fog extras.
 - Known: in the game (not Play), a probe outside all geometry widens automatic walk limits to its position (`game_runner.gd` left untouched).
+
+## Phase 3A: beveled boxes and procedural part shapes (C++ not compiled yet)
+
+Branch `phase3a-geometry` from `main` (3a77dac1); the game runtime is on its `main`, uncommitted.
+
+- New `studio_prop_shapes.*` / `runtime/core/prop_shapes.gd`: bevels and `frame`, `tube`, `elbow`, `arch`, `stairs`, `railing`, with shared convex collision pieces used by physics, walk solids, picking and wireframes.
+- Prop Maker: add menu entries, generic `shape_params` rows (`studio_assets_page_shapes.cpp`), picking and Surface Snap through openings, mirroring and symmetry twins.
+- AI: schema fields, validation warnings, `geometry` in `inspect_scene_3d`.
+- Tests: walking checks in `smoke_test.gd`; `ai_geometry_test.gd` (legacy and saved-prop parity against a baseline taken before the change, limits, C++/GDScript parity); added to `studio_ai_test.ps1`.
+- Manual checklist after the build: add each new shape; edit its parameters and undo; Mirror X / Y / Z on stairs, elbow and a frame with a panel; symmetry mode while editing a parameter; click through a doorway; a dynamic prop made of the new shapes in Play.
+- Later: Phase 3B (decals, paths) and, with it, the walk-bounds drift (`game_runner.gd` ignores only `crowd_zone_3d`; Play also ignores `reflection_probe`).
+- Future cleanup: `game_runner.gd` calls a game-specific `_rm_is_trio_cart()` check, against the game-agnostic runtime rule. Not changed here.

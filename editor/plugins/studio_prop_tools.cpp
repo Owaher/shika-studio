@@ -5,6 +5,7 @@
 #include "core/math/vector3i.h"
 #include "core/templates/vector.h"
 #include "editor/plugins/studio_prop_builder.h"
+#include "editor/plugins/studio_prop_shapes.h"
 
 static constexpr real_t MIN_PIECE = real_t(0.01);
 static constexpr int ROUND_SIDES = 12;
@@ -60,6 +61,13 @@ Dictionary StudioPropTools::mirrored_part(const Dictionary &p_part, int p_axis) 
 		SWAP(size.y, size.z);
 		set_vec3(copy, "scale", size);
 	}
+	if (StudioPropShapes::get_shapes().has(shape)) {
+		// A procedural shape isn't symmetric on every axis, so the turn is made through one it is symmetric on:
+		// Y for an elbow (its path lies flat), X for the others. Exact for all three mirror axes.
+		Vector3 own(1, 1, 1);
+		own[shape == "elbow" ? 1 : 0] = -1;
+		basis = mirror * StudioPropBuilder::part_transform(p_part).basis * Basis::from_scale(own);
+	}
 	set_vec3(copy, "rotation_deg", basis_degrees(basis));
 
 	// Face textures follow the faces they were on.
@@ -95,6 +103,9 @@ int StudioPropTools::find_matching_part(const Array &p_parts, const Dictionary &
 		}
 		const Dictionary other = p_parts[i];
 		if (String(other.get("shape", "box")) != shape || get_vec3(other, "position").distance_to(position) > real_t(0.002)) {
+			continue;
+		}
+		if (other.get("shape_params", Variant()) != p_part.get("shape_params", Variant())) {
 			continue;
 		}
 		if (StudioPropBuilder::part_size(other).distance_to(size) > real_t(0.002)) {
@@ -135,6 +146,93 @@ bool StudioPropTools::raycast_part(const Dictionary &p_part, const Vector3 &p_or
 	const Vector3 size = StudioPropBuilder::part_size(p_part);
 	const Vector3 half = size * 0.5;
 	const String shape = p_part.get("shape", "box");
+
+	if (StudioPropShapes::get_shapes().has(shape)) {
+		// The nearest of its convex pieces, so a click goes through a doorway.
+		const Variant shape_params = p_part.get("shape_params", Variant());
+		bool hit = false;
+		Vector3 hit_normal;
+		for (const StudioPropShapes::Piece &piece : StudioPropShapes::pieces(shape, size, shape_params)) {
+			Vector<Vector<Vector3>> faces = piece.faces;
+			if (piece.type != StudioPropShapes::Piece::HULL) {
+				// Boxes, and a cylinder as its box's ring of 12.
+				const Vector<Vector3> corners = StudioPropShapes::piece_points(piece);
+				if (piece.type == StudioPropShapes::Piece::BOX) {
+					const int quads[6][4] = { { 0, 1, 3, 2 }, { 4, 5, 7, 6 }, { 0, 1, 5, 4 }, { 2, 3, 7, 6 }, { 0, 2, 6, 4 }, { 1, 3, 7, 5 } };
+					for (const int(&quad)[4] : quads) {
+						faces.push_back({ corners[quad[0]], corners[quad[1]], corners[quad[2]], corners[quad[3]] });
+					}
+				} else {
+					Vector<Vector3> low;
+					Vector<Vector3> high;
+					for (int i = 0; i + 1 < corners.size(); i += 2) {
+						low.push_back(corners[i]);
+						high.push_back(corners[i + 1]);
+					}
+					faces.push_back(low);
+					faces.push_back(high);
+					for (int i = 0; i < low.size(); i++) {
+						const int j = (i + 1) % low.size();
+						faces.push_back({ low[i], low[j], high[j], high[i] });
+					}
+				}
+			}
+			Vector3 centre;
+			int count = 0;
+			for (const Vector<Vector3> &face : faces) {
+				for (const Vector3 &point : face) {
+					centre += point;
+					count++;
+				}
+			}
+			centre /= real_t(MAX(count, 1));
+			real_t enter = -Math::INF;
+			real_t leave = Math::INF;
+			Vector3 enter_normal;
+			bool missed = false;
+			for (const Vector<Vector3> &face : faces) {
+				Vector3 normal;
+				Vector3 middle;
+				for (int i = 0; i < face.size(); i++) {
+					normal += face[i].cross(face[(i + 1) % face.size()]);
+					middle += face[i];
+				}
+				if (face.size() < 3 || normal.length_squared() < real_t(0.000000000001)) {
+					continue;
+				}
+				middle /= real_t(face.size());
+				normal.normalize();
+				if (normal.dot(middle - centre) < 0) {
+					normal = -normal;
+				}
+				const real_t denominator = normal.dot(dir);
+				const real_t distance = normal.dot(middle - origin);
+				if (Math::abs(denominator) < real_t(0.0000001)) {
+					missed = missed || distance < 0;
+					continue;
+				}
+				const real_t t = distance / denominator;
+				if (denominator < 0) {
+					if (t > enter) {
+						enter = t;
+						enter_normal = normal;
+					}
+				} else {
+					leave = MIN(leave, t);
+				}
+			}
+			if (missed || enter > leave || enter < 0 || (hit && enter >= r_distance)) {
+				continue;
+			}
+			hit = true;
+			r_distance = enter;
+			hit_normal = enter_normal;
+		}
+		if (hit) {
+			r_normal = xf.basis.xform(hit_normal).normalized();
+		}
+		return hit;
+	}
 
 	if (shape == "sphere") {
 		const Vector3 o = origin / half;
@@ -237,7 +335,9 @@ static Vector3 _rest_axis(const String &p_shape) {
 
 Dictionary StudioPropTools::part_on_surface(const String &p_shape, const String &p_name, real_t p_size, const Vector3 &p_point, const Vector3 &p_normal) {
 	Dictionary part = StudioPropBuilder::default_part(p_shape, p_name);
-	set_vec3(part, "scale", Vector3(p_size, p_size, p_size));
+	if (!StudioPropShapes::get_shapes().has(p_shape)) {
+		set_vec3(part, "scale", Vector3(p_size, p_size, p_size)); // A procedural shape keeps its own proportions.
+	}
 	const Vector3 axis = _rest_axis(p_shape);
 	const Basis basis = align_vectors(axis, p_normal);
 	const Vector3 size = StudioPropBuilder::part_size(part);

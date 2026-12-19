@@ -9,6 +9,7 @@
 #include "core/object/callable_mp.h"
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI.
 #include "editor/plugins/studio_prop_builder.h"
+#include "editor/plugins/studio_prop_shapes.h"
 #include "editor/plugins/studio_prop_tools.h"
 #include "editor/plugins/studio_prop_viewport.h"
 #include "editor/plugins/studio_scene3d_builder.h" // Characters and their sheets.
@@ -164,7 +165,7 @@ void StudioAssetsPage::_update_lock_state() {
 		return;
 	}
 	const String shape = _part(selected).get("shape", "box");
-	vec_spins[GROUP_SCALE][2]->set_editable(shape != "cylinder" && shape != "sphere" && shape != "cone");
+	vec_spins[GROUP_SCALE][2]->set_editable(shape != "cylinder" && shape != "sphere" && shape != "cone" && !StudioPropShapes::is_round(shape));
 	punch_button->set_disabled(shape != "box");
 	hollow_button->set_disabled(shape != "box");
 	flush_button->set_disabled(_unlocked_selection().size() < 2);
@@ -225,6 +226,11 @@ void StudioAssetsPage::_sync_twins(const Vector<int> &p_parts, const Vector<int>
 			twin["position"] = mirrored["position"];
 			twin["rotation_deg"] = mirrored["rotation_deg"];
 			twin["scale"] = mirrored["scale"];
+			if (mirrored.has("shape_params")) {
+				twin["shape_params"] = Dictionary(mirrored["shape_params"]).duplicate(true);
+			} else {
+				twin.erase("shape_params");
+			}
 		}
 		if (p_material) {
 			twin["material"] = mirrored["material"];

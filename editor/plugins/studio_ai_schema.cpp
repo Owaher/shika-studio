@@ -38,6 +38,7 @@
 #include "studio_events_page.h"
 #include "studio_material_presets.h"
 #include "studio_prop_builder.h"
+#include "studio_prop_shapes.h"
 #include "studio_scene3d_builder.h"
 #include "studio_weather_3d.h"
 
@@ -348,6 +349,26 @@ Dictionary _prop_schema() {
 		_add_fields(part_fields, StudioPropBuilder::default_part(shape, shape.capitalize()), String(), String(), "runtime");
 		_set_range(part_fields, "opacity", 0.0, 1.0);
 		_add_material_ranges(part_fields, "material.");
+		// Optional: stored only when a value differs from its default.
+		int spec_count = 0;
+		const StudioPropShapes::Spec *specs = StudioPropShapes::get_specs(shape, spec_count);
+		const Dictionary spec_defaults = StudioPropShapes::params(shape, Variant());
+		for (int i = 0; i < spec_count; i++) {
+			Dictionary field;
+			const StudioPropShapes::ParamType type = specs[i].type;
+			field["type"] = type == StudioPropShapes::PARAM_BOOL ? "boolean" : (type == StudioPropShapes::PARAM_ENUM ? "string" : (type == StudioPropShapes::PARAM_INT ? "integer" : "number"));
+			field["default"] = spec_defaults[specs[i].key];
+			if (type == StudioPropShapes::PARAM_ENUM) {
+				field["enum"] = String(specs[i].options).split(",");
+			} else if (type != StudioPropShapes::PARAM_BOOL) {
+				field["min"] = specs[i].min;
+				field["max"] = specs[i].max;
+			}
+			field["required"] = false;
+			field["optional"] = true;
+			field["scope"] = "runtime";
+			part_fields[String("shape_params.") + specs[i].key] = field;
+		}
 		parts[shape] = part_fields;
 	}
 	schema["parts"] = parts;
