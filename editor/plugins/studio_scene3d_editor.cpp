@@ -1759,8 +1759,10 @@ bool StudioScene3DEditor::_try_update_changed(const char *p_caller) {
 	const uint64_t start = StudioEditTiming::enabled() ? StudioEditTiming::now() : 0;
 	Dictionary rest = scene.duplicate(false);
 	Dictionary built_rest = built_scene.duplicate(false);
-	rest.erase("objects");
-	built_rest.erase("objects");
+	for (const char *key : { "objects", "folders" }) { // Folders only group and lock: no part of the world.
+		rest.erase(key);
+		built_rest.erase(key);
+	}
 	const Array objects = _array("objects");
 	const Array built_objects = built_scene.get("objects", Array());
 	if (rest != built_rest || objects.size() != built_objects.size()) {
@@ -1768,9 +1770,14 @@ bool StudioScene3DEditor::_try_update_changed(const char *p_caller) {
 	}
 	HashMap<String, Vector<Node3D *>> nodes;
 	_find_drag_nodes(world, nodes);
-	Vector<Node3D *> holders;
+	bool changed = false;
+	Vector<Node3D *> moved;
 	Vector<Transform3D> transforms;
+	Vector<int> replaced;
+	Vector<Node3D *> replaced_holders;
 	Vector<Node3D *> probe_holders;
+	const char *const move_keys[] = { "position", "rotation_deg", "scale" };
+	const char *const replace_keys[] = { "opacity", "prop_id", "prop", "name" };
 	for (int i = 0; i < objects.size(); i++) {
 		const Dictionary object = objects[i];
 		const Dictionary built = built_objects[i];
@@ -1781,14 +1788,33 @@ bool StudioScene3DEditor::_try_update_changed(const char *p_caller) {
 		if (object == built) {
 			continue;
 		}
+		changed = true;
 		Dictionary other = object.duplicate(false);
 		Dictionary built_other = built.duplicate(false);
-		for (const char *key : { "position", "rotation_deg", "scale" }) {
-			other.erase(key);
-			built_other.erase(key);
+		const auto differs = [&](const char *p_key) {
+			const bool differ = object.has(p_key) != built.has(p_key) || object.get(p_key, Variant()) != built.get(p_key, Variant());
+			other.erase(p_key);
+			built_other.erase(p_key);
+			return differ;
+		};
+		differs("editor_locked"); // Editor state only: nothing in the world shows it.
+		differs("folder_id");
+		bool move = false;
+		bool replace = false;
+		for (const char *key : move_keys) {
+			move = differs(key) || move;
+		}
+		for (const char *key : replace_keys) {
+			replace = differs(key) || replace;
 		}
 		// The ID is among the other keys, so a reordered list fails here too.
-		if (other != built_other || String(object.get("kind", "")) != "prop_3d" || object_moves(object) || !found) {
+		if (other != built_other) {
+			return false;
+		}
+		if (!move && !replace) {
+			continue;
+		}
+		if (String(object.get("kind", "")) != "prop_3d" || object_moves(object) || !found) {
 			return false;
 		}
 		Node3D *holder = (*found)[0];
@@ -1802,35 +1828,79 @@ bool StudioScene3DEditor::_try_update_changed(const char *p_caller) {
 		if (!solids.is_empty()) {
 			return false;
 		}
-		holders.push_back(holder);
-		transforms.push_back(object_transform(object));
+		if (replace) {
+			replaced.push_back(i);
+			replaced_holders.push_back(holder);
+		} else {
+			moved.push_back(holder);
+			transforms.push_back(object_transform(object));
+		}
 	}
 	// Nothing differing may still mean a file changed, so that rebuilds too.
-	if (holders.is_empty() || built_generation != StudioPropBuilder::get_cache_generation()) {
+	if (!changed) {
 		return false;
 	}
-	for (int i = 0; i < holders.size(); i++) {
-		holders[i]->set_transform(transforms[i]);
+	// Build every replacement before touching the world, so a fallback leaves it as it was.
+	Vector<Node3D *> fresh_holders;
+	Dictionary normalized;
+	bool usable = true;
+	if (!replaced.is_empty()) {
+		normalized = normalize(scene);
+		usable = Array(normalized["objects"]).size() == objects.size();
+		for (int i = 0; usable && i < replaced.size(); i++) {
+			Node3D *fresh = build_object_node(normalized, replaced[i]);
+			fresh_holders.push_back(fresh);
+			usable = !StudioPropBuilder::find_body(fresh) && !_holds_light(fresh);
+		}
 	}
-	// An "update once" probe keeps its old capture when something else moves: a fresh copy captures again.
-	for (Node3D *holder : probe_holders) {
-		for (int i = 0; i < holder->get_child_count(); i++) {
-			if (ReflectionProbe *probe = Object::cast_to<ReflectionProbe>(holder->get_child(i))) {
-				Node *fresh = probe->duplicate();
-				holder->remove_child(probe);
-				memdelete(probe);
-				holder->add_child(fresh);
-				break;
+	if (!usable || built_generation != StudioPropBuilder::get_cache_generation()) {
+		for (Node3D *fresh : fresh_holders) {
+			memdelete(fresh);
+		}
+		return false;
+	}
+	for (int i = 0; i < moved.size(); i++) {
+		moved[i]->set_transform(transforms[i]);
+	}
+	if (!replaced.is_empty()) {
+		const Variant environment = preview_wind ? normalized.get("environment", Variant()) : Variant();
+		const Dictionary wind = StudioFoliage::effective_wind(environment);
+		for (int i = 0; i < fresh_holders.size(); i++) {
+			StudioFoliage::apply_wind(fresh_holders[i], wind);
+			const int at = replaced_holders[i]->get_index();
+			world->remove_child(replaced_holders[i]);
+			replaced_holders[i]->queue_free();
+			world->add_child(fresh_holders[i]);
+			world->move_child(fresh_holders[i], at);
+		}
+	}
+	// An "update once" probe keeps its old capture when something else changes: a fresh copy captures again.
+	int recaptured = 0;
+	if (!moved.is_empty() || !replaced.is_empty()) {
+		for (Node3D *holder : probe_holders) {
+			for (int i = 0; i < holder->get_child_count(); i++) {
+				if (ReflectionProbe *probe = Object::cast_to<ReflectionProbe>(holder->get_child(i))) {
+					Node *fresh = probe->duplicate();
+					holder->remove_child(probe);
+					memdelete(probe);
+					holder->add_child(fresh);
+					recaptured++;
+					break;
+				}
 			}
 		}
 	}
 	built_scene = scene.duplicate(true);
 	_refresh_walk_overlay();
 	_apply_outline_visibility();
-	_update_selection_box(); // Picking bounds are local to each object, so bounds_cache stays good.
+	_update_selection_box(); // Picking bounds are keyed by the prop, so bounds_cache stays good.
 	_apply_camera_mode();
 	if (StudioEditTiming::enabled()) {
-		print_line(vformat("[shika-timing] move_only caller=%s moved=%d probes=%d %.2f ms", p_caller, holders.size(), probe_holders.size(), StudioEditTiming::ms_since(start)));
+		if (replaced.is_empty()) {
+			print_line(vformat("[shika-timing] move_only caller=%s moved=%d probes=%d %.2f ms", p_caller, moved.size(), recaptured, StudioEditTiming::ms_since(start)));
+		} else {
+			print_line(vformat("[shika-timing] replace_holders caller=%s replaced=%d moved=%d probes=%d %.2f ms", p_caller, replaced.size(), moved.size(), recaptured, StudioEditTiming::ms_since(start)));
+		}
 	}
 	return true;
 }

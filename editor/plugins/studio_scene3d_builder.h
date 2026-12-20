@@ -313,5 +313,8 @@ Ref<ArrayMesh> scatter_prop_mesh(const String &p_prop_id, String &r_error);
 // A built-in source's material: the object's "material", swaying unless its foliage block says no.
 Ref<Material> scatter_material(const Dictionary &p_object, const AABB &p_bounds);
 Node3D *build(const Dictionary &p_scene, const BuildOptions &p_options = BuildOptions());
+// The holder node build() makes for object p_index of a normalize()d scene in the editor, so one prop can be
+// replaced in a built world. Not for tiles, terrain or scatter, which build() completes afterwards.
+Node3D *build_object_node(const Dictionary &p_normalized_scene, int p_index);
 
 } // namespace StudioScene3D

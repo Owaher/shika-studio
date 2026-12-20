@@ -228,7 +228,7 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	// The scene and prop cache generation the world on screen shows, for _try_update_changed().
 	Dictionary built_scene;
 	uint64_t built_generation = 0;
-	// Moves the nodes of static props whose transform alone changed. False: a full rebuild is needed.
+	// Moves or replaces the nodes of the static props that changed. False: a full rebuild is needed.
 	bool _try_update_changed(const char *p_caller = __builtin_FUNCTION());
 
 	// Group gizmo drags: the selection as it was when the drag began.

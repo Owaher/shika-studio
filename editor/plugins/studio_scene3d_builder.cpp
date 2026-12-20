@@ -1396,7 +1396,9 @@ void StudioScene3D::place_object_node(Node3D *p_node, const Dictionary &p_object
 	body->set_angular_velocity(Vector3());
 }
 
-void StudioScene3D::append_walk_solids(const Dictionary &p_object, Vector<WalkSolid> &r_solids) {
+// r_passable is set when the prop itself has collision off, which holds for every object that uses it.
+static void _append_walk_solids(const Dictionary &p_object, Vector<StudioScene3D::WalkSolid> &r_solids, bool *r_passable) {
+	using namespace StudioScene3D;
 	// Transform Prop's collision option (StudioPropMotion): in the area's in-memory copy only, never saved.
 	const Variant collision_override = p_object.get("collision_override", Variant());
 	if (collision_override.get_type() == Variant::BOOL && !bool(collision_override)) {
@@ -1423,6 +1425,9 @@ void StudioScene3D::append_walk_solids(const Dictionary &p_object, Vector<WalkSo
 		return;
 	}
 	const Dictionary prop = object_prop(p_object);
+	if (r_passable) {
+		*r_passable = !prop.is_empty() && !bool(prop.get("has_collision", true));
+	}
 	if (!prop.is_empty() && StudioPropBuilder::physics_moves(StudioPropBuilder::resolve_physics(prop, p_object))) {
 		return; // It moves: append_moving_walk_solids().
 	}
@@ -1483,10 +1488,31 @@ static void _append_prop_solids(const Dictionary &p_object, const Dictionary &p_
 	}
 }
 
+void StudioScene3D::append_walk_solids(const Dictionary &p_object, Vector<WalkSolid> &r_solids) {
+	_append_walk_solids(p_object, r_solids, nullptr);
+}
+
 void StudioScene3D::collect_walk_solids(const Dictionary &p_scene, Vector<WalkSolid> &r_solids) {
 	const Array objects = p_scene.get("objects", Array());
+	HashSet<String> passable; // prop_ids with collision off, so their repeats aren't looked up again.
 	for (int i = 0; i < objects.size(); i++) {
-		append_walk_solids(objects[i], r_solids);
+		const Dictionary object = objects[i];
+		const Variant collision_override = object.get("collision_override", Variant());
+		const bool forced = collision_override.get_type() == Variant::BOOL && bool(collision_override);
+		const bool prop = !forced && String(object.get("kind", "")) == "prop_3d";
+		const bool inline_prop = prop && has_inline_prop(object);
+		if (inline_prop && !Dictionary(object["prop"]).get("has_collision", true).booleanize()) {
+			continue;
+		}
+		const String prop_id = prop && !inline_prop ? String(object.get("prop_id", "")) : String();
+		if (!prop_id.is_empty() && passable.has(prop_id)) {
+			continue;
+		}
+		bool is_passable = false;
+		_append_walk_solids(object, r_solids, &is_passable);
+		if (is_passable && !prop_id.is_empty()) {
+			passable.insert(prop_id);
+		}
 	}
 }
 
@@ -2604,6 +2630,35 @@ Node3D *StudioScene3D::editable_object_node(Node3D *p_root, const Dictionary &p_
 
 StudioScene3D::PropTimes *StudioScene3D::prop_times = nullptr;
 
+// For the timing line: distinct props, the extra instances of them, and how many instances are models.
+static String _prop_repeats(const Array &p_objects) {
+	HashMap<String, bool> seen; // Prop key -> is a model.
+	int instances = 0;
+	int models = 0;
+	for (int i = 0; i < p_objects.size(); i++) {
+		const Dictionary object = p_objects[i];
+		if (String(object.get("kind", "")) != "prop_3d") {
+			continue;
+		}
+		const String key = StudioScene3D::has_inline_prop(object) ? "inline:" + itos(object["prop"].hash()) : String(object.get("prop_id", ""));
+		if (!seen.has(key)) {
+			const Dictionary prop = StudioScene3D::object_prop(object); // Empty for a bare .glb or a missing prop.
+			const bool glb = prop.is_empty() && StudioPropBuilder::resolve_prop_id(String(object.get("prop_id", ""))).get_extension().to_lower() == "glb";
+			seen[key] = glb || (!prop.is_empty() && StudioPropBuilder::is_model_prop(prop));
+		}
+		instances++;
+		models += seen[key] ? 1 : 0;
+	}
+	return vformat("unique=%d repeats=%d model=%d", seen.size(), instances - seen.size(), models);
+}
+
+Node3D *StudioScene3D::build_object_node(const Dictionary &p_normalized_scene, int p_index) {
+	const Array objects = p_normalized_scene["objects"];
+	Node3D *holder = _build_object(objects[p_index], true, p_normalized_scene);
+	holder->set_meta(SNAME("studio_drag_key"), "object:" + itos(p_index));
+	return holder;
+}
+
 Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p_options) {
 	const auto mark = [&](const char *p_stage) {
 		if (p_options.timing) {
@@ -2751,7 +2806,7 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 		p_options.timing->mark("objects", terrain_usec);
 		p_options.timing->add("terrain", terrain_usec);
 		p_options.timing->objects = objects.size();
-		print_line(vformat("[shika-timing] props: lookup=%.1f normalize=%.1f parts=%.1f instantiate=%.1f tint=%.1f | slowest=%s %.1fms over5ms=%d", times.lookup / 1000.0, times.normalize / 1000.0, times.parts / 1000.0, times.instantiate / 1000.0, times.tint / 1000.0, slowest_id, slowest_usec / 1000.0, over_5ms));
+		print_line(vformat("[shika-timing] props: lookup=%.1f normalize=%.1f parts=%.1f instantiate=%.1f tint=%.1f | slowest=%s %.1fms over5ms=%d %s", times.lookup / 1000.0, times.normalize / 1000.0, times.parts / 1000.0, times.instantiate / 1000.0, times.tint / 1000.0, slowest_id, slowest_usec / 1000.0, over_5ms, _prop_repeats(objects)));
 	}
 	int batch_count = 0;
 	for (const KeyValue<String, Vector<int>> &group : tile_groups) {
