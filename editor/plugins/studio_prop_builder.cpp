@@ -14,6 +14,7 @@
 #include "editor/plugins/studio_interchange.h"
 #include "editor/plugins/studio_material_presets.h"
 #include "editor/plugins/studio_prop_shapes.h"
+#include "editor/plugins/studio_scene3d_builder.h"
 #include "scene/3d/light_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/physics/collision_shape_3d.h"
@@ -795,6 +796,7 @@ static Node3D *_extract_subtree(Node *p_instance, const String &p_node_path, con
 	target->get_parent()->remove_child(target);
 	target_3d->set_transform(Transform3D(within_model.basis, Vector3()));
 	Node3D *root = memnew(Node3D);
+	root->set_name("Model"); // It is packed below: an unnamed root can't be re-instantiated cleanly.
 	root->add_child(target_3d);
 	memdelete(p_instance); // The siblings go with the rest of the model.
 	return root;
@@ -1507,8 +1509,21 @@ static Ref<Material> _surface_material(const Dictionary &p_material, const Strin
 	return _make_material(p_material, p_texture_override, p_double_sided);
 }
 
+// SHIKA_EDITOR_TIMING=1 (see StudioScene3D::PropTimes): nothing is read or added outside a timed build.
+static uint64_t _time_start() {
+	return StudioScene3D::prop_times ? StudioEditTiming::now() : 0;
+}
+
+static void _time_add(uint64_t StudioScene3D::PropTimes::*p_stage, uint64_t p_start) {
+	if (StudioScene3D::prop_times) {
+		StudioScene3D::prop_times->*p_stage += StudioEditTiming::now() - p_start;
+	}
+}
+
 Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_options) {
+	const uint64_t normalize_start = _time_start();
 	const Dictionary prop = normalize(p_prop);
+	_time_add(&StudioScene3D::PropTimes::normalize, normalize_start);
 	const Dictionary physics = resolve_physics(prop, p_options.physics_override);
 	const bool moving = !prop.is_empty() && p_options.physics != PHYSICS_OFF && physics_moves(physics);
 	RigidBody3D *rigid = moving ? memnew(RigidBody3D) : nullptr;
@@ -1556,7 +1571,9 @@ Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_opti
 		const String model_path = prop["model_path"];
 		const Vector3 base_scale = _read_vec3(prop["base_scale"], Vector3(1, 1, 1));
 		const String node_path = _str(prop.get("node_path", Variant()));
+		const uint64_t instantiate_start = _time_start();
 		Node3D *model = _instantiate_model(model_path, node_path);
+		_time_add(&StudioScene3D::PropTimes::instantiate, instantiate_start);
 		if (!model) {
 			// A missing or unreadable model: a magenta stand-in the size of its stored bounds (Problem Checker warns).
 			AABB bounds = model_bounds(model_path, prop.get("model_aabb", Dictionary()), node_path);
@@ -1580,8 +1597,10 @@ Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_opti
 		model->set_name("Model");
 		model->set_scale(base_scale);
 		content->add_child(model, true);
+		const uint64_t tint_start = _time_start();
 		apply_tint(model, Color::html(String(prop["tint"])));
 		apply_opacity(model, read_opacity(prop));
+		_time_add(&StudioScene3D::PropTimes::tint, tint_start);
 
 		AABB box = model_collision_box(prop);
 		if (!p_options.apply_pivot) {
@@ -1625,6 +1644,7 @@ Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_opti
 			}
 		}
 	}
+	const uint64_t parts_start = _time_start();
 	const Array parts = prop["parts"];
 	for (int i = 0; i < parts.size(); i++) {
 		const Dictionary part = parts[i];
@@ -1765,6 +1785,7 @@ Node3D *StudioPropBuilder::build(const Dictionary &p_prop, const Options &p_opti
 			}
 		}
 	}
+	_time_add(&StudioScene3D::PropTimes::parts, parts_start);
 	// Embedded lights sit with the parts, so the pivot moves them too. They carry no "studio_light_id":
 	// Set Light events only target a scene's own lights.
 	const Array lights = prop["lights"];
@@ -1876,14 +1897,21 @@ String StudioPropBuilder::resolve_prop_id(const String &p_id) {
 }
 
 Node3D *StudioPropBuilder::build_by_id(const String &p_id, const Options &p_options) {
+	uint64_t start = _time_start();
 	const String path = resolve_prop_id(p_id);
+	_time_add(&StudioScene3D::PropTimes::lookup, start);
 	if (path.is_empty()) {
 		return nullptr;
 	}
+	start = _time_start();
 	if (path.get_extension().to_lower() == "glb") {
-		return build_glb(path, p_options.wireframe);
+		Node3D *model = build_glb(path, p_options.wireframe);
+		_time_add(&StudioScene3D::PropTimes::instantiate, start);
+		return model;
 	}
-	return build(read_prop(path), p_options);
+	const Dictionary prop = read_prop(path);
+	_time_add(&StudioScene3D::PropTimes::lookup, start);
+	return build(prop, p_options);
 }
 
 AABB StudioPropBuilder::bounds_by_id(const String &p_id) {
@@ -1892,12 +1920,7 @@ AABB StudioPropBuilder::bounds_by_id(const String &p_id) {
 		return AABB();
 	}
 	if (path.get_extension().to_lower() == "glb") {
-		Node3D *node = build_glb(path, false);
-		const AABB bounds = node_bounds(node);
-		if (node) {
-			memdelete(node);
-		}
-		return bounds;
+		return model_bounds(path, Dictionary(), String()); // Cached until the file changes.
 	}
 	const Dictionary prop = read_prop(path);
 	AABB bounds = prop_bounds(prop);

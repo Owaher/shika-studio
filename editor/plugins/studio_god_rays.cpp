@@ -145,7 +145,14 @@ static real_t _terrain_fraction(const StudioTerrain::Grid &p_grid, const Vector3
 	return 1.0;
 }
 
+static uint64_t ray_tests = 0; // For the SHIKA_EDITOR_TIMING line.
+
+uint64_t StudioGodRays::get_ray_tests() {
+	return ray_tests;
+}
+
 real_t StudioGodRays::clear_fraction(const Vector3 &p_from, const Vector3 &p_to, const Vector<StudioScene3D::WalkSolid> &p_solids, bool p_has_floor, real_t p_floor) {
+	ray_tests++;
 	real_t best = 1.0;
 	const Vector3 direction = p_to - p_from;
 	if (p_has_floor && p_from.y > p_floor && p_to.y < p_floor) {

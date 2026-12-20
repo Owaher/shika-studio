@@ -33,6 +33,8 @@
 
 #include "studio_scene3d_editor.h"
 
+#include "editor/plugins/studio_edit_timing.h"
+
 #include "core/io/dir_access.h"
 #include "core/input/input.h"
 #include "core/io/file_access.h"
@@ -314,6 +316,7 @@ void StudioScene3DEditor::_rebuild_tree() {
 }
 
 void StudioScene3DEditor::_sync_tree_selection() {
+	const StudioEditTiming::Scope timer("_sync_tree_selection");
 	updating_tree = true;
 	item_tree->deselect_all();
 	Vector<TreeItem *> rows;
@@ -650,7 +653,7 @@ void StudioScene3DEditor::_set_folder_locked(const String &p_folder_id, bool p_l
 	_push_undo();
 	folder = find_folder(scene, p_folder_id);
 	folder["editor_locked"] = p_locked;
-	_after_edit(true);
+	_after_lock_edit();
 	_set_status(p_locked ? TTR("Locked the folder and everything in it.") : TTR("Unlocked the folder."));
 }
 

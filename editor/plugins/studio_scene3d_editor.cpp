@@ -16,6 +16,8 @@
 #include "editor/gui/editor_file_dialog.h"
 #include "editor/plugins/studio_assets_page.h" // StudioInlinePropDialog.
 #include "editor/plugins/studio_database_page.h"
+#include "editor/plugins/studio_edit_timing.h"
+#include "editor/plugins/studio_god_rays.h" // get_ray_tests().
 #include "editor/plugins/studio_npc_generator.h" // StudioNpc::list_pools().
 #include "editor/plugins/studio_editor_plugin.h" // StudioUI, StudioAreas.
 #include "editor/plugins/studio_folder_tree.h"
@@ -37,7 +39,9 @@
 #include "editor/plugins/studio_dock_window.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/3d/camera_3d.h"
+#include "scene/3d/light_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
+#include "scene/3d/reflection_probe.h"
 #include "scene/gui/aspect_ratio_container.h"
 #include "scene/gui/button.h"
 #include "scene/gui/check_box.h"
@@ -60,6 +64,7 @@
 #include "scene/resources/immediate_mesh.h"
 #include "scene/resources/material.h"
 #include "scene/scene_string_names.h"
+#include "servers/rendering/rendering_server.h"
 
 using namespace StudioScene3D;
 
@@ -408,6 +413,7 @@ Vector3 StudioScene3DEditor::_placement_point() const {
 // Undo.
 
 void StudioScene3DEditor::_push_undo(const String &p_key) {
+	drag_undo_pending = false; // Another edit mid-press: its step covers the drag too.
 	const uint64_t now = OS::get_singleton()->get_ticks_msec();
 	if (!p_key.is_empty() && p_key == last_undo_key && now - last_undo_ticks < UNDO_COALESCE_MSEC_3D) {
 		last_undo_ticks = now;
@@ -415,7 +421,11 @@ void StudioScene3DEditor::_push_undo(const String &p_key) {
 	}
 	last_undo_key = p_key;
 	last_undo_ticks = now;
-	undo_stack.push_back(scene.duplicate(true));
+	_push_snapshot(scene.duplicate(true));
+}
+
+void StudioScene3DEditor::_push_snapshot(const Dictionary &p_scene) {
+	undo_stack.push_back(p_scene);
 	if (undo_stack.size() > UNDO_LIMIT_3D) {
 		undo_stack.remove_at(0);
 	}
@@ -426,12 +436,17 @@ void StudioScene3DEditor::_push_undo(const String &p_key) {
 void StudioScene3DEditor::_restore(const Dictionary &p_scene) {
 	terrain_panel->cancel_stroke();
 	scene = p_scene;
+	if (drag_undo_pending) {
+		drag_undo_snapshot = scene.duplicate(true);
+	}
 	last_undo_key = String();
 	_set_dirty(true);
 	_validate_selection();
 	_rebuild_tree();
 	_fill_fields();
-	_rebuild_world();
+	if (!_try_update_changed()) {
+		_rebuild_world();
+	}
 	_update_undo_buttons();
 }
 
@@ -838,32 +853,91 @@ void StudioScene3DEditor::_after_edit(bool p_rebuild_tree) {
 		_rebuild_tree();
 	}
 	_fill_fields();
-	_rebuild_world();
+	if (!_try_update_changed()) {
+		_rebuild_world();
+	}
 }
 
-void StudioScene3DEditor::_rebuild_world() {
+void StudioScene3DEditor::_after_lock_edit() {
+	const StudioEditTiming::Scope timer("_after_lock_edit");
+	_set_dirty(true);
+	_rebuild_tree();
+	_fill_fields();
+	_update_selection_box();
+}
+
+void StudioScene3DEditor::_rebuild_world(const char *p_caller) {
 	if (!scene_open) {
 		return;
 	}
+	const bool timing = StudioEditTiming::enabled();
+	StudioEditTiming::Stages stages;
+	uint64_t ray_tests = 0;
+	if (timing) {
+		stages.start();
+		ray_tests = StudioGodRays::get_ray_tests();
+	}
+	const auto mark = [&](const char *p_stage) {
+		if (timing) {
+			stages.mark(p_stage);
+		}
+	};
 	BuildOptions options;
 	options.editor = true;
-	options.show_camera = !camera_mode;
+	options.show_camera = true; // _apply_outline_visibility() hides it in Camera Mode.
+	options.timing = timing ? &stages : nullptr;
 	weather_fx.detach(); // The emitters go with the old world.
+	mark("weather_off");
 	Node3D *world = build(scene, options);
+	built_scene = scene.duplicate(true);
+	built_generation = StudioPropBuilder::get_cache_generation();
 	if (!preview_wind) {
 		StudioFoliage::apply_wind(world, StudioFoliage::effective_wind(Variant())); // Held still.
+		mark("wind_hold");
 	}
 	viewport->set_prop(world);
+	mark("set_world");
 	viewport->set_environment_override(make_environment(scene));
+	mark("env_override");
 	walk_overlay_world = world->get_instance_id();
 	_refresh_walk_overlay();
+	mark("walk_view");
 	_apply_outline_visibility();
+	mark("outlines");
 	_update_selection_box();
+	mark("selection_box");
 	_apply_camera_mode();
+	mark("camera");
 	// The scene's starting weather, live in the viewport.
 	weather_fx.attach(world);
 	weather_fx.update(0, _weather_focus());
 	weather_fx.set_weather(StudioWeather3D::scene_default(scene), 0);
+	mark("weather");
+	if (timing) {
+		print_line(vformat("[shika-timing] rebuild caller=%s total=%.1f ms |%s | objects=%d solids=%d ray_tests=%d", p_caller, stages.total_ms(), stages.report, stages.objects, stages.solids, int64_t(StudioGodRays::get_ray_tests() - ray_tests)));
+		timing_frame_caller = p_caller;
+		timing_frame_start = StudioEditTiming::now();
+		timing_frames_left = 2;
+		if (timing_drawn.is_null()) {
+			timing_drawn = callable_mp(this, &StudioScene3DEditor::_timing_frame_drawn);
+		}
+		if (!RenderingServer::get_singleton()->is_connected(SNAME("frame_post_draw"), timing_drawn)) {
+			RenderingServer::get_singleton()->connect(SNAME("frame_post_draw"), timing_drawn);
+		}
+		queue_redraw();
+	}
+}
+
+// Includes freeing the old world, the GPU's work on the new one and any wait between frames.
+void StudioScene3DEditor::_timing_frame_drawn() {
+	if (--timing_frames_left > 0) {
+		queue_redraw(); // An idle editor wouldn't draw a second frame.
+		return;
+	}
+	print_line(vformat("[shika-timing] rebuild caller=%s second_frame=+%.1f ms after it returned", timing_frame_caller, StudioEditTiming::ms_since(timing_frame_start)));
+	if (timing_drawn.is_valid() && RenderingServer::get_singleton()->is_connected(SNAME("frame_post_draw"), timing_drawn)) {
+		RenderingServer::get_singleton()->disconnect(SNAME("frame_post_draw"), timing_drawn);
+	}
 }
 
 // The optional walk view (everything off until ticked), replaced whole.
@@ -907,7 +981,22 @@ bool StudioScene3DEditor::_surface_point(const Point2 &p_pos, Vector3 &r_point) 
 
 void StudioScene3DEditor::_set_preview_wind(bool p_on) {
 	preview_wind = p_on;
-	_rebuild_world();
+	_apply_world_wind();
+}
+
+void StudioScene3DEditor::_apply_world_wind() {
+	const StudioEditTiming::Scope timer("_apply_world_wind");
+	if (scene_open && viewport->get_prop()) {
+		const Variant environment = preview_wind ? scene.get("environment", Variant()) : Variant();
+		StudioFoliage::apply_wind(viewport->get_prop(), StudioFoliage::effective_wind(environment));
+	}
+	_update_selection_box();
+}
+
+void StudioScene3DEditor::_wind_changed() {
+	_set_dirty(true);
+	_apply_world_wind();
+	_fill_fields();
 }
 
 // In front of the viewport camera, at the Player Spawn's distance and height.
@@ -947,6 +1036,15 @@ void StudioScene3DEditor::_apply_outline_visibility() {
 	}
 	if (viewport && viewport->get_prop()) {
 		_set_helpers_visible(viewport->get_prop(), show);
+		if (camera_mode) { // The view is the scene camera's own: its frustum stays built, but hidden.
+			Node *world = viewport->get_prop();
+			for (int i = 0; i < world->get_child_count(); i++) {
+				Node3D *child = Object::cast_to<Node3D>(world->get_child(i));
+				if (child && String(child->get_meta(SNAME("studio_drag_key"), String())) == "camera") {
+					child->set_visible(false);
+				}
+			}
+		}
 	}
 }
 
@@ -976,6 +1074,7 @@ void StudioScene3DEditor::_set_viewport_fullscreen(bool p_fullscreen) {
 
 // Outlines every selected item (the primary one brighter), in world space.
 void StudioScene3DEditor::_update_selection_box() {
+	const StudioEditTiming::Scope timer("_update_selection_box", !drag_active);
 	Ref<ImmediateMesh> outline;
 	outline.instantiate();
 	bool any = false;
@@ -1057,7 +1156,15 @@ void StudioScene3DEditor::_set_camera_mode(bool p_camera_mode) {
 	camera_mode_button->set_pressed_no_signal(camera_mode);
 	free_roam_button->set_pressed_no_signal(!camera_mode);
 	_update_aspect();
-	_rebuild_world();
+	{
+		// Only what the two modes show differently: no world rebuild.
+		const StudioEditTiming::Scope timer("_set_camera_mode");
+		_apply_outline_visibility();
+		if (scene_open) {
+			_apply_camera_mode();
+		}
+		_update_selection_box();
+	}
 	_set_status(camera_mode ? TTR("Camera Mode: rendering through the last selected camera or Camera Angle Marker.") : TTR("Free Roam Mode: hold the right mouse button and use W A S D, Q / E and Shift to fly."));
 }
 
@@ -1191,6 +1298,10 @@ bool StudioScene3DEditor::_pick(const Point2 &p_pos, SelectionType &r_type, int 
 	const Vector3 dir = viewport->get_ray_direction(p_pos);
 	real_t best = Math::INF;
 	bool found = false;
+	const bool timing = StudioEditTiming::enabled();
+	const uint64_t pick_start = timing ? StudioEditTiming::now() : 0;
+	uint64_t terrain_usec = 0;
+	int terrain_count = 0;
 	auto test_box = [&](const Transform3D &p_xf, const AABB &p_box, SelectionType p_type, int p_index) {
 		if (_is_locked(p_type, p_index) || _viewport_skips(p_type, p_index)) {
 			return; // Clicks go through locked items, and through tiles while Lock Tiles is on.
@@ -1214,11 +1325,19 @@ bool StudioScene3DEditor::_pick(const Point2 &p_pos, SelectionType &r_type, int 
 		if (String(object.get("kind", "")) == "terrain_3d") {
 			// The surface itself: its box would take clicks on everything standing on it.
 			real_t distance = 0;
-			if (!_is_locked(SEL_OBJECT, i) && !_viewport_skips(SEL_OBJECT, i) && StudioTerrain::raycast(StudioTerrain::read_grid(object), origin, dir, distance) && distance < best) {
-				best = distance;
-				r_type = SEL_OBJECT;
-				r_index = i;
-				found = true;
+			if (!_is_locked(SEL_OBJECT, i) && !_viewport_skips(SEL_OBJECT, i)) {
+				const uint64_t grid_start = timing ? StudioEditTiming::now() : 0;
+				const StudioTerrain::Grid grid = StudioTerrain::read_grid(object);
+				if (timing) {
+					terrain_usec += StudioEditTiming::now() - grid_start;
+					terrain_count++;
+				}
+				if (StudioTerrain::raycast(grid, origin, dir, distance) && distance < best) {
+					best = distance;
+					r_type = SEL_OBJECT;
+					r_index = i;
+					found = true;
+				}
 			}
 		} else if (String(object.get("kind", "")) == "scatter_3d") {
 			test_box(object_transform(object), AABB(Vector3(-0.2, -0.2, -0.2), Vector3(0.4, 0.4, 0.4)), SEL_OBJECT, i);
@@ -1248,6 +1367,9 @@ bool StudioScene3DEditor::_pick(const Point2 &p_pos, SelectionType &r_type, int 
 		if (String(object.get("kind", "")) == "crowd_zone_3d" || String(object.get("kind", "")) == "reflection_probe" || String(object.get("kind", "")) == "scatter_3d") {
 			test_box(object_transform(object), _object_bounds(object), SEL_OBJECT, i);
 		}
+	}
+	if (timing) {
+		print_line(vformat("[shika-timing] _pick %.2f ms (objects=%d, terrain re-parse %.2f ms for %d patches)", StudioEditTiming::ms_since(pick_start), objects.size(), terrain_usec / 1000.0, terrain_count));
 	}
 	return found;
 }
@@ -1466,6 +1588,16 @@ void StudioScene3DEditor::gizmo_set_state(const StudioGizmo3D::State &p_state) {
 	const StudioGizmo3D::Mode mode = gizmo.get_mode();
 	const Vector3 offset = p_state.position - group_start_state.position;
 	const Basis turn = _degrees_basis(p_state.rotation_deg) * _degrees_basis(group_start_state.rotation_deg).inverse();
+	if (drag_undo_pending) {
+		// A jitter that snaps back to where it started edits nothing: no undo step, redo kept, no rebuild.
+		if (p_state.position.is_equal_approx(group_start_state.position) && p_state.size.is_equal_approx(group_start_state.size) && turn.is_equal_approx(Basis())) {
+			return;
+		}
+		drag_undo_pending = false;
+		last_undo_key = String();
+		_push_snapshot(drag_undo_snapshot);
+		drag_undo_snapshot = Dictionary();
+	}
 	// Milestone 3 QoL: where the selected objects were, so trigger volumes attached to them can follow.
 	HashMap<String, Vector3> moved_from;
 	for (const Vector2i &entry : selection) {
@@ -1607,15 +1739,120 @@ void StudioScene3DEditor::_move_world_nodes() {
 	_update_selection_box();
 }
 
+static bool _holds_light(Node *p_node) {
+	if (Object::cast_to<Light3D>(p_node)) {
+		return true;
+	}
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		if (_holds_light(p_node->get_child(i))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool StudioScene3DEditor::_try_update_changed(const char *p_caller) {
+	Node3D *world = viewport->get_prop();
+	if (!scene_open || drag_active || !world || built_scene.is_empty()) {
+		return false;
+	}
+	const uint64_t start = StudioEditTiming::enabled() ? StudioEditTiming::now() : 0;
+	Dictionary rest = scene.duplicate(false);
+	Dictionary built_rest = built_scene.duplicate(false);
+	rest.erase("objects");
+	built_rest.erase("objects");
+	const Array objects = _array("objects");
+	const Array built_objects = built_scene.get("objects", Array());
+	if (rest != built_rest || objects.size() != built_objects.size()) {
+		return false;
+	}
+	HashMap<String, Vector<Node3D *>> nodes;
+	_find_drag_nodes(world, nodes);
+	Vector<Node3D *> holders;
+	Vector<Transform3D> transforms;
+	Vector<Node3D *> probe_holders;
+	for (int i = 0; i < objects.size(); i++) {
+		const Dictionary object = objects[i];
+		const Dictionary built = built_objects[i];
+		const Vector<Node3D *> *found = nodes.getptr("object:" + itos(i));
+		if (found && String(object.get("kind", "")) == "reflection_probe") {
+			probe_holders.push_back((*found)[0]);
+		}
+		if (object == built) {
+			continue;
+		}
+		Dictionary other = object.duplicate(false);
+		Dictionary built_other = built.duplicate(false);
+		for (const char *key : { "position", "rotation_deg", "scale" }) {
+			other.erase(key);
+			built_other.erase(key);
+		}
+		// The ID is among the other keys, so a reordered list fails here too.
+		if (other != built_other || String(object.get("kind", "")) != "prop_3d" || object_moves(object) || !found) {
+			return false;
+		}
+		Node3D *holder = (*found)[0];
+		if (StudioPropBuilder::find_body(holder) || _holds_light(holder)) {
+			return false;
+		}
+		// Shadows, scatter and god ray clipping come from the walk solids: a prop without any changes none of them.
+		Vector<WalkSolid> solids;
+		append_walk_solids(built, solids);
+		append_walk_solids(object, solids);
+		if (!solids.is_empty()) {
+			return false;
+		}
+		holders.push_back(holder);
+		transforms.push_back(object_transform(object));
+	}
+	// Nothing differing may still mean a file changed, so that rebuilds too.
+	if (holders.is_empty() || built_generation != StudioPropBuilder::get_cache_generation()) {
+		return false;
+	}
+	for (int i = 0; i < holders.size(); i++) {
+		holders[i]->set_transform(transforms[i]);
+	}
+	// An "update once" probe keeps its old capture when something else moves: a fresh copy captures again.
+	for (Node3D *holder : probe_holders) {
+		for (int i = 0; i < holder->get_child_count(); i++) {
+			if (ReflectionProbe *probe = Object::cast_to<ReflectionProbe>(holder->get_child(i))) {
+				Node *fresh = probe->duplicate();
+				holder->remove_child(probe);
+				memdelete(probe);
+				holder->add_child(fresh);
+				break;
+			}
+		}
+	}
+	built_scene = scene.duplicate(true);
+	_refresh_walk_overlay();
+	_apply_outline_visibility();
+	_update_selection_box(); // Picking bounds are local to each object, so bounds_cache stays good.
+	_apply_camera_mode();
+	if (StudioEditTiming::enabled()) {
+		print_line(vformat("[shika-timing] move_only caller=%s moved=%d probes=%d %.2f ms", p_caller, holders.size(), probe_holders.size(), StudioEditTiming::ms_since(start)));
+	}
+	return true;
+}
+
 void StudioScene3DEditor::gizmo_drag_end() {
+	drag_active = false;
+	drag_undo_pending = false;
+	drag_undo_snapshot = Dictionary();
 	if (drag_rebuild_pending) {
 		drag_rebuild_pending = false;
-		_rebuild_world();
+		if (!_try_update_changed()) {
+			_rebuild_world();
+		}
+	} else {
+		_update_selection_box(); // Nothing moved; the outline and its listeners still refresh.
 	}
 }
 
 void StudioScene3DEditor::gizmo_drag_begin() {
-	_push_undo();
+	drag_active = true;
+	drag_undo_pending = true;
+	drag_undo_snapshot = scene.duplicate(true);
 	group_start_state = gizmo_get_state();
 	group_start_items.clear();
 	for (const Vector2i &entry : selection) {
@@ -1837,7 +2074,7 @@ void StudioScene3DEditor::_set_selection_locked(bool p_locked) {
 	for (Dictionary &target : targets) {
 		target["editor_locked"] = p_locked;
 	}
-	_after_edit(true);
+	_after_lock_edit();
 	_set_status(p_locked ? TTR("Locked. Clicks go through it; select it in the hierarchy to inspect or unlock it.") : TTR("Unlocked."));
 }
 
@@ -1860,7 +2097,7 @@ void StudioScene3DEditor::_unlock_all() {
 	for (Dictionary &target : targets) {
 		target["editor_locked"] = false;
 	}
-	_after_edit(true);
+	_after_lock_edit();
 	_set_status(vformat(TTR("Unlocked %d item(s) and folder(s)."), count));
 }
 
@@ -2863,6 +3100,14 @@ void StudioScene3DEditor::_preset_confirm_confirmed() {
 }
 
 void StudioScene3DEditor::_fill_fields() {
+	const bool timing = StudioEditTiming::enabled() && !drag_active;
+	uint64_t ticks[7] = {};
+	const auto stamp = [&](int p_at) {
+		if (timing) {
+			ticks[p_at] = StudioEditTiming::now();
+		}
+	};
+	stamp(0);
 	updating = true;
 	const int cls = _selected_class();
 	inspector->set_visible(scene_open);
@@ -2967,12 +3212,22 @@ void StudioScene3DEditor::_fill_fields() {
 		item_heading->set_text(item_heading->get_text() + "  [Locked]");
 	}
 	_update_preset_buttons(); // Apply and Overwrite need an open scene.
+	stamp(1);
 	environment_panel->show_target(scene_open ? scene : Dictionary());
+	stamp(2);
 	item_panel->show_target(_selected(), locked);
+	stamp(3);
 	wind_panel->show_target(scene_open ? scene : Dictionary());
+	stamp(4);
 	scatter_panel->show_target(_selected(), locked);
+	stamp(5);
 	terrain_panel->show_target(_selected(), locked);
+	stamp(6);
 	updating = false;
+	if (timing) {
+		const auto ms = [&](int p_from, int p_to) { return (ticks[p_to] - ticks[p_from]) / 1000.0; };
+		print_line(vformat("[shika-timing] _fill_fields %.2f ms (rows=%.2f env=%.2f item=%.2f wind=%.2f scatter=%.2f terrain=%.2f)", ms(0, 6), ms(0, 1), ms(1, 2), ms(2, 3), ms(3, 4), ms(4, 5), ms(5, 6)));
+	}
 }
 
 void StudioScene3DEditor::_write_field(int p_index, const Variant &p_value, int p_axis) {
@@ -3725,7 +3980,7 @@ StudioScene3DEditor::StudioScene3DEditor() {
 	environment_body->add_child(environment_grid);
 	environment_body->add_child(environment_panel);
 	wind_panel = memnew(StudioScene3DFoliagePanel(StudioScene3DFoliagePanel::WIND));
-	wind_panel->set_callbacks(callable_mp(this, &StudioScene3DEditor::_push_undo), callable_mp(this, &StudioScene3DEditor::_panel_changed), callable_mp(this, &StudioScene3DEditor::_set_preview_wind));
+	wind_panel->set_callbacks(callable_mp(this, &StudioScene3DEditor::_push_undo), callable_mp(this, &StudioScene3DEditor::_wind_changed), callable_mp(this, &StudioScene3DEditor::_set_preview_wind));
 	environment_body->add_child(wind_panel);
 	environment_frame = StudioUI::frame(environment_body);
 	environment_box->add_child(environment_frame);

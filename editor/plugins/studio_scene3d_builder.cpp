@@ -2466,7 +2466,11 @@ static Node3D *_build_object(const Dictionary &p_object, bool p_editor, const Di
 	}
 	if (kind != "trigger_3d" && kind != "crowd_zone_3d" && kind != "reflection_probe" && kind != "decal_3d" && kind != "scatter_3d" && kind != "terrain_3d") {
 		const real_t opacity = StudioPropBuilder::read_opacity(p_object);
+		const uint64_t tint_start = StudioScene3D::prop_times ? StudioEditTiming::now() : 0;
 		StudioPropBuilder::apply_opacity(holder, opacity);
+		if (StudioScene3D::prop_times) {
+			StudioScene3D::prop_times->tint += StudioEditTiming::now() - tint_start;
+		}
 		if (GeometryInstance3D *shadow = Object::cast_to<GeometryInstance3D>(holder->get_node_or_null(NodePath("Shadow")))) {
 			shadow->set_transparency(1.0 - opacity);
 		}
@@ -2598,8 +2602,16 @@ Node3D *StudioScene3D::editable_object_node(Node3D *p_root, const Dictionary &p_
 	return holder;
 }
 
+StudioScene3D::PropTimes *StudioScene3D::prop_times = nullptr;
+
 Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p_options) {
+	const auto mark = [&](const char *p_stage) {
+		if (p_options.timing) {
+			p_options.timing->mark(p_stage);
+		}
+	};
 	const Dictionary scene = normalize(p_scene_in);
+	mark("normalize");
 	Node3D *root = memnew(Node3D);
 	root->set_name("Scene");
 
@@ -2607,6 +2619,7 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 	world_environment->set_name("WorldEnvironment");
 	world_environment->set_environment(make_environment(scene));
 	root->add_child(world_environment);
+	mark("env");
 
 	const Dictionary camera_data = scene["camera"];
 	if (!p_options.editor) {
@@ -2673,12 +2686,15 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 		}
 	}
 
+	mark("lights");
+
 	const real_t floor_height = double(scene.get("floor_height", 0.0));
 	const Vector<Rect2> holes = StudioTerrain::floor_holes(scene);
 	if (MeshInstance3D *ground = StudioTiles::make_ground(scene.get("floor_texture", Dictionary()), floor_height)) {
 		StudioTerrain::cut_ground_holes(ground, holes);
 		root->add_child(ground);
 	}
+	mark("ground");
 
 	const Array objects = scene["objects"];
 	// Identical, fully opaque tiles share one MultiMesh (one draw call) instead of a mesh each.
@@ -2702,12 +2718,40 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 	if (static_bodies) {
 		root->add_child(holes.is_empty() ? StudioPropBuilder::make_physics_floor(floor_height) : StudioTerrain::make_holed_physics_floor(floor_height, holes));
 	}
+	mark("tiles");
+	uint64_t terrain_usec = 0;
 	Vector<Node3D *> holders;
+	PropTimes times;
+	prop_times = p_options.timing ? &times : nullptr;
+	String slowest_id;
+	uint64_t slowest_usec = 0;
+	int over_5ms = 0;
 	for (int i = 0; i < objects.size(); i++) {
+		const uint64_t object_start = p_options.timing ? StudioEditTiming::now() : 0;
+		const bool time_terrain = p_options.timing && String(Dictionary(objects[i]).get("kind", "")) == "terrain_3d";
+		const uint64_t terrain_start = time_terrain ? StudioEditTiming::now() : 0;
 		Node3D *holder = _build_object(objects[i], p_options.editor, scene, batched.has(i), p_options.physics, static_bodies);
 		holder->set_meta(SNAME("studio_drag_key"), "object:" + itos(i));
 		holders.push_back(holder);
 		root->add_child(holder);
+		if (time_terrain) {
+			terrain_usec += StudioEditTiming::now() - terrain_start;
+		}
+		if (p_options.timing) {
+			const uint64_t took = StudioEditTiming::now() - object_start;
+			if (took > slowest_usec) {
+				slowest_usec = took;
+				slowest_id = String(Dictionary(objects[i]).get("id", ""));
+			}
+			over_5ms += took > 5000 ? 1 : 0;
+		}
+	}
+	prop_times = nullptr;
+	if (p_options.timing) {
+		p_options.timing->mark("objects", terrain_usec);
+		p_options.timing->add("terrain", terrain_usec);
+		p_options.timing->objects = objects.size();
+		print_line(vformat("[shika-timing] props: lookup=%.1f normalize=%.1f parts=%.1f instantiate=%.1f tint=%.1f | slowest=%s %.1fms over5ms=%d", times.lookup / 1000.0, times.normalize / 1000.0, times.parts / 1000.0, times.instantiate / 1000.0, times.tint / 1000.0, slowest_id, slowest_usec / 1000.0, over_5ms));
 	}
 	int batch_count = 0;
 	for (const KeyValue<String, Vector<int>> &group : tile_groups) {
@@ -2735,19 +2779,28 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 		root->add_child(instance);
 	}
 
+	mark("batches");
+
 	Vector<WalkSolid> solids;
 	collect_walk_solids(scene, solids);
+	if (p_options.timing) {
+		p_options.timing->solids = solids.size();
+	}
+	mark("walk_solids");
 	for (int i = 0; i < objects.size(); i++) {
 		if (String(Dictionary(objects[i]).get("kind", "")) == "scatter_3d") {
 			fill_scatter(holders[i], objects[i], solids, floor_height);
 		}
 	}
+	mark("scatter");
 	StudioFoliage::apply_wind(root, StudioFoliage::effective_wind(scene["environment"]));
+	mark("wind");
 	if (has_character_shadows(scene)) {
 		for (int i = 0; i < objects.size(); i++) {
-			place_character_shadow(find_object_node(root, Dictionary(objects[i]).get("id", String())), solids, floor_height);
+			place_character_shadow(holders[i], solids, floor_height);
 		}
 	}
+	mark("shadows");
 
 	// God rays stop at solid geometry; this covers scene lights and the lights of placed props.
 	Vector<MeshInstance3D *> rays;
@@ -2755,6 +2808,7 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 	if (!rays.is_empty()) {
 		StudioGodRays::apply_occlusion(root, solids, true, floor_height);
 	}
+	mark("god_rays");
 
 	if (p_options.editor) {
 		const Array markers = camera_data["markers"];
@@ -2780,5 +2834,6 @@ Node3D *StudioScene3D::build(const Dictionary &p_scene_in, const BuildOptions &p
 			root->add_child(helper);
 		}
 	}
+	mark("helpers");
 	return root;
 }

@@ -11,6 +11,7 @@
 #include "core/variant/dictionary.h"
 #include "scene/resources/camera_attributes.h"
 #include "scene/resources/environment.h"
+#include "editor/plugins/studio_edit_timing.h"
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
 #include "scene/resources/texture.h"
@@ -25,6 +26,17 @@ class Sprite3D;
 // editor and the future runtime build their Node3D from the same JSON through build().
 namespace StudioScene3D {
 
+// SHIKA_EDITOR_TIMING=1: where build() spends its prop time, in microseconds. studio_prop_builder.cpp adds
+// to prop_times, which is null outside a timed build.
+struct PropTimes {
+	uint64_t lookup = 0;
+	uint64_t normalize = 0;
+	uint64_t parts = 0;
+	uint64_t instantiate = 0;
+	uint64_t tint = 0;
+};
+extern PropTimes *prop_times;
+
 struct BuildOptions {
 	bool editor = false; // Editor visuals: trigger wireframes, light icons, Camera Angle Marker gizmos.
 	bool show_camera = false; // Editor only: the scene camera as a mesh with a view-frustum cone.
@@ -32,6 +44,7 @@ struct BuildOptions {
 	// default; ACTIVE (2, the Play tab) simulates them on a "PhysicsFloor" at floor_height, and gives the
 	// scene's solid static props a StaticBody3D to land on.
 	int physics = 1;
+	StudioEditTiming::Stages *timing = nullptr; // Editor only: set with SHIKA_EDITOR_TIMING=1.
 };
 
 bool is_3d(const Dictionary &p_scene);

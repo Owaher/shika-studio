@@ -67,4 +67,7 @@ void set_boxes(const Vector<MeshInstance3D *> &p_rays, const Vector<AABB> &p_box
 // How far (0-1) the segment from p_from to p_to gets before a solid or the floor stops it.
 real_t clear_fraction(const Vector3 &p_from, const Vector3 &p_to, const Vector<StudioScene3D::WalkSolid> &p_solids, bool p_has_floor = false, real_t p_floor = 0);
 
+// clear_fraction() calls since startup.
+uint64_t get_ray_tests();
+
 } // namespace StudioGodRays

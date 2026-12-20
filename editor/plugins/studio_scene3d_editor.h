@@ -215,6 +215,21 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	mutable Dictionary bounds_cache; // Object bounds by prop / texture, cleared when the view is shown.
 	mutable uint64_t bounds_generation = 0; // StudioPropBuilder's cache generation bounds_cache was filled at.
 	bool drag_rebuild_pending = false; // A gizmo drag moved nodes in place: rebuild when it ends.
+	// The undo step for a gizmo drag is pushed only once the drag changes something.
+	bool drag_active = false;
+	bool drag_undo_pending = false;
+	Dictionary drag_undo_snapshot;
+	// SHIKA_EDITOR_TIMING=1: the time until the second frame drawn after a rebuild.
+	uint64_t timing_frame_start = 0;
+	int timing_frames_left = 0;
+	const char *timing_frame_caller = "";
+	Callable timing_drawn; // Reused: a second callable_mp() of this method may not compare equal.
+	void _timing_frame_drawn();
+	// The scene and prop cache generation the world on screen shows, for _try_update_changed().
+	Dictionary built_scene;
+	uint64_t built_generation = 0;
+	// Moves the nodes of static props whose transform alone changed. False: a full rebuild is needed.
+	bool _try_update_changed(const char *p_caller = __builtin_FUNCTION());
 
 	// Group gizmo drags: the selection as it was when the drag began.
 	Vector<Dictionary> group_start_items;
@@ -312,6 +327,8 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	StudioScene3DTerrainPanel *terrain_panel = nullptr;
 	bool preview_wind = true; // Editor only.
 	void _set_preview_wind(bool p_on);
+	void _apply_world_wind(); // Re-winds the built world without a rebuild.
+	void _wind_changed();
 	ConfirmationDialog *preset_confirm_dialog = nullptr; // Overwrite and Delete.
 	bool preset_deleting = false;
 
@@ -355,6 +372,8 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	void _set_dirty(bool p_dirty);
 	void _set_status(const String &p_text);
 	void _after_edit(bool p_rebuild_tree);
+	void _after_lock_edit(); // Locks change nothing in the world, so no rebuild.
+	void _push_snapshot(const Dictionary &p_scene);
 	void _sync_start();
 	AABB _object_bounds(const Dictionary &p_object) const;
 	AABB _pick_bounds(const Dictionary &p_object) const;
@@ -429,7 +448,7 @@ class StudioScene3DEditor : public VBoxContainer, public StudioGizmo3D::Host {
 	void _close_scene();
 
 	// World and selection.
-	void _rebuild_world();
+	void _rebuild_world(const char *p_caller = __builtin_FUNCTION()); // p_caller labels the timing line.
 	// Phase 6A.
 	int walk_overlay_flags = 0; // StudioWalkCheck::OverlayFlags; off so Side Scroll stays uncluttered.
 	ObjectID walk_overlay_world;
